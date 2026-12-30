@@ -27,6 +27,7 @@ OsdPanel::OsdPanel(ShellContext &context)
           if (!leaving_) return dismiss();
           leaving_ = false;
           if (host_) host_->hide(); // takes the swapchain with it
+          if (icon_) icon_->setImage(nullptr);
       }) {
     host_ = uiui::LinuxHost::createPanel(context.app, uiui::wayland::panels::osd(kSize), context.makeBackend(), [this] {
         auto root = std::make_shared<uiui::View>();
@@ -39,7 +40,10 @@ OsdPanel::OsdPanel(ShellContext &context)
         veil->setFrame({0, 0, double(kSize.width), double(kSize.height)});
         card_->contentView()->addSubview(veil);
 
-        icon_ = makeSymbolView("speaker.wave.2.fill", 19, ShellPalette::inkPrimary);
+        icon_ = std::make_shared<uiui::ImageView>();
+        icon_->setContentGravity(ipr::ContentGravity::Center);
+        icon_->setTintColor(ink(ShellPalette::inkPrimary));
+        icon_->setUserInteractionEnabled(false);
         icon_->setFrame({16, 14, 28, 28});
         title_ = makeLabel(13, uiui::FontWeight::Semibold, ShellPalette::inkPrimary);
         title_->setFrame({54, 10, 100, 18});
@@ -70,7 +74,10 @@ OsdPanel::~OsdPanel() {
 void OsdPanel::showOsd(const std::string &symbol, const std::string &label, double value, bool muted) {
     if (!host_) return;
     value = std::isfinite(value) ? std::clamp(value, 0.0, 1.0) : 0;
-    setSymbol(*icon_, symbol, 19);
+    if (symbol_ != symbol || !icon_->image()) {
+        symbol_ = symbol;
+        setSymbol(*icon_, symbol_, 19);
+    }
     title_->setText(label);
     readout_->setText(muted ? "음소거" : std::to_string(int(std::lround(value * 100))) + "%");
     readout_->setTextColor(ink(muted ? ShellPalette::inkSecondary : ShellPalette::inkPrimary));
@@ -82,6 +89,7 @@ void OsdPanel::showOsd(const std::string &symbol, const std::string &label, doub
 
 void OsdPanel::reveal() {
     leaving_ = false;
+    if (icon_ && !icon_->image() && !symbol_.empty()) setSymbol(*icon_, symbol_, 19);
     if (!host_->isShown()) {
         if (const auto *monitor = focusedMonitor(context_.services.hypr)) {
             auto config = host_->surface().layerConfig();

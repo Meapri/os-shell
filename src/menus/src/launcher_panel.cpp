@@ -49,15 +49,22 @@ const char *hintFor(Entry::Kind kind) {
 } // namespace
 
 struct LauncherPanel::Impl {
+    struct ClipboardRunner {
+        os_services::Reactor reactor;
+        os_services::ProcessRunner processes{reactor};
+        std::unique_ptr<wl::EventLoop::Watch> watch;
+        explicit ClipboardRunner(wl::EventLoop &loop)
+            : watch(loop.watch(reactor.fd(), EPOLLIN, [this](uint32_t) { reactor.dispatch(); })) {}
+    };
+
     ShellContext &context;
     IconCache icons;
     std::unique_ptr<PanelSurface> surface;
     Connections connections;
+    std::optional<bool> appearanceOverride;
 
-    // For wl-copy, which stays around to serve the clipboard
-    os_services::Reactor reactor;
-    os_services::ProcessRunner processes{reactor};
-    std::unique_ptr<wl::EventLoop::Watch> reactorWatch;
+    // For wl-copy, which stays around to serve the clipboard; created lazily when copying
+    std::unique_ptr<ClipboardRunner> clipboard;
 
     std::string query;
     std::vector<Entry> entries;
@@ -73,24 +80,39 @@ struct LauncherPanel::Impl {
     std::vector<std::unique_ptr<ResultRow>> rows;
     std::vector<std::shared_ptr<Label>> titles;
 
-    explicit Impl(ShellContext &shell) : context(shell), icons(shell) {
-        reactorWatch = context.app.loop().watch(reactor.fd(), EPOLLIN, [this](uint32_t) { reactor.dispatch(); });
-        surface = std::make_unique<PanelSurface>(context, layerConfig(), [&](View &root) { build(root); });
-        surface->host().setGlassProfile(glass, wl::GlassProfile::Regular);
-        surface->host().setKeyHandler([this](const wl::KeyInput &key) { return handleKey(key); });
+    explicit Impl(ShellContext &shell) : context(shell), icons(shell, 24) {
         if (auto *apps = context.services.apps) {
             const auto refresh = [this] {
                 icons.clear();
-                if (surface->isPresented()) rebuild();
+                if (surface && surface->isPresented()) rebuild();
             };
             connections.on(apps->changed, refresh);
             connections.on(apps->iconThemeChanged, refresh);
         }
         if (auto *hypr = context.services.hypr) {
             connections.on(hypr->changed, [this] {
-                if (surface->isPresented() && !query.empty()) rebuild();
+                if (surface && surface->isPresented() && !query.empty()) rebuild();
             });
         }
+    }
+
+    void ensureSurface() {
+        if (surface) return;
+        surface = std::make_unique<PanelSurface>(context, layerConfig(), [&](View &root) { build(root); });
+        surface->host().setGlassProfile(glass, wl::GlassProfile::Regular);
+        surface->host().setKeyHandler([this](const wl::KeyInput &key) { return handleKey(key); });
+        surface->onHidden = [this] { releaseTransient(); };
+        if (appearanceOverride) surface->setAppearance(*appearanceOverride);
+    }
+
+    void releaseTransient() {
+        icons.clear();
+        for (const auto &row : rows) row->icon().show(nullptr, "");
+    }
+
+    ClipboardRunner &ensureClipboard() {
+        if (!clipboard) clipboard = std::make_unique<ClipboardRunner>(context.app.loop());
+        return *clipboard;
     }
 
     void build(View &root) {
@@ -192,6 +214,7 @@ struct LauncherPanel::Impl {
     // ---- State ----
 
     void open() {
+        ensureSurface();
         if (surface->isPresented()) return;
         query.clear();
         entries.clear();
@@ -264,7 +287,7 @@ struct LauncherPanel::Impl {
         auto *apps = context.services.apps;
         switch (entry.kind) {
             case Entry::Kind::Calculation:
-                processes.detach({"wl-copy", "--", entry.id});
+                ensureClipboard().processes.detach({"wl-copy", "--", entry.id});
                 surface->dismiss();
                 break;
             case Entry::Kind::Window:
@@ -295,15 +318,17 @@ void LauncherPanel::open() {
     if (impl_) impl_->open();
 }
 void LauncherPanel::close() {
-    if (impl_) impl_->surface->dismiss();
+    if (impl_ && impl_->surface) impl_->surface->dismiss();
 }
 void LauncherPanel::toggle() { isVisible() ? close() : open(); }
 void LauncherPanel::setAppearance(bool lightMode) {
-    if (impl_) impl_->surface->host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    if (!impl_) return;
+    impl_->appearanceOverride = lightMode;
+    if (impl_->surface) impl_->surface->setAppearance(lightMode);
 }
 void LauncherPanel::setVisible(bool visible) { visible ? open() : close(); }
-bool LauncherPanel::isVisible() const { return impl_ && impl_->surface->isPresented(); }
+bool LauncherPanel::isVisible() const { return impl_ && impl_->surface && impl_->surface->isPresented(); }
 void LauncherPanel::shutdown() { impl_.reset(); }
-LinuxHost *LauncherPanel::host() const { return impl_ ? &impl_->surface->host() : nullptr; }
+LinuxHost *LauncherPanel::host() const { return impl_ && impl_->surface ? &impl_->surface->host() : nullptr; }
 
 } // namespace os_shell

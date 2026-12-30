@@ -217,11 +217,6 @@ struct TaskbarPanel::Impl {
         host->setGlassProfile(bar, wayland::GlassProfile::Clear);
         host->setGlassProfile(tip, wayland::GlassProfile::Clear);
         host->setClosedHandler([this] { later.run([this] { outputLost(); }); });
-        sensor = LinuxHost::createPanel(
-            context.app, sensorConfig(), context.makeBackend(), [this] { return ui::controllerFor(sensorRoot); }
-        );
-        ui::enableHover(*sensor);
-        sensor->setClosedHandler([this] { later.run([this] { outputLost(); }); });
 
         menu.loadIcon = [this](const std::string &name, int size) {
             return context.services.apps ? context.services.apps->icons().load(name, size) : nullptr;
@@ -247,7 +242,7 @@ struct TaskbarPanel::Impl {
     BarGeometry geometry;
     ui::Later later;
 
-    std::shared_ptr<ui::RootView> root = ui::RootView::create(), sensorRoot = ui::RootView::create();
+    std::shared_ptr<ui::RootView> root = ui::RootView::create(), sensorRoot;
     std::shared_ptr<VisualEffectView> bar = ui::glass(kBarCornerRadius), tip = ui::glass(11);
     // Fades the tooltip: UiUi takes the opacity of compositor glass from its parents and misses its own
     std::shared_ptr<View> tipFade = std::make_shared<View>();
@@ -279,6 +274,10 @@ struct TaskbarPanel::Impl {
 
     std::map<std::string, std::shared_ptr<const uiui::Image>> icons;
     double iconScale = 0;
+    std::vector<AppGroup> lastAppGroups;
+    int lastFocusedWorkspace = -1;
+    std::optional<RectD> lastInputRect;
+    std::optional<os_services::Insets> lastReserved;
 
     std::unique_ptr<LinuxHost> host, sensor;
     MenuPopup menu;
@@ -286,7 +285,21 @@ struct TaskbarPanel::Impl {
 
     // ---- State ----
 
-    bool enabled = true, pointerInside = false, shown = false, dirty = true, syncPosted = false, down = false;
+    enum Dirty : uint32_t {
+        DirtyNone   = 0,
+        DirtyHypr   = 1u << 0,
+        DirtyApps   = 1u << 1,
+        DirtyTray   = 1u << 2,
+        DirtyAgent  = 1u << 3,
+        DirtyStatus = 1u << 4,
+        DirtyPanels = 1u << 5,
+        DirtyClock  = 1u << 6,
+        DirtyLayout = 1u << 7,
+        DirtyAll    = 0xFFu,
+    };
+
+    bool enabled = true, pointerInside = false, shown = false, syncPosted = false, down = false;
+    uint32_t dirtyMask = DirtyAll;
     std::set<PanelId> openPanels;
     wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer;
     std::weak_ptr<Pressable> tipOwner; // under the pointer
@@ -348,12 +361,6 @@ struct TaskbarPanel::Impl {
             later.run([this] { evaluate(); });
         };
         root->onLayout = [this] { later.run([this] { outputResized(); }); };
-        sensorRoot->onPointerInside = [this](bool inside) {
-            if (inside) {
-                extendGrace(kRevealGrace);
-                later.run([this] { evaluate(); });
-            }
-        };
 
         agent = wire(Pressable::create(11.0), [this](Button button) {
             if (button == Button::Right) {
@@ -454,21 +461,21 @@ struct TaskbarPanel::Impl {
     }
 
     void connect() {
-        const auto resync = [this] { syncSoon(); };
         auto &s = context.services;
         if (s.hypr) {
-            connections.add(s.hypr->changed, resync);
+            connections.add(s.hypr->changed, [this] { syncSoon(DirtyHypr); });
         }
         if (s.apps) {
             const auto reload = [this] {
                 icons.clear();
-                syncSoon();
+                lastAppGroups.clear();
+                syncSoon(DirtyApps | DirtyTray);
             };
             connections.add(s.apps->changed, reload);
             connections.add(s.apps->iconThemeChanged, reload);
         }
         if (s.tray) {
-            connections.add(s.tray->changed, resync);
+            connections.add(s.tray->changed, [this] { syncSoon(DirtyTray); });
             connections.add(s.tray->menuChanged, [this](const std::string &key) {
                 if (menu.isOpen() && menu.owner() == key) {
                     context.services.tray->fetchMenu(key, later.guard([this, key](bool ok, const MenuItem &tree) {
@@ -480,11 +487,11 @@ struct TaskbarPanel::Impl {
             });
         }
         if (s.agent) {
-            connections.add(s.agent->changed, resync);
+            connections.add(s.agent->changed, [this] { syncSoon(DirtyAgent); });
         }
         if (s.system) {
             for (auto *signal : {&s.system->imeChanged, &s.system->audioChanged, &s.system->batteryChanged, &s.system->networkChanged}) {
-                connections.add(*signal, resync);
+                connections.add(*signal, [this] { syncSoon(DirtyStatus); });
             }
             connections.add(s.system->themeChanged, [this] { setAppearance(context.uiStyle()); });
             connections.add(s.system->prefsChanged, [this] { later.run([this] { prefsChanged(); }); });
@@ -493,7 +500,7 @@ struct TaskbarPanel::Impl {
 
     void setAppearance(UserInterfaceStyle style) {
         host->setAppearance(style);
-        menu.overlay().host().setAppearance(style);
+        menu.setAppearance(style);
     }
 
     // ---- Surfaces ----
@@ -527,11 +534,40 @@ struct TaskbarPanel::Impl {
                 .keyboard = KeyboardInteractivity::None};
     }
 
+    LinuxHost &ensureSensor() {
+        if (!sensor) {
+            sensorRoot = ui::RootView::create();
+            sensorRoot->onPointerInside = [this](bool inside) {
+                if (inside) {
+                    extendGrace(kRevealGrace);
+                    later.run([this] { evaluate(); });
+                }
+            };
+            sensor = LinuxHost::createPanel(
+                context.app, sensorConfig(), context.makeBackend(), [this] { return ui::controllerFor(sensorRoot); }
+            );
+            ui::enableHover(*sensor);
+            sensor->setClosedHandler([this] { later.run([this] { outputLost(); }); });
+        }
+        return *sensor;
+    }
+
     void applyGeometry() {
-        host->surface().setLayerConfig(barConfig());
-        sensor->surface().setLayerConfig(sensorConfig());
-        host->surface().setInputRegion(std::vector<wayland::Rect>{
-            {geometry.input.x, geometry.input.y, geometry.input.width, geometry.input.height}});
+        const auto nextBar = barConfig();
+        if (host->surface().layerConfig() != nextBar) {
+            host->surface().setLayerConfig(nextBar);
+        }
+        if (sensor) {
+            const auto nextSensor = sensorConfig();
+            if (sensor->surface().layerConfig() != nextSensor) {
+                sensor->surface().setLayerConfig(nextSensor);
+            }
+        }
+        if (!lastInputRect || *lastInputRect != geometry.input) {
+            lastInputRect = geometry.input;
+            host->surface().setInputRegion(std::vector<wayland::Rect>{
+                {geometry.input.x, geometry.input.y, geometry.input.width, geometry.input.height}});
+        }
         reserve();
         View::performWithoutAnimation([this] {
             ui::place(*bar, geometry.bar);
@@ -540,22 +576,26 @@ struct TaskbarPanel::Impl {
             if (!shown) {
                 bar->setCenter({rest.x + away.x, rest.y + away.y});
             }
-            for (const auto &tile : tiles()) {
+            for (const auto &tile : apps) {
+                tile->setEdge(geometry.edge);
+            }
+            for (const auto &tile : {start, search, overview, more}) {
                 tile->setEdge(geometry.edge);
             }
         });
     }
 
     void reserve() {
-        if (context.services.hypr) {
-            context.services.hypr->setReserved(enabled && !down ? geometry.reserved : os_services::Insets{});
+        if (!context.services.hypr) {
+            return;
         }
-    }
-
-    std::vector<std::shared_ptr<Tile>> tiles() const {
-        auto all = apps;
-        all.insert(all.end(), {start, search, overview, more});
-        return all;
+        const os_services::Insets next = enabled && !down ? geometry.reserved : os_services::Insets{};
+        if (lastReserved && lastReserved->left == next.left && lastReserved->top == next.top &&
+            lastReserved->right == next.right && lastReserved->bottom == next.bottom) {
+            return;
+        }
+        lastReserved = next;
+        context.services.hypr->setReserved(next);
     }
 
     void prefsChanged() {
@@ -573,7 +613,7 @@ struct TaskbarPanel::Impl {
             shown = false; // comes in anew from its new edge
         }
         applyGeometry();
-        dirty = true;
+        dirtyMask |= DirtyAll;
         if (moved) {
             extendGrace(2000ms);
         }
@@ -596,12 +636,14 @@ struct TaskbarPanel::Impl {
         outputSize = next;
         geometry = barGeometry(geometry.edge, prefs.autoHide, outputSize);
         applyGeometry();
+        dirtyMask |= rescaled ? DirtyAll : DirtyLayout;
         sync();
     }
 
     void outputLost() {
         shown = false;
-        dirty = true;
+        dirtyMask |= DirtyAll;
+        lastInputRect.reset();
         const auto outputs = context.app.outputs();
         if (outputs.empty()) {
             return; // the next change of Hyprland's tries again
@@ -662,12 +704,14 @@ struct TaskbarPanel::Impl {
     void reveal() {
         shown = true;
         hideTimer.stop();
-        if (dirty) {
+        if (dirtyMask != DirtyNone) {
             sync();
         }
         refreshClock();
         host->show();
-        sensor->hide();
+        if (sensor) {
+            sensor->hide();
+        }
         View::animateSpring(kSlideIn, 0.12, 0, 0, {}, [this] { bar->setCenter(restCenter()); });
     }
 
@@ -694,9 +738,12 @@ struct TaskbarPanel::Impl {
 
     void updateSensor() {
         const bool wanted = enabled && !down && !shown;
-        if (wanted && !sensor->isShown()) {
-            sensor->show();
-        } else if (!wanted && sensor->isShown()) {
+        if (wanted) {
+            auto &s = ensureSensor();
+            if (!s.isShown()) {
+                s.show();
+            }
+        } else if (sensor && sensor->isShown()) {
             sensor->hide();
         }
     }
@@ -750,15 +797,15 @@ struct TaskbarPanel::Impl {
 
     // ---- Content ----
 
-    void syncSoon() {
+    void syncSoon(uint32_t mask = DirtyAll) {
+        dirtyMask |= mask;
         if (std::exchange(syncPosted, true)) {
             return;
         }
         later.run([this] {
             syncPosted = false;
-            dirty = true;
             evaluate();
-            if (shown) {
+            if (shown && dirtyMask != DirtyNone) {
                 sync();
             }
         });
@@ -779,26 +826,48 @@ struct TaskbarPanel::Impl {
     }
 
     void sync() {
-        dirty = false;
+        uint32_t mask = std::exchange(dirtyMask, DirtyNone);
         if (iconScale != ui::displayScale()) {
             iconScale = ui::displayScale();
             icons.clear();
+            lastAppGroups.clear();
+            mask = DirtyAll;
         }
-        syncAgent();
-        syncSpaces();
-        syncApps();
-        syncTray();
-        syncStatus();
-        refreshClock();
-        start->setEngaged(openPanels.contains(PanelId::StartMenu));
-        search->setEngaged(openPanels.contains(PanelId::Launcher));
-        overview->setEngaged(openPanels.contains(PanelId::Overview));
-        agent->setEngaged(openPanels.contains(PanelId::QuickAgent) || openPanels.contains(PanelId::AgentHub));
-        status->setEngaged(openPanels.contains(PanelId::ControlCenter));
-        layout(true);
+        bool needsLayout = (mask & DirtyLayout) != 0;
+        if (mask & DirtyAgent) {
+            needsLayout |= syncAgent();
+        }
+        if (mask & DirtyHypr) {
+            needsLayout |= syncSpaces();
+        }
+        if (mask & (DirtyHypr | DirtyApps)) {
+            needsLayout |= syncApps((mask & DirtyApps) != 0);
+        }
+        if (mask & DirtyTray) {
+            needsLayout |= syncTray();
+        }
+        if (mask & DirtyStatus) {
+            needsLayout |= syncStatus();
+        }
+        if (mask & DirtyClock) {
+            const double before = clockLength();
+            refreshClock();
+            needsLayout |= clockLength() != before;
+        }
+        if (mask & DirtyPanels) {
+            start->setEngaged(openPanels.contains(PanelId::StartMenu));
+            search->setEngaged(openPanels.contains(PanelId::Launcher));
+            overview->setEngaged(openPanels.contains(PanelId::Overview));
+            agent->setEngaged(openPanels.contains(PanelId::QuickAgent) || openPanels.contains(PanelId::AgentHub));
+            status->setEngaged(openPanels.contains(PanelId::ControlCenter));
+        }
+        if (needsLayout) {
+            layout(true);
+        }
     }
 
-    void syncAgent() {
+    bool syncAgent() {
+        const double before = agentLength();
         const int running = context.services.agent ? context.services.agent->runningCount() : 0;
         agentIcon->setSymbol("sparkles", 15);
         agentIcon->setTint(running ? color::accent() : color::secondary());
@@ -807,16 +876,20 @@ struct TaskbarPanel::Impl {
         agentBadge->setHidden(running == 0);
         ui::setText(*agentCount, running > 99 ? "99+" : std::to_string(running));
         agent->tip = running ? "에이전트 " + std::to_string(running) + "개 실행 중" : rail() ? "에이전트" : "";
+        return agentLength() != before;
     }
 
-    void syncSpaces() {
+    bool syncSpaces() {
         const auto *hypr = context.services.hypr;
+        const int focused = hypr ? hypr->focusedWorkspace() : -1;
+        const bool focusChanged = std::exchange(lastFocusedWorkspace, focused) != focused;
         for (size_t index = 0; index < spaces.size(); ++index) {
             const int id = int(index) + 1;
-            const bool active = hypr && hypr->focusedWorkspace() == id;
+            const bool active = focused == id;
             const bool occupied = hypr && hypr->userWorkspaces()[index].windows > 0;
             spaces[index]->setState(active, occupied, rail());
         }
+        return focusChanged;
     }
 
     void walkSpaces(int steps) {
@@ -831,7 +904,7 @@ struct TaskbarPanel::Impl {
         }
     }
 
-    void syncApps() {
+    bool syncApps(bool forceReload) {
         auto *service = context.services.apps;
         const auto *hypr = context.services.hypr;
         std::vector<AppRef> pins;
@@ -840,15 +913,55 @@ struct TaskbarPanel::Impl {
                 pins.push_back({app->id, app->name});
             }
         }
+        static const std::vector<HyprWindow> kNoWindows;
         const auto *active = hypr ? hypr->activeWindow() : nullptr;
-        const auto groups = groupApps(
-            pins, hypr ? hypr->windows() : std::vector<HyprWindow>{}, active ? active->address : "",
+        auto groups = groupApps(
+            pins, hypr ? hypr->windows() : kNoWindows, active ? active->address : "",
             [service](std::string_view name) -> std::optional<AppRef> {
                 const auto *app = service ? service->forWindowClass(name) : nullptr;
                 return app ? std::optional<AppRef>({app->id, app->name}) : std::nullopt;
             }
         );
+        if (!forceReload && groups == lastAppGroups) {
+            return false;
+        }
+
+        const auto updateTile = [this](Tile &tile, const AppGroup &group) {
+            tile.group = group;
+            const auto image = group.appId.empty() ? nullptr : appIcon(group.appId);
+            if (image != tile.shownImage) {
+                tile.shownImage = image;
+                tile.icon()->setPicture(image);
+            }
+            tile.setMonogram(image ? "" : monogram(group.label));
+            tile.setWindows(group.running(), group.focused(), group.urgent);
+            tile.tip = group.windows.size() > 1 ? group.label + " · 창 " + std::to_string(group.windows.size()) + "개"
+                       : group.running() && !group.title.empty() ? group.title
+                                                                 : group.label;
+        };
+
+        bool orderChanged = groups.size() != apps.size();
+        if (!orderChanged) {
+            for (size_t i = 0; i < groups.size(); ++i) {
+                if (apps[i]->key != groups[i].key) {
+                    orderChanged = true;
+                    break;
+                }
+            }
+        }
+
+        if (!orderChanged) {
+            for (size_t i = 0; i < groups.size(); ++i) {
+                if (forceReload || apps[i]->group != groups[i]) {
+                    updateTile(*apps[i], groups[i]);
+                }
+            }
+            lastAppGroups = std::move(groups);
+            return false;
+        }
+
         std::vector<std::shared_ptr<Tile>> next;
+        next.reserve(groups.size());
         for (const AppGroup &group : groups) {
             const auto found = std::ranges::find(apps, group.key, [](const auto &tile) { return tile->key; });
             std::shared_ptr<Tile> tile;
@@ -868,25 +981,24 @@ struct TaskbarPanel::Impl {
                     }
                 });
             }
-            tile->group = group;
-            const auto image = group.appId.empty() ? nullptr : appIcon(group.appId);
-            if (image != tile->shownImage) {
-                tile->shownImage = image;
-                tile->icon()->setPicture(image);
-            }
-            tile->setMonogram(image ? "" : monogram(group.label));
-            tile->setWindows(group.running(), group.focused(), group.urgent);
-            tile->tip = group.windows.size() > 1 ? group.label + " · 창 " + std::to_string(group.windows.size()) + "개"
-                        : group.running() && !group.title.empty() ? group.title
-                                                                  : group.label;
-            next.push_back(tile);
+            updateTile(*tile, group);
+            next.push_back(std::move(tile));
         }
         for (const auto &tile : apps) {
             if (std::ranges::find(next, tile) == next.end()) {
+                tile->shownImage.reset();
+                tile->icon()->setPicture(nullptr);
                 tile->removeFromSuperview();
             }
         }
         apps = std::move(next);
+        lastAppGroups = std::move(groups);
+
+        // Evict cached icons for apps no longer pinned or running on the taskbar
+        std::erase_if(icons, [this](const auto &entry) {
+            return std::ranges::none_of(lastAppGroups, [&](const AppGroup &g) { return g.appId == entry.first; });
+        });
+        return true;
     }
 
     void appTapped(const Tile &tile, Button button) {
@@ -907,7 +1019,8 @@ struct TaskbarPanel::Impl {
             openAppMenu(tile);
             return;
         }
-        const auto click = clickApp(group, hypr ? hypr->windows() : std::vector<HyprWindow>{});
+        static const std::vector<HyprWindow> kNoWindows;
+        const auto click = clickApp(group, hypr ? hypr->windows() : kNoWindows);
         switch (click.kind) {
             case AppClick::Kind::Launch: launch(); break;
             case AppClick::Kind::Focus: hypr->focusWindow(click.window); break;
@@ -915,7 +1028,9 @@ struct TaskbarPanel::Impl {
         }
     }
 
-    void syncTray() {
+    bool syncTray() {
+        const size_t prevCount = tray.size();
+        const bool prevOverflow = !trayHidden.empty();
         auto *service = context.services.tray;
         std::vector<TrayView> next;
         size_t shownItems = 0;
@@ -957,16 +1072,29 @@ struct TaskbarPanel::Impl {
                 next.push_back(std::move(entry));
             }
         }
+        bool orderChanged = next.size() != prevCount || (!trayHidden.empty()) != prevOverflow;
+        if (!orderChanged) {
+            for (size_t i = 0; i < next.size(); ++i) {
+                if (tray[i].key != next[i].key) {
+                    orderChanged = true;
+                    break;
+                }
+            }
+        }
         for (const auto &entry : tray) {
             if (std::ranges::find(next, entry.key, &TrayView::key) == next.end()) {
                 entry.view->removeFromSuperview();
             }
         }
         tray = std::move(next);
+        return orderChanged;
     }
     std::vector<std::string> trayHidden;
 
-    void syncStatus() {
+    bool syncStatus() {
+        const double before = statusLength();
+        const bool hadBattery = !batteryIcon->isHidden();
+        const bool hadVolLabel = !volumeLabel->isHidden();
         const auto *system = context.services.system;
         const os_services::ImeState input = system ? system->ime() : os_services::ImeState{};
         const bool hangul = input.mode == "hangul";
@@ -1015,6 +1143,7 @@ struct TaskbarPanel::Impl {
             text += " · 배터리 " + std::to_string(battery.percent) + "%";
         }
         status->tip = text;
+        return statusLength() != before || hadBattery != !batteryIcon->isHidden() || hadVolLabel != !volumeLabel->isHidden();
     }
 
     // ---- Layout ----
@@ -1350,12 +1479,12 @@ struct TaskbarPanel::Impl {
                 }
                 ids.push_back(group.appId);
                 apps->setPinnedIds(ids);
-                syncSoon();
+                syncSoon(DirtyApps);
             } else if (id == Unpin && app) {
                 auto ids = pins();
                 std::erase(ids, group.appId);
                 apps->setPinnedIds(ids);
-                syncSoon();
+                syncSoon(DirtyApps);
             } else if (id == Park && hypr) {
                 hypr->parkToBubble(group.focused() ? group.focusedWindow : group.primaryWindow);
             } else if (id == Close && hypr) {
@@ -1463,7 +1592,9 @@ struct TaskbarPanel::Impl {
         menu.closeNow();
         shown = false;
         host->hide();
-        sensor->hide();
+        if (sensor) {
+            sensor->hide();
+        }
     }
 };
 
@@ -1494,7 +1625,7 @@ void TaskbarPanel::setPanelOpen(PanelId panel, bool open) {
         if (!open) {
             impl_->extendGrace(kLeaveGrace);
         }
-        impl_->syncSoon();
+        impl_->syncSoon(Impl::DirtyPanels);
     }
 }
 void TaskbarPanel::peek(std::chrono::milliseconds duration) {
@@ -1523,7 +1654,7 @@ LinuxHost &TaskbarPanel::barHost() const {
     return *impl_->host;
 }
 LinuxHost &TaskbarPanel::sensorHost() const {
-    return *impl_->sensor;
+    return impl_->ensureSensor();
 }
 LinuxHost &TaskbarPanel::menuHost() const {
     return impl_->menu.overlay().host();

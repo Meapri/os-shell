@@ -147,18 +147,28 @@ struct Demo {
             panel->setVisible(!panel->isVisible());
         } else if (verb == "stats") {
             constexpr const char *glass[] = {"unavailable", "idle", "preparing", "active", "fallback"};
-            auto &surface = hostOf(name)->surface();
-            auto &backend = static_cast<wl::IprVulkanSurfaceBackend &>(surface.output());
-            std::printf("stats shown=%d mapped=%d glass=%s updates=%llu presents=%llu wakeups=%llu images=%zu\n",
-                        surface.isShown(), surface.isMapped(), glass[int(surface.glass().state())],
-                        static_cast<unsigned long long>(surface.stats().updates),
-                        static_cast<unsigned long long>(surface.stats().presents),
-                        static_cast<unsigned long long>(app->loop().stats().wakeups),
-                        size_t(backend.isAttached()));
+            if (auto *host = hostOf(name)) {
+                auto &surface = host->surface();
+                auto &backend = static_cast<wl::IprVulkanSurfaceBackend &>(surface.output());
+                std::printf("stats shown=%d mapped=%d glass=%s updates=%llu presents=%llu wakeups=%llu images=%zu\n",
+                            surface.isShown(), surface.isMapped(), glass[int(surface.glass().state())],
+                            static_cast<unsigned long long>(surface.stats().updates),
+                            static_cast<unsigned long long>(surface.stats().presents),
+                            static_cast<unsigned long long>(app->loop().stats().wakeups),
+                            size_t(backend.isAttached()));
+            } else {
+                std::printf("stats shown=0 mapped=0 glass=idle updates=0 presents=0 wakeups=%llu images=0\n",
+                            static_cast<unsigned long long>(app->loop().stats().wakeups));
+            }
         } else if (verb == "field") {
-            const auto field = find<uiui::LinuxTextField>(hostOf(name)->contentWindow());
-            std::printf("field text=[%s] preedit=[%s] active=%d blinks=%d\n", field->text().c_str(),
-                        field->preedit().c_str(), field->isActive(), field->isCaretBlinking());
+            const auto *host = hostOf(name);
+            const auto field = host ? find<uiui::LinuxTextField>(host->contentWindow()) : nullptr;
+            if (field) {
+                std::printf("field text=[%s] preedit=[%s] active=%d blinks=%d\n", field->text().c_str(),
+                            field->preedit().c_str(), field->isActive(), field->isCaretBlinking());
+            } else {
+                std::printf("field text=[] preedit=[] active=0 blinks=0\n");
+            }
         } else if (verb == "light" || verb == "dark") {
             system.setLightMode(verb == "light");
         } else if (verb == "toasts") {

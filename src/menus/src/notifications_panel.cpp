@@ -48,6 +48,7 @@ struct NotificationsPanel::Impl {
     ShellContext &context;
     std::unique_ptr<PanelSurface> surface;
     Connections connections;
+    std::optional<bool> appearanceOverride;
     std::vector<std::shared_ptr<Toast>> toasts; // on screen, newest first
     std::vector<std::shared_ptr<Toast>> leaving;
     // Ends the last fade when the compositor sends no frames
@@ -58,6 +59,20 @@ struct NotificationsPanel::Impl {
     bool allowed = true;
 
     explicit Impl(ShellContext &shell) : context(shell) {
+        if (auto *system = context.services.system)
+            connections.on(system->prefsChanged, [this] {
+                if (surface) arrange();
+            }); // the bar may have moved
+        if (auto *notifications = context.services.notifications) {
+            connections.on(notifications->changed, [this] { sync(); });
+            if (!notifications->toasts().empty()) sync();
+        }
+    }
+
+    ~Impl() { setHovered(0); }
+
+    void ensureSurface() {
+        if (surface) return;
         surface = std::make_unique<PanelSurface>(context, wl::panels::notifications(kSize), [&](View &view) {
             root = std::make_shared<View>();
             root->setFrame({0, 0, double(kSize.width), double(kSize.height)});
@@ -66,24 +81,20 @@ struct NotificationsPanel::Impl {
         surface->setInputRegion(std::vector<wl::Rect>{});
         // Its output is gone. The toasts go on to the one that is left.
         surface->onClosed = [this] { surface->post([this] { restart(); }); };
-        if (auto *system = context.services.system)
-            connections.on(system->prefsChanged, [this] { arrange(); }); // the bar may have moved
         deadline = std::make_unique<wl::Timer>(context.app.loop(), [this] {
             for (const auto &toast : std::exchange(leaving, {})) toast->glass->removeFromSuperview();
             hideIfEmpty();
         });
-        if (auto *notifications = context.services.notifications) {
-            connections.on(notifications->changed, [this] { sync(); });
-            sync();
-        }
+        if (appearanceOverride) surface->setAppearance(*appearanceOverride);
+        arrange();
     }
-
-    ~Impl() { setHovered(0); }
 
     void sync() {
         auto *service = context.services.notifications;
         const auto &wanted = service->toasts();
         const size_t count = allowed ? wanted.size() : 0;
+        if (!surface && count == 0) return;
+        if (count > 0) ensureSurface();
         const auto isWanted = [&](uint32_t id) {
             return count > 0 && std::ranges::find(wanted, id, &Notification::id) != wanted.end();
         };
@@ -266,7 +277,7 @@ struct NotificationsPanel::Impl {
     void setRightInset(int points) {
         if (rightInset == points) return;
         rightInset = points;
-        arrange();
+        if (surface) arrange();
     }
 };
 
@@ -277,15 +288,17 @@ void NotificationsPanel::setRightInset(int points) {
     if (impl_) impl_->setRightInset(points);
 }
 void NotificationsPanel::setAppearance(bool lightMode) {
-    if (impl_) impl_->surface->host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    if (!impl_) return;
+    impl_->appearanceOverride = lightMode;
+    if (impl_->surface) impl_->surface->setAppearance(lightMode);
 }
 void NotificationsPanel::setVisible(bool visible) {
     if (!impl_ || impl_->allowed == visible) return;
     impl_->allowed = visible;
     if (impl_->context.services.notifications) impl_->sync();
 }
-bool NotificationsPanel::isVisible() const { return impl_ && impl_->surface->isPresented() && !impl_->toasts.empty(); }
+bool NotificationsPanel::isVisible() const { return impl_ && impl_->surface && impl_->surface->isPresented() && !impl_->toasts.empty(); }
 void NotificationsPanel::shutdown() { impl_.reset(); }
-LinuxHost *NotificationsPanel::host() const { return impl_ ? &impl_->surface->host() : nullptr; }
+LinuxHost *NotificationsPanel::host() const { return impl_ && impl_->surface ? &impl_->surface->host() : nullptr; }
 
 } // namespace os_shell

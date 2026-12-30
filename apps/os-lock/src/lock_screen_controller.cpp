@@ -152,6 +152,7 @@ struct LockScreenController::Impl {
         input.setCapsLock(options.capsLock ? *options.capsLock : capsLockFromLeds());
 
         view = std::make_shared<LockScreenView>();
+        if (options.silkPrefetch) view->wallpaper->setPrefetch(std::move(options.silkPrefetch));
         auto *mpris = options.mpris;
         view->media = makeView<MediaCard>(MediaCard::Actions{
             .previous = [mpris] { mpris->previous(); },
@@ -197,7 +198,11 @@ struct LockScreenController::Impl {
         if (auto *system = options.system) {
             follow(system->networkChanged, [this, system] { view->status->setNetwork(system->network()); });
             follow(system->batteryChanged, [this, system] { view->status->setBattery(system->battery()); });
-            if (!options.light) follow(system->themeChanged, [this, system] { setLight(system->lightMode()); });
+            if (!options.light) {
+                const int id = system->themeChanged.connect([this, system] { setLight(system->lightMode()); });
+                connections.push_back([system, id] { system->themeChanged.disconnect(id); });
+                setLight(options.initialLight.value_or(system->lightMode()));
+            }
         }
         if (options.light) setLight(*options.light);
         if (auto *mpris = options.mpris) {

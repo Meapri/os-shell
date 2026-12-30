@@ -99,52 +99,40 @@ struct ControlCenterPanel::Impl {
         std::shared_ptr<Tile> close = Tile::button("xmark", 10, 24);
     };
 
+    struct Ui {
+        std::shared_ptr<VisualEffectView> inbox, quick;
+        std::shared_ptr<Label> inboxTitle, inboxCount, emptyText;
+        std::shared_ptr<View> inboxBadge;
+        std::shared_ptr<ImageView> emptyIcon;
+        std::shared_ptr<Tile> clearButton;
+        std::shared_ptr<ScrollView> history;
+        std::vector<std::unique_ptr<HistoryRow>> rows;
+
+        std::array<TileView, kQuickTiles> tiles;
+        SliderRow brightness, volume;
+        std::shared_ptr<View> media, footer;
+        std::shared_ptr<IconView> art;
+        std::shared_ptr<ImageView> artImage;
+        std::shared_ptr<Label> track, artist;
+        std::shared_ptr<Tile> previous, playPause, next;
+        std::string shownArt;
+        std::shared_ptr<ImageView> batteryIcon;
+        std::shared_ptr<Label> batteryPercent, batteryText;
+    };
+
     ShellContext &context;
     std::unique_ptr<PanelSurface> surface;
+    std::unique_ptr<Ui> ui;
     Connections connections;
+    std::optional<bool> appearanceOverride;
     bool atBottom = false; // the cards stand on the surface's lower edge
     double quickHeight = 0;
 
-    std::shared_ptr<VisualEffectView> inbox, quick;
-    std::shared_ptr<Label> inboxTitle, inboxCount, emptyText;
-    std::shared_ptr<View> inboxBadge;
-    std::shared_ptr<ImageView> emptyIcon;
-    std::shared_ptr<Tile> clearButton;
-    std::shared_ptr<ScrollView> history;
-    std::vector<std::unique_ptr<HistoryRow>> rows;
-
-    std::array<TileView, kQuickTiles> tiles;
-    SliderRow brightness, volume;
-    std::shared_ptr<View> media, footer;
-    std::shared_ptr<IconView> art;
-    std::shared_ptr<ImageView> artImage;
-    std::shared_ptr<Label> track, artist;
-    std::shared_ptr<Tile> previous, playPause, next;
-    std::string shownArt;
-    std::shared_ptr<ImageView> batteryIcon;
-    std::shared_ptr<Label> batteryPercent, batteryText;
-
     explicit Impl(ShellContext &shell) : context(shell) {
-        auto config = wl::panels::controlCenter(kSize);
-        config.keyboard = wl::KeyboardInteractivity::Exclusive;
-        surface = std::make_unique<PanelSurface>(context, config, [&](View &root) {
-            // The quick controls first: rows scrolled out of the inbox would pass for something drawn beneath
-            // them, and the compositor only gets glass with nothing beneath
-            quick = add(root, makeGlass(kRadius), {0, 200, kWidth, 400});
-            inbox = add(root, makeGlass(kRadius), {0, 0, kWidth, kHeaderHeight + kEmptyHeight});
-            buildInbox(*inbox->contentView());
-            buildQuick(*quick->contentView());
-        });
-        for (const auto &card : {inbox, quick}) surface->host().setGlassProfile(card, wl::GlassProfile::Regular);
-        surface->host().setKeyHandler([this](const wl::KeyInput &key) {
-            if (!key.pressed || key.keysym != XKB_KEY_Escape || !surface->isPresented()) return false;
-            surface->dismiss();
-            return true;
-        });
-        // Only what is on screen follows its service; opening reads everything
+        // Only what is on screen follows its service; opening creates the surface and reads everything
         const auto follow = [this](auto &signal, void (Impl::*sync)()) {
             connections.on(signal, [this, sync] {
-                if (surface->isPresented()) (this->*sync)();
+                if (surface && surface->isPresented()) (this->*sync)();
             });
         };
         if (auto *system = context.services.system) {
@@ -162,36 +150,68 @@ struct ControlCenterPanel::Impl {
         }
     }
 
+    void ensureSurface() {
+        if (surface) return;
+        ui = std::make_unique<Ui>();
+        auto config = wl::panels::controlCenter(kSize);
+        config.keyboard = wl::KeyboardInteractivity::Exclusive;
+        surface = std::make_unique<PanelSurface>(context, config, [&](View &root) {
+            // The quick controls first: rows scrolled out of the inbox would pass for something drawn beneath
+            // them, and the compositor only gets glass with nothing beneath
+            ui->quick = add(root, makeGlass(kRadius), {0, 200, kWidth, 400});
+            ui->inbox = add(root, makeGlass(kRadius), {0, 0, kWidth, kHeaderHeight + kEmptyHeight});
+            buildInbox(*ui->inbox->contentView());
+            buildQuick(*ui->quick->contentView());
+        });
+        for (const auto &card : {ui->inbox, ui->quick}) surface->host().setGlassProfile(card, wl::GlassProfile::Regular);
+        surface->host().setKeyHandler([this](const wl::KeyInput &key) {
+            if (!key.pressed || key.keysym != XKB_KEY_Escape || !surface->isPresented()) return false;
+            surface->dismiss();
+            return true;
+        });
+        surface->onHidden = [this] { releaseTransient(); };
+        if (appearanceOverride) surface->setAppearance(*appearanceOverride);
+    }
+
+    void releaseTransient() {
+        clearArt();
+        for (const auto &row : ui->rows) {
+            row->id = 0;
+            row->receivedMs = -1;
+            row->icon->show(nullptr, "");
+        }
+    }
+
     // ---- Views ----
 
     void buildInbox(View &card) {
-        inboxTitle = add(card, makeLabel(14, FontWeight::Semibold, ink::primary()), {kInset, 0, 60, kHeaderHeight});
-        inboxTitle->setText("알림함");
-        inboxTitle->setFrame({kInset, 0, std::ceil(inboxTitle->sizeThatFits({200, 40}).width), kHeaderHeight});
-        inboxBadge = add(card, makeFill(ink::hover(), 9), {});
-        inboxCount = makeLabel(11, FontWeight::Semibold, ink::secondary(), TextAlignment::Center);
-        inboxBadge->addSubview(inboxCount);
-        clearButton = add(card, Tile::create(14), {});
-        clearButton->setTitle("모두 지우기", 12, FontWeight::Medium, ink::primary());
-        const double width = clearButton->titleWidth() + 24;
-        clearButton->setFrame({kWidth - 10 - width, 9, width, 28});
-        clearButton->onClick = [this](bool) { context.services.notifications->clear(); };
+        ui->inboxTitle = add(card, makeLabel(14, FontWeight::Semibold, ink::primary()), {kInset, 0, 60, kHeaderHeight});
+        ui->inboxTitle->setText("알림함");
+        ui->inboxTitle->setFrame({kInset, 0, std::ceil(ui->inboxTitle->sizeThatFits({200, 40}).width), kHeaderHeight});
+        ui->inboxBadge = add(card, makeFill(ink::hover(), 9), {});
+        ui->inboxCount = makeLabel(11, FontWeight::Semibold, ink::secondary(), TextAlignment::Center);
+        ui->inboxBadge->addSubview(ui->inboxCount);
+        ui->clearButton = add(card, Tile::create(14), {});
+        ui->clearButton->setTitle("모두 지우기", 12, FontWeight::Medium, ink::primary());
+        const double width = ui->clearButton->titleWidth() + 24;
+        ui->clearButton->setFrame({kWidth - 10 - width, 9, width, 28});
+        ui->clearButton->onClick = [this](bool) { context.services.notifications->clear(); };
 
-        emptyText = add(card, makeLabel(13, FontWeight::Medium, ink::muted()), {});
-        emptyText->setText("새 알림이 없습니다");
-        const double text = std::ceil(emptyText->sizeThatFits({300, 40}).width);
+        ui->emptyText = add(card, makeLabel(13, FontWeight::Medium, ink::muted()), {});
+        ui->emptyText->setText("새 알림이 없습니다");
+        const double text = std::ceil(ui->emptyText->sizeThatFits({300, 40}).width);
         const double left = std::round((kWidth - text - 26) / 2);
-        emptyIcon = add(card, makeSymbol(ink::muted()), {left, kHeaderHeight + 8, 18, 22});
-        emptyText->setFrame({left + 26, kHeaderHeight + 8, text, 22});
+        ui->emptyIcon = add(card, makeSymbol(ink::muted()), {left, kHeaderHeight + 8, 18, 22});
+        ui->emptyText->setFrame({left + 26, kHeaderHeight + 8, text, 22});
 
-        history = add(card, std::make_shared<ScrollView>(), {12, kHeaderHeight, kRowWidth, 0});
-        history->setShowsHorizontalScrollIndicator(false);
-        setCorner(*history, 14);
+        ui->history = add(card, std::make_shared<ScrollView>(), {12, kHeaderHeight, kRowWidth, 0});
+        ui->history->setShowsHorizontalScrollIndicator(false);
+        setCorner(*ui->history, 14);
     }
 
     void buildQuick(View &card) {
-        for (size_t i = 0; i < tiles.size(); ++i) {
-            TileView &view = tiles[i];
+        for (size_t i = 0; i < ui->tiles.size(); ++i) {
+            TileView &view = ui->tiles[i];
             add(card, view.tile,
                 {kInset + double(i % 3) * (kTileWidth + kTileGap), kInset + double(i / 3) * (kTileHeight + kTileGap),
                  kTileWidth, kTileHeight});
@@ -201,42 +221,42 @@ struct ControlCenterPanel::Impl {
             view.tile->onClick = [this, i](bool) { press(QuickTileIndex(i)); };
         }
 
-        buildSlider(card, brightness, 0, [this](double value) { context.services.system->setBrightness(value); });
-        brightness.button->setUserInteractionEnabled(false); // only a picture
-        brightness.slider->setMinimumValue(0.05f);
-        buildSlider(card, volume, 1, [this](double value) { context.services.system->setVolume(value); });
-        volume.button->onClick = [this](bool) {
+        buildSlider(card, ui->brightness, 0, [this](double value) { context.services.system->setBrightness(value); });
+        ui->brightness.button->setUserInteractionEnabled(false); // only a picture
+        ui->brightness.slider->setMinimumValue(0.05f);
+        buildSlider(card, ui->volume, 1, [this](double value) { context.services.system->setVolume(value); });
+        ui->volume.button->onClick = [this](bool) {
             if (context.services.system) context.services.system->toggleMute();
         };
 
-        media = add(card, std::make_shared<View>(), {kInset, kMediaY, kInner, kMediaHeight});
-        media->setBackgroundColor(ink::subtle());
-        setCorner(*media, 16);
-        art = add(*media, IconView::create(), {10, 10, 40, 40});
-        artImage = add(*media, std::make_shared<ImageView>(), {10, 10, 40, 40});
-        artImage->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
-        artImage->setClipsToBounds(true);
-        artImage->setUserInteractionEnabled(false);
-        setCorner(*artImage, 10);
+        ui->media = add(card, std::make_shared<View>(), {kInset, kMediaY, kInner, kMediaHeight});
+        ui->media->setBackgroundColor(ink::subtle());
+        setCorner(*ui->media, 16);
+        ui->art = add(*ui->media, IconView::create(), {10, 10, 40, 40});
+        ui->artImage = add(*ui->media, std::make_shared<ImageView>(), {10, 10, 40, 40});
+        ui->artImage->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
+        ui->artImage->setClipsToBounds(true);
+        ui->artImage->setUserInteractionEnabled(false);
+        setCorner(*ui->artImage, 10);
         constexpr double controls = 3 * 32 + 8;
-        track = add(*media, makeLabel(13, FontWeight::Semibold, ink::primary()), {60, 12, kInner - 60 - controls - 12, 18});
-        artist = add(*media, makeLabel(11.5, FontWeight::Regular, ink::muted()), {60, 31, kInner - 60 - controls - 12, 16});
+        ui->track = add(*ui->media, makeLabel(13, FontWeight::Semibold, ink::primary()), {60, 12, kInner - 60 - controls - 12, 18});
+        ui->artist = add(*ui->media, makeLabel(11.5, FontWeight::Regular, ink::muted()), {60, 31, kInner - 60 - controls - 12, 16});
         const auto button = [&](const char *name, int index, bool (os_services::MprisService::*action)(const std::string &)) {
-            auto tile = add(*media, Tile::button(name, 14, 32), {kInner - 10 - (3 - index) * 34.0 + 2, 14, 32, 32});
+            auto tile = add(*ui->media, Tile::button(name, 14, 32), {kInner - 10 - (3 - index) * 34.0 + 2, 14, 32, 32});
             tile->onClick = [this, action](bool) { (context.services.mpris->*action)({}); };
             return tile;
         };
-        previous = button("backward.fill", 0, &os_services::MprisService::previous);
-        playPause = button("play.fill", 1, &os_services::MprisService::playPause);
-        next = button("forward.fill", 2, &os_services::MprisService::next);
+        ui->previous = button("backward.fill", 0, &os_services::MprisService::previous);
+        ui->playPause = button("play.fill", 1, &os_services::MprisService::playPause);
+        ui->next = button("forward.fill", 2, &os_services::MprisService::next);
 
-        footer = add(card, std::make_shared<View>(), {0, 0, kWidth, kFooterHeight});
-        add(*footer, makeFill(ink::hairline()), {kInset, 0, kInner, 1});
-        batteryIcon = add(*footer, makeSymbol(ink::primary()), {kInset, 12, 28, 24});
-        batteryPercent = add(*footer, makeLabel(13, FontWeight::Semibold, ink::primary()), {kInset + 35, 14, 44, 20});
-        batteryText = add(*footer, makeLabel(12, FontWeight::Regular, ink::muted()), {});
+        ui->footer = add(card, std::make_shared<View>(), {0, 0, kWidth, kFooterHeight});
+        add(*ui->footer, makeFill(ink::hairline()), {kInset, 0, kInner, 1});
+        ui->batteryIcon = add(*ui->footer, makeSymbol(ink::primary()), {kInset, 12, 28, 24});
+        ui->batteryPercent = add(*ui->footer, makeLabel(13, FontWeight::Semibold, ink::primary()), {kInset + 35, 14, 44, 20});
+        ui->batteryText = add(*ui->footer, makeLabel(12, FontWeight::Regular, ink::muted()), {});
         const auto footerButton = [&](const char *name, double right, std::function<void()> action) {
-            auto tile = add(*footer, Tile::button(name, 16, 34), {kWidth - right - 34, 7, 34, 34});
+            auto tile = add(*ui->footer, Tile::button(name, 16, 34), {kWidth - right - 34, 7, 34, 34});
             tile->onClick = [this, action = std::move(action)](bool) { leaveFor(action); };
         };
         footerButton("power", 12, [this] {
@@ -285,8 +305,8 @@ struct ControlCenterPanel::Impl {
             system ? system->network() : noNetwork, system ? system->bluetooth() : noBluetooth,
             notifications && notifications->dnd(), context.isLight(), system ? system->powerProfile() : noProfile
         );
-        for (size_t i = 0; i < tiles.size(); ++i) {
-            TileView &view = tiles[i];
+        for (size_t i = 0; i < ui->tiles.size(); ++i) {
+            TileView &view = ui->tiles[i];
             const QuickTile &tile = next[i];
             if (view.shown == tile) continue;
             view.shown = tile;
@@ -334,90 +354,99 @@ struct ControlCenterPanel::Impl {
         };
         const auto light = system ? system->brightness() : os_services::BrightnessState{};
         const auto sound = system ? system->audio() : os_services::AudioState{};
-        show(brightness, light.available, light.value, false, light.value < 0.5 ? "sun.min.fill" : "sun.max.fill");
-        show(volume, sound.available, std::min(sound.volume, 1.0), sound.muted, volumeSymbol(sound.volume, sound.muted));
-        volume.button->setEnabled(sound.available);
+        show(ui->brightness, light.available, light.value, false, light.value < 0.5 ? "sun.min.fill" : "sun.max.fill");
+        show(ui->volume, sound.available, std::min(sound.volume, 1.0), sound.muted, volumeSymbol(sound.volume, sound.muted));
+        ui->volume.button->setEnabled(sound.available);
     }
 
     void syncBattery() {
         const auto battery = context.services.system ? context.services.system->battery() : os_services::BatteryState{};
-        for (const auto &view : std::initializer_list<std::shared_ptr<View>>{batteryIcon, batteryPercent, batteryText})
+        for (const auto &view : std::initializer_list<std::shared_ptr<View>>{ui->batteryIcon, ui->batteryPercent, ui->batteryText})
             view->setHidden(!battery.available);
         if (!battery.available) return;
-        batteryIcon->setImage(symbol(batterySymbol(battery), 17));
+        ui->batteryIcon->setImage(symbol(batterySymbol(battery), 17));
         const bool low = !battery.charging() && !battery.onAcPower && battery.percent <= 20;
-        batteryIcon->setTintColor(battery.charging() ? ink::green() : low ? ink::red() : ink::primary());
-        batteryPercent->setText(std::to_string(battery.percent) + "%");
-        const double width = std::ceil(batteryPercent->sizeThatFits({100, 20}).width);
-        batteryPercent->setFrame({kInset + 35, 14, width, 20});
+        ui->batteryIcon->setTintColor(battery.charging() ? ink::green() : low ? ink::red() : ink::primary());
+        ui->batteryPercent->setText(std::to_string(battery.percent) + "%");
+        const double width = std::ceil(ui->batteryPercent->sizeThatFits({100, 20}).width);
+        ui->batteryPercent->setFrame({kInset + 35, 14, width, 20});
         const double x = kInset + 35 + width + 8;
-        batteryText->setText(batteryDetail(battery));
-        batteryText->setFrame({x, 14, kWidth - 12 - 38 - 34 - 6 - x, 20});
+        ui->batteryText->setText(batteryDetail(battery));
+        ui->batteryText->setFrame({x, 14, kWidth - 12 - 38 - 34 - 6 - x, 20});
     }
 
     void syncMedia() {
         const auto *player = context.services.mpris ? context.services.mpris->active() : nullptr;
-        media->setHidden(!player);
+        ui->media->setHidden(!player);
         if (player) {
-            track->setText(oneLine(player->title.empty() ? player->identity : player->title));
-            artist->setText(oneLine(!player->artist.empty() ? player->artist
-                                    : player->title.empty() ? "재생 중인 곡 정보 없음"
-                                                            : player->identity));
-            playPause->setSymbol(player->playing() ? "pause.fill" : "play.fill", 15, ink::primary());
-            playPause->setEnabled(player->playing() ? player->canPause : player->canPlay);
-            previous->setEnabled(player->canGoPrevious);
-            next->setEnabled(player->canGoNext);
+            ui->track->setText(oneLine(player->title.empty() ? player->identity : player->title));
+            ui->artist->setText(oneLine(!player->artist.empty() ? player->artist
+                                        : player->title.empty() ? "재생 중인 곡 정보 없음"
+                                                                : player->identity));
+            ui->playPause->setSymbol(player->playing() ? "pause.fill" : "play.fill", 15, ink::primary());
+            ui->playPause->setEnabled(player->playing() ? player->canPause : player->canPlay);
+            ui->previous->setEnabled(player->canGoPrevious);
+            ui->next->setEnabled(player->canGoNext);
             showArt(player->artUrl);
+        } else {
+            clearArt();
         }
         const double footerY = player ? kMediaY + kMediaHeight + 12 : kMediaY + 4;
         quickHeight = footerY + kFooterHeight;
-        footer->setFrame({0, footerY, kWidth, kFooterHeight});
+        ui->footer->setFrame({0, footerY, kWidth, kFooterHeight});
         layoutCards();
     }
 
+    void clearArt() {
+        ui->shownArt.clear();
+        ui->artImage->setImage(nullptr);
+        ui->artImage->setHidden(true);
+        ui->art->setHidden(false);
+    }
+
     void showArt(const std::string &url) {
-        if (url == shownArt && !url.empty()) return;
-        shownArt = url;
+        if (url == ui->shownArt && !url.empty()) return;
+        ui->shownArt = url;
         // Covers on the web stay a note: a shell panel makes no requests of its own
         const std::string path = localPath(url);
         std::error_code error;
         const bool exists = !path.empty() && std::filesystem::is_regular_file(path, error);
         const auto image = exists ? Image::fromFile(path) : nullptr;
-        artImage->setImage(image);
-        artImage->setHidden(!image);
-        art->setHidden(image != nullptr);
-        art->showSymbol("music.note", 17, ink::secondary(), ink::hover());
+        ui->artImage->setImage(image);
+        ui->artImage->setHidden(!image);
+        ui->art->setHidden(image != nullptr);
+        ui->art->showSymbol("music.note", 17, ink::secondary(), ink::hover());
     }
 
     void syncInbox() {
         auto *service = context.services.notifications;
         static const std::vector<Notification> none;
         const auto &items = service ? service->history() : none;
-        while (rows.size() < items.size()) rows.push_back(makeRow(rows.size()));
-        for (size_t i = 0; i < rows.size(); ++i) {
-            rows[i]->tile->setHidden(i >= items.size());
-            if (i < items.size()) showRow(*rows[i], items[i]);
+        while (ui->rows.size() < items.size()) ui->rows.push_back(makeRow(ui->rows.size()));
+        for (size_t i = 0; i < ui->rows.size(); ++i) {
+            ui->rows[i]->tile->setHidden(i >= items.size());
+            if (i < items.size()) showRow(*ui->rows[i], items[i]);
         }
         const bool empty = items.empty();
-        emptyIcon->setImage(symbol(service && service->dnd() ? "bell.slash" : "bell", 15));
-        emptyIcon->setHidden(!empty);
-        emptyText->setHidden(!empty);
-        clearButton->setHidden(empty);
-        inboxBadge->setHidden(empty);
-        history->setHidden(empty);
-        inboxCount->setText(std::to_string(items.size()));
-        const double width = std::max(18.0, std::ceil(inboxCount->sizeThatFits({60, 18}).width) + 11);
-        const auto title = inboxTitle->layer()->bounds().size.width;
-        inboxBadge->setFrame({kInset + title + 8, (kHeaderHeight - 18) / 2, width, 18});
-        inboxCount->setFrame({0, 0, width, 18});
-        history->setContentSize({kRowWidth, std::max(0.0, double(items.size()) * (kRowHeight + kRowGap) - kRowGap)});
+        ui->emptyIcon->setImage(symbol(service && service->dnd() ? "bell.slash" : "bell", 15));
+        ui->emptyIcon->setHidden(!empty);
+        ui->emptyText->setHidden(!empty);
+        ui->clearButton->setHidden(empty);
+        ui->inboxBadge->setHidden(empty);
+        ui->history->setHidden(empty);
+        ui->inboxCount->setText(std::to_string(items.size()));
+        const double width = std::max(18.0, std::ceil(ui->inboxCount->sizeThatFits({60, 18}).width) + 11);
+        const auto title = ui->inboxTitle->layer()->bounds().size.width;
+        ui->inboxBadge->setFrame({kInset + title + 8, (kHeaderHeight - 18) / 2, width, 18});
+        ui->inboxCount->setFrame({0, 0, width, 18});
+        ui->history->setContentSize({kRowWidth, std::max(0.0, double(items.size()) * (kRowHeight + kRowGap) - kRowGap)});
         layoutCards();
     }
 
     std::unique_ptr<HistoryRow> makeRow(size_t index) {
         auto row = std::make_unique<HistoryRow>();
         HistoryRow *view = row.get();
-        add(*history, row->tile, {0, double(index) * (kRowHeight + kRowGap), kRowWidth, kRowHeight});
+        add(*ui->history, row->tile, {0, double(index) * (kRowHeight + kRowGap), kRowWidth, kRowHeight});
         add(*row->tile, row->icon, {12, (kRowHeight - 32) / 2, 32, 32});
         for (const auto &label : {row->app, row->summary, row->body}) row->tile->addSubview(label);
         add(*row->tile, row->close, {kRowWidth - 24 - 6, 6, 24, 24});
@@ -460,19 +489,19 @@ struct ControlCenterPanel::Impl {
     // The inbox takes what the quick controls leave, and no more than it needs.
     void layoutCards() {
         if (quickHeight == 0) return;
-        const double content = history->contentSize().height;
+        const double content = ui->history->contentSize().height;
         const double room = kSize.height - kGap - quickHeight;
         const double inboxHeight =
             content > 0 ? std::min(kHeaderHeight + content + 12, room) : kHeaderHeight + kEmptyHeight - 10;
         const double top = atBottom ? kSize.height - quickHeight - kGap - inboxHeight : 0;
         const ipr::Rect inboxFrame{0, top, kWidth, inboxHeight};
         const ipr::Rect quickFrame{0, top + inboxHeight + kGap, kWidth, quickHeight};
-        history->setFrame({12, kHeaderHeight, kRowWidth, std::max(0.0, inboxHeight - kHeaderHeight - 12)});
-        const double limit = std::max(0.0, content - history->bounds().size.height);
-        if (history->contentOffset().y > limit) history->setContentOffset({0, limit});
+        ui->history->setFrame({12, kHeaderHeight, kRowWidth, std::max(0.0, inboxHeight - kHeaderHeight - 12)});
+        const double limit = std::max(0.0, content - ui->history->bounds().size.height);
+        if (ui->history->contentOffset().y > limit) ui->history->setContentOffset({0, limit});
         const auto apply = [&] {
-            inbox->setFrame(inboxFrame);
-            quick->setFrame(quickFrame);
+            ui->inbox->setFrame(inboxFrame);
+            ui->quick->setFrame(quickFrame);
         };
         if (surface->isPresented()) View::animateSpring(0.28, 0, 0, 0, {}, apply);
         else View::performWithoutAnimation(apply);
@@ -483,12 +512,13 @@ struct ControlCenterPanel::Impl {
     }
 
     void leaveFor(const std::function<void()> &action) {
-        if (!surface->isPresented()) return;
+        if (!surface || !surface->isPresented()) return;
         surface->dismiss();
         action();
     }
 
     void open() {
+        ensureSurface();
         if (surface->isPresented()) return;
         auto config = wl::panels::controlCenter(kSize);
         config.keyboard = wl::KeyboardInteractivity::Exclusive;
@@ -496,7 +526,7 @@ struct ControlCenterPanel::Impl {
         if (system) config = besideBar(config, system->barPrefs(), false);
         atBottom = config.anchors & wl::AnchorBottom;
         surface->setConfig(config);
-        history->setContentOffset({0, 0});
+        ui->history->setContentOffset({0, 0});
         syncAll();
         surface->present();
         if (system) system->refresh();
@@ -510,15 +540,17 @@ void ControlCenterPanel::open() {
     if (impl_) impl_->open();
 }
 void ControlCenterPanel::close() {
-    if (impl_) impl_->surface->dismiss();
+    if (impl_ && impl_->surface) impl_->surface->dismiss();
 }
 void ControlCenterPanel::toggle() { isVisible() ? close() : open(); }
 void ControlCenterPanel::setAppearance(bool lightMode) {
-    if (impl_) impl_->surface->host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    if (!impl_) return;
+    impl_->appearanceOverride = lightMode;
+    if (impl_->surface) impl_->surface->setAppearance(lightMode);
 }
 void ControlCenterPanel::setVisible(bool visible) { visible ? open() : close(); }
-bool ControlCenterPanel::isVisible() const { return impl_ && impl_->surface->isPresented(); }
+bool ControlCenterPanel::isVisible() const { return impl_ && impl_->surface && impl_->surface->isPresented(); }
 void ControlCenterPanel::shutdown() { impl_.reset(); }
-LinuxHost *ControlCenterPanel::host() const { return impl_ ? &impl_->surface->host() : nullptr; }
+LinuxHost *ControlCenterPanel::host() const { return impl_ && impl_->surface ? &impl_->surface->host() : nullptr; }
 
 } // namespace os_shell

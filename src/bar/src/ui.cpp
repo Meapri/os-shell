@@ -4,6 +4,7 @@
 #include "UiUi/Application/Application.h"
 #include "UiUi/Application/Window.h"
 #include "UiUi/Events/EventDispatcher.h"
+#include "Vulkan/LayerRenderer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -542,30 +543,94 @@ void RootView::layoutSubviews() {
 // ---- Panels ----
 
 Overlay::Overlay(ShellContext &context, const char *nameSpace)
-    : context_(context), hideTimer_(context.app.loop(), [this] { hide(); }), afterTimer_(context.app.loop(), [this] {
+    : context_(context), nameSpace_(nameSpace), later_(context.app.loop()),
+      hideTimer_(context.app.loop(), [this] { hide(); }), afterTimer_(context.app.loop(), [this] {
           if (const auto after = std::exchange(after_, nullptr)) {
               after();
           }
-      }) {
+      }), trimTimer_(context.app.loop(), [this] { trimWhenSettled(); }) {}
+
+Overlay::~Overlay() = default;
+
+const std::shared_ptr<RootView> &Overlay::root() {
+    if (!root_) {
+        root_ = RootView::create();
+    }
+    return root_;
+}
+
+void Overlay::ensureHost() {
+    if (host_) {
+        return;
+    }
+    const auto rootView = root();
     host_ = LinuxHost::createPanel(
-        context.app,
-        {.nameSpace = nameSpace,
-         .output = {},
+        context_.app,
+        {.nameSpace = nameSpace_,
+         .output = output_,
          .layer = wayland::Layer::Overlay,
          .anchors = wayland::AnchorTop | wayland::AnchorBottom | wayland::AnchorLeft | wayland::AnchorRight,
          .size = {},
          .exclusiveZone = -1,
          .margins = {},
          .keyboard = wayland::KeyboardInteractivity::Exclusive},
-        context.makeBackend(),
-        [this] { return controllerFor(root_); }
+        context_.makeBackend(),
+        [rootView] { return controllerFor(rootView); }
     );
     enableHover(*host_);
-    host_->setAppearance(context.uiStyle());
-    host_->setClosedHandler([this] { hide(); });
+    host_->setAppearance(appearance_.value_or(context_.uiStyle()));
+    if (keyHandler_) {
+        host_->setKeyHandler(keyHandler_);
+    }
+    std::erase_if(glassProfiles_, [this](const auto &entry) {
+        const auto view = entry.first.lock();
+        if (!view) {
+            return true;
+        }
+        host_->setGlassProfile(view, entry.second);
+        return false;
+    });
+    host_->setClosedHandler([this] { later_.run([this] { hide(); }); });
 }
 
-Overlay::~Overlay() = default;
+LinuxHost &Overlay::host() {
+    ensureHost();
+    return *host_;
+}
+
+void Overlay::setAppearance(UserInterfaceStyle style) {
+    appearance_ = style;
+    if (host_) {
+        host_->setAppearance(style);
+    }
+}
+
+void Overlay::setKeyHandler(std::function<bool(const wayland::KeyInput &)> handler) {
+    keyHandler_ = std::move(handler);
+    if (host_) {
+        host_->setKeyHandler(keyHandler_);
+    }
+}
+
+void Overlay::setGlassProfile(std::weak_ptr<VisualEffectView> view, wayland::GlassProfile profile) {
+    const auto locked = view.lock();
+    if (!locked) {
+        return;
+    }
+    for (auto &entry : glassProfiles_) {
+        if (entry.first.lock() == locked) {
+            entry.second = profile;
+            if (host_) {
+                host_->setGlassProfile(locked, profile);
+            }
+            return;
+        }
+    }
+    glassProfiles_.emplace_back(std::move(view), profile);
+    if (host_) {
+        host_->setGlassProfile(locked, profile);
+    }
+}
 
 void Overlay::open(const std::string &output, double duration, std::function<void()> enter) {
     // Reopened while it fades out: the last choice still counts
@@ -574,15 +639,35 @@ void Overlay::open(const std::string &output, double duration, std::function<voi
         after();
     }
     hideTimer_.stop();
+    trimTimer_.stop();
     open_ = true;
-    if (output != output_) {
-        output_ = output;
+    const bool outputChanged = output != output_;
+    output_ = output;
+    const bool freshHost = !host_;
+    ensureHost();
+    if (outputChanged && !freshHost) {
         auto config = host_->surface().layerConfig();
-        config.output = output;
+        config.output = output_;
         host_->surface().setLayerConfig(std::move(config));
     }
     host_->show();
     View::animate(duration, 0, AnimationOptions(AnimationCurve::EaseOut), enter);
+    if (trimAfterEnter_) {
+        trimTimer_.start(std::chrono::microseconds(int64_t(duration * 1e6)) + std::chrono::milliseconds(80));
+    }
+}
+
+void Overlay::trimWhenSettled() {
+    if (!open_ || !host_) {
+        return;
+    }
+    if (host_->windowScene()->hasPendingUpdates() || !host_->surface().isMapped()) {
+        trimTimer_.start(std::chrono::milliseconds(80));
+        return;
+    }
+    if (auto *backend = dynamic_cast<wayland::IprVulkanSurfaceBackend *>(&host_->surface().output())) {
+        backend->vulkanRenderer().releaseTransientResources();
+    }
 }
 
 void Overlay::close(double duration, std::function<void()> leave, std::function<void()> after) {
@@ -590,6 +675,7 @@ void Overlay::close(double duration, std::function<void()> leave, std::function<
         return;
     }
     open_ = false;
+    trimTimer_.stop();
     after_ = std::move(after);
     View::animate(duration, 0, AnimationOptions(AnimationCurve::EaseIn), leave);
     // A timer and not the animation's end, which never comes while the output is off
@@ -599,14 +685,24 @@ void Overlay::close(double duration, std::function<void()> leave, std::function<
 void Overlay::closeNow() {
     open_ = false;
     after_ = nullptr;
+    trimTimer_.stop();
     afterTimer_.stop();
+    if (!host_ && !hideTimer_.isActive()) {
+        return;
+    }
     hide();
 }
 
 void Overlay::hide() {
     hideTimer_.stop();
+    trimTimer_.stop();
     open_ = false;
-    host_->hide();
+    if (onWillHide) {
+        onWillHide();
+    }
+    if (host_) {
+        host_->hide();
+    }
     if (onHidden) {
         onHidden();
     }

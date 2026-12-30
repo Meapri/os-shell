@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstring>
 
 namespace os_services {
 namespace {
@@ -39,12 +40,13 @@ public:
     }
 
 private:
-    void skipSpace() {
+    inline void skipSpace() {
+        if (p_ < end_ && static_cast<unsigned char>(*p_) > ' ') return;
         while (p_ < end_ && (*p_ == ' ' || *p_ == '\t' || *p_ == '\n' || *p_ == '\r')) p_++;
     }
 
     bool literal(std::string_view word) {
-        if (size_t(end_ - p_) < word.size() || std::string_view(p_, word.size()) != word) return false;
+        if (size_t(end_ - p_) < word.size() || std::memcmp(p_, word.data(), word.size()) != 0) return false;
         p_ += word.size();
         return true;
     }
@@ -79,13 +81,12 @@ private:
         }
         while (true) {
             skipSpace();
-            std::string key;
-            if (p_ == end_ || *p_ != '"' || !parseString(key)) return false;
+            if (p_ == end_ || *p_ != '"') return false;
+            members.emplace_back();
+            if (!parseString(members.back().first)) return false;
             skipSpace();
             if (p_ == end_ || *p_++ != ':') return false;
-            Json value;
-            if (!parseValue(value, depth + 1)) return false;
-            members.emplace_back(std::move(key), std::move(value));
+            if (!parseValue(members.back().second, depth + 1)) return false;
             skipSpace();
             if (p_ == end_) return false;
             const char c = *p_++;
@@ -106,9 +107,8 @@ private:
             return true;
         }
         while (true) {
-            Json value;
-            if (!parseValue(value, depth + 1)) return false;
-            items.push_back(std::move(value));
+            items.emplace_back();
+            if (!parseValue(items.back(), depth + 1)) return false;
             skipSpace();
             if (p_ == end_) return false;
             const char c = *p_++;
@@ -121,20 +121,46 @@ private:
 
     bool hex4(uint32_t& out) {
         if (end_ - p_ < 4) return false;
-        const auto [ptr, ec] = std::from_chars(p_, p_ + 4, out, 16);
-        if (ec != std::errc{} || ptr != p_ + 4) return false;
+        uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) {
+            const unsigned char c = static_cast<unsigned char>(p_[i]);
+            uint32_t d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+            else return false;
+            v = (v << 4) | d;
+        }
         p_ += 4;
+        out = v;
         return true;
     }
 
     bool parseString(std::string& out) {
         p_++;
+        // Fast path: unescaped string (the 99.9% case)
+        const char* run = p_;
+        while (p_ < end_ && *p_ != '"' && *p_ != '\\') p_++;
+        if (p_ == end_) return false;
+        if (*p_ == '"') {
+            out.assign(run, size_t(p_ - run));
+            p_++;
+            return true;
+        }
+        // Slow path: contains escapes
+        out.assign(run, size_t(p_ - run));
         while (p_ < end_) {
-            const char* run = p_;
-            while (p_ < end_ && *p_ != '"' && *p_ != '\\') p_++;
-            out.append(run, p_);
-            if (p_ == end_) return false;
-            if (*p_++ == '"') return true;
+            if (*p_ == '"') {
+                p_++;
+                return true;
+            }
+            if (*p_ != '\\') {
+                run = p_;
+                while (p_ < end_ && *p_ != '"' && *p_ != '\\') p_++;
+                out.append(run, size_t(p_ - run));
+                continue;
+            }
+            p_++;
             if (p_ == end_) return false;
             switch (const char c = *p_++) {
             case '"': case '\\': case '/': out += c; break;
@@ -176,6 +202,24 @@ private:
     bool parseNumber(Json& out) {
         const char* start = p_;
         if (*p_ != '-' && (*p_ < '0' || *p_ > '9')) return false;
+        const bool neg = (*p_ == '-');
+        if (neg) p_++;
+        if (p_ < end_ && *p_ >= '0' && *p_ <= '9') {
+            uint64_t acc = 0;
+            int digits = 0;
+            while (p_ < end_ && *p_ >= '0' && *p_ <= '9' && digits < 18) {
+                acc = acc * 10 + uint64_t(*p_ - '0');
+                p_++;
+                digits++;
+            }
+            if (p_ == end_ || (*p_ != '.' && *p_ != 'e' && *p_ != 'E' && *p_ != '+' && *p_ != '-'
+                               && (*p_ < '0' || *p_ > '9'))) {
+                out = Json(neg ? -int64_t(acc) : int64_t(acc));
+                return true;
+            }
+        }
+        // Fallback for floats, >18-digit integers, or malformed sequences
+        p_ = start;
         bool integral = true;
         while (p_ < end_) {
             const char c = *p_;
@@ -241,7 +285,9 @@ std::string Json::dump() const {
         } else if (const auto* b = std::get_if<bool>(&j.value_)) {
             out += *b ? "true" : "false";
         } else if (const auto* i = std::get_if<int64_t>(&j.value_)) {
-            out += std::to_string(*i);
+            char buffer[32];
+            const auto r = std::to_chars(buffer, buffer + sizeof buffer, *i);
+            out.append(buffer, r.ptr);
         } else if (const auto* d = std::get_if<double>(&j.value_)) {
             if (!std::isfinite(*d)) {
                 out += "null";

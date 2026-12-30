@@ -22,7 +22,7 @@ PanelSurface::PanelSurface(
       afterTimer_(context.app.loop(), [this] {
           for (const auto &task : std::exchange(after_, {})) task();
       }),
-      fades_(fades) {
+      light_(context.isLight()), fades_(fades) {
     host_ = LinuxHost::createPanel(context.app, config_, context.makeBackend(), [&] {
         auto root = std::make_shared<View>();
         content_ = std::make_shared<View>();
@@ -34,7 +34,7 @@ PanelSurface::PanelSurface(
         controller->setView(root);
         return controller;
     });
-    host_->setAppearance(context.uiStyle());
+    host_->setAppearance(light_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
     // UiUi drops every hover of a scene that does not draw the pointer itself, and LinuxHost leaves that to the
     // compositor. With a locked pointer it draws none, and still tells recognizers that ask for it (Tile's).
     // The arbiter, which would draw it, only knows of a lock that is newer than itself.
@@ -49,7 +49,7 @@ PanelSurface::PanelSurface(
         if (onClosed) onClosed();
     });
     if (auto *system = context.services.system)
-        themeListener_ = system->themeChanged.connect([this] { host_->setAppearance(context_.uiStyle()); });
+        themeListener_ = system->themeChanged.connect([this] { setAppearance(context_.isLight()); });
 }
 
 PanelSurface::~PanelSurface() {
@@ -73,10 +73,15 @@ void PanelSurface::setInputRegion(std::optional<std::vector<wayland::Rect>> regi
     if (presented_) host_->surface().setInputRegion(region_);
 }
 
+void PanelSurface::setAppearance(bool light) {
+    light_ = light;
+    if (host_) host_->setAppearance(light_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+}
+
 void PanelSurface::present() {
     ++generation_;
     deadline_.stop();
-    host_->setAppearance(context_.uiStyle());
+    host_->setAppearance(light_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
     if (fades_ && !host_->isShown()) {
         View::performWithoutAnimation([this] {
             content_->setAlpha(0);
@@ -146,6 +151,7 @@ void PanelSurface::finishHiding() {
     deadline_.stop();
     if (presented_) return;
     host_->hide();
+    if (onHidden) onHidden();
     if (!after_.empty()) afterTimer_.start(kFocusDelay);
 }
 

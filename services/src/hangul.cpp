@@ -1,6 +1,8 @@
 #include "os_services/hangul.hpp"
 
+#include <array>
 #include <clocale>
+#include <cstdint>
 #include <cwctype>
 
 namespace os_services {
@@ -16,20 +18,83 @@ constexpr std::u32string_view kBoundary = U" \t\n\r\f\v\u00A0-_.,:;/()&+";
 constexpr char32_t kFirst = 0xAC00;
 constexpr char32_t kLast = 0xD7A3;
 
-bool isSyllable(char32_t c) { return c >= kFirst && c <= kLast; }
-bool isChoseong(char32_t c) { return kChoseong.find(c) != kChoseong.npos; }
+// O(1) choseong lookup for Compatibility Jamo consonants U+3131..U+314E
+constexpr std::array<int8_t, 30> kChoseongMap = [] {
+    std::array<int8_t, 30> m{};
+    m.fill(-1);
+    for (size_t i = 0; i < kChoseong.size(); ++i) m[kChoseong[i] - 0x3131] = int8_t(i);
+    return m;
+}();
+
+struct JongseongSplit {
+    uint8_t kept;
+    char32_t tailChar;
+    int8_t tailIdx;
+};
+
+constexpr std::array<JongseongSplit, 28> kJongseongSplit = [] {
+    std::array<JongseongSplit, 28> t{};
+    for (size_t f = 1; f < 28; ++f) {
+        const std::u32string_view tail = kJongseong[f];
+        uint8_t kept = 0;
+        if (tail.size() > 1) {
+            while (kJongseong[kept] != tail.substr(0, 1)) ++kept;
+        }
+        const char32_t tc = tail.back();
+        const int8_t idx = (tc >= 0x3131 && tc <= 0x314E) ? kChoseongMap[tc - 0x3131] : -1;
+        t[f] = {kept, tc, idx};
+    }
+    return t;
+}();
+
+constexpr std::array<uint8_t, 128> kAsciiBoundary = [] {
+    std::array<uint8_t, 128> t{};
+    for (const char32_t c : kBoundary)
+        if (c < 128) t[c] = 1;
+    return t;
+}();
+
+inline bool isSyllable(char32_t c) { return c >= kFirst && c <= kLast; }
+
+inline int choseongIndex(char32_t c) {
+    return (c >= 0x3131 && c <= 0x314E) ? kChoseongMap[c - 0x3131] : -1;
+}
+
+inline bool isBoundary(char32_t c) {
+    return c < 128 ? kAsciiBoundary[c] != 0 : c == 0x00A0;
+}
 
 // `consonant` itself or any syllable that starts with it
-bool startsWith(char32_t c, char32_t consonant) {
+inline bool startsWithIdx(char32_t c, char32_t consonant, int idx) {
     if (c == consonant) return true;
-    const char32_t start = kFirst + char32_t(kChoseong.find(consonant)) * 588;
+    const char32_t start = kFirst + char32_t(idx) * 588;
     return c >= start && c < start + 588;
 }
 
-char32_t lower(char32_t c) {
+inline char32_t lower(char32_t c) {
     if (c < 0x80) return c >= U'A' && c <= U'Z' ? c + 32 : c;
+    // Hangul syllables and Jamo have no case; skip towlower_l
+    if ((c >= kFirst && c <= kLast) || (c >= 0x3130 && c <= 0x318F) || (c >= 0x1100 && c <= 0x11FF)) return c;
     static const locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
     return utf8 ? char32_t(towlower_l(wint_t(c), utf8)) : c;
+}
+
+inline char32_t decodeOne(std::string_view text, size_t& i) {
+    const auto b = static_cast<unsigned char>(text[i]);
+    if (b < 0x80) {
+        ++i;
+        return b;
+    }
+    const int length = b >= 0xC2 && b < 0xE0 ? 2 : b >= 0xE0 && b < 0xF0 ? 3 : b >= 0xF0 && b < 0xF5 ? 4 : 0;
+    char32_t c = length == 2 ? b & 0x1F : length == 3 ? b & 0x0F : b & 0x07;
+    bool ok = length > 0 && i + size_t(length) <= text.size();
+    for (int k = 1; ok && k < length; k++) {
+        const auto next = static_cast<unsigned char>(text[i + size_t(k)]);
+        ok = (next & 0xC0) == 0x80;
+        c = c << 6 | (next & 0x3F);
+    }
+    i += ok ? size_t(length) : 1;
+    return ok ? c : U'\uFFFD';
 }
 
 } // namespace
@@ -37,24 +102,13 @@ char32_t lower(char32_t c) {
 std::u32string utf8Decode(std::string_view text) {
     std::u32string out;
     out.reserve(text.size());
-    for (size_t i = 0; i < text.size();) {
-        const auto b = static_cast<unsigned char>(text[i]);
-        const int length = b < 0x80 ? 1 : b >= 0xC2 && b < 0xE0 ? 2 : b >= 0xE0 && b < 0xF0 ? 3 : b >= 0xF0 && b < 0xF5 ? 4 : 0;
-        char32_t c = length == 1 ? b : length == 2 ? b & 0x1F : length == 3 ? b & 0x0F : b & 0x07;
-        bool ok = length > 0 && i + size_t(length) <= text.size();
-        for (int k = 1; ok && k < length; k++) {
-            const auto next = static_cast<unsigned char>(text[i + size_t(k)]);
-            ok = (next & 0xC0) == 0x80;
-            c = c << 6 | (next & 0x3F);
-        }
-        out += ok ? c : U'\uFFFD';
-        i += ok ? size_t(length) : 1;
-    }
+    for (size_t i = 0; i < text.size();) out += decodeOne(text, i);
     return out;
 }
 
 std::string utf8Encode(std::u32string_view text) {
     std::string out;
+    out.reserve(text.size());
     for (const char32_t c : text) {
         if (c < 0x80) {
             out += char(c);
@@ -77,8 +131,26 @@ std::string utf8Encode(std::u32string_view text) {
 
 std::u32string normalizeForSearch(std::string_view text) {
     std::u32string out;
-    for (const char32_t raw : utf8Decode(text)) {
-        const char32_t c = lower(raw);
+    if (text.empty()) return out;
+    // Fast path for ASCII-only strings (no Jamo composition possible)
+    bool ascii = true;
+    for (const unsigned char b : text) {
+        if (b >= 0x80) {
+            ascii = false;
+            break;
+        }
+    }
+    if (ascii) {
+        out.resize(text.size());
+        for (size_t i = 0; i < text.size(); ++i) {
+            const unsigned char b = static_cast<unsigned char>(text[i]);
+            out[i] = (b >= 'A' && b <= 'Z') ? char32_t(b + 32) : char32_t(b);
+        }
+        return out;
+    }
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        const char32_t c = lower(decodeOne(text, i));
         if (!out.empty()) {
             char32_t& last = out.back();
             if (last >= 0x1100 && last < 0x1113 && c >= 0x1161 && c < 0x1176) {
@@ -97,7 +169,7 @@ std::u32string normalizeForSearch(std::string_view text) {
 
 char32_t choseongOf(char32_t c) {
     if (isSyllable(c)) return kChoseong[(c - kFirst) / 588];
-    return isChoseong(c) ? c : 0;
+    return choseongIndex(c) >= 0 ? c : 0;
 }
 
 std::string indexLetter(std::string_view name) {
@@ -116,21 +188,23 @@ bool nameLess(std::string_view a, std::string_view b) {
 }
 
 bool TokenMatcher::matchesAt(const std::u32string& text, size_t at) const {
-    if (at + token_.size() > text.size()) return false;
-    for (size_t i = 0; i < token_.size(); i++) {
-        const char32_t want = token_[i], have = text[at + i];
-        if (isChoseong(want)) {
-            if (!startsWith(have, want)) return false;
-        } else if (isSyllable(want) && i + 1 == token_.size()) {
+    const size_t n = token_.size();
+    if (at + n > text.size()) return false;
+    const char32_t* tok = token_.data();
+    const char32_t* txt = text.data() + at;
+    for (size_t i = 0; i < n; ++i) {
+        const char32_t want = tok[i], have = txt[i];
+        const int idx = choseongIndex(want);
+        if (idx >= 0) {
+            if (!startsWithIdx(have, want, idx)) return false;
+        } else if (i + 1 == n && isSyllable(want)) {
             const char32_t final = (want - kFirst) % 28, open = want - final;
             if (final == 0) return have >= open && have < open + 28;
             if (have == want) return true;
             // The final consonant may turn out to start the next syllable: "팡" on the way to "파이"
-            const std::u32string_view tail = kJongseong[final];
-            char32_t kept = 0;
-            if (tail.size() > 1)
-                while (kJongseong[kept] != tail.substr(0, 1)) kept++;
-            return have == open + kept && at + i + 1 < text.size() && startsWith(text[at + i + 1], tail.back());
+            const JongseongSplit& sp = kJongseongSplit[final];
+            return have == open + sp.kept && at + i + 1 < text.size()
+                && startsWithIdx(txt[i + 1], sp.tailChar, sp.tailIdx);
         } else if (want != have) {
             return false;
         }
@@ -139,38 +213,70 @@ bool TokenMatcher::matchesAt(const std::u32string& text, size_t at) const {
 }
 
 int TokenMatcher::quality(const std::u32string& text) const {
-    if (token_.empty() || text.empty()) return 0;
+    const size_t n = token_.size(), m = text.size();
+    if (n == 0 || m < n) return 0;
     if (matchesAt(text, 0)) return 3;
+
+    // Pre-decode the first token character to skip non-matching positions quickly
+    const char32_t first = token_[0];
+    const int firstCho = choseongIndex(first);
+    const bool firstOpenSyl = (n == 1 && isSyllable(first));
+    const char32_t firstStart = firstCho >= 0 ? kFirst + char32_t(firstCho) * 588 : 0;
+    const char32_t* txt = text.data();
+    const size_t maxAt = m - n;
     int best = 0;
-    for (size_t at = 1; at + token_.size() <= text.size(); at++) {
-        if (!matchesAt(text, at)) continue;
-        if (kBoundary.find(text[at - 1]) != kBoundary.npos) return 2;
+
+    for (size_t at = 1; at <= maxAt; ++at) {
+        const char32_t h = txt[at];
+        if (firstCho >= 0) {
+            if (h != first && (h < firstStart || h >= firstStart + 588)) continue;
+        } else if (!firstOpenSyl) {
+            if (h != first) continue;
+        }
+        if (n > 1 && !matchesAt(text, at)) continue;
+        if (firstOpenSyl && !matchesAt(text, at)) continue;
+        if (isBoundary(txt[at - 1])) return 2;
         best = 1;
     }
     return best;
 }
 
 bool TokenMatcher::fuzzy(const std::u32string& text) const {
-    if (token_.size() < 3) return false;
+    const size_t n = token_.size(), m = text.size();
+    if (n < 3 || m < n) return false;
+    const char32_t* tok = token_.data();
+    const char32_t* txt = text.data();
+    const char32_t first = tok[0];
+    const int firstCho = choseongIndex(first);
+    const char32_t firstStart = firstCho >= 0 ? kFirst + char32_t(firstCho) * 588 : 0;
+
     const auto matches = [](char32_t want, char32_t have) {
-        return isChoseong(want) ? startsWith(have, want) : want == have;
+        const int idx = choseongIndex(want);
+        return idx >= 0 ? startsWithIdx(have, want, idx) : want == have;
     };
-    for (size_t start = 0; start < text.size(); start++) {
-        if (start > 0 && kBoundary.find(text[start - 1]) == kBoundary.npos) continue;
-        if (!matches(token_[0], text[start])) continue;
-        size_t used = 1, at = start + 1;
-        const size_t end = std::min(text.size(), start + token_.size() * 2);
-        for (; at < end && used < token_.size(); at++)
-            if (matches(token_[used], text[at])) used++;
-        if (used == token_.size()) return true;
+
+    for (size_t start = 0; start < m; ++start) {
+        if (start > 0 && !isBoundary(txt[start - 1])) continue;
+        const char32_t h0 = txt[start];
+        if (firstCho >= 0) {
+            if (h0 != first && (h0 < firstStart || h0 >= firstStart + 588)) continue;
+        } else if (h0 != first) {
+            continue;
+        }
+        size_t used = 1;
+        const size_t end = std::min(m, start + n * 2);
+        for (size_t at = start + 1; at < end && used < n; ++at)
+            if (matches(tok[used], txt[at])) ++used;
+        if (used == n) return true;
     }
     return false;
 }
 
 std::vector<TokenMatcher> searchTokens(std::string_view query) {
     std::vector<TokenMatcher> out;
+    const std::u32string norm = normalizeForSearch(query);
     std::u32string token;
-    for (const char32_t c : normalizeForSearch(query) + U" ") {
+    for (const char32_t c : norm) {
         if (c != U' ' && c != U'\t' && c != U'\n' && c != U'\u3000' && c != U'\u00A0') {
             token += c;
         } else if (!token.empty()) {
@@ -178,6 +284,7 @@ std::vector<TokenMatcher> searchTokens(std::string_view query) {
             token.clear();
         }
     }
+    if (!token.empty()) out.emplace_back(std::move(token));
     return out;
 }
 

@@ -46,10 +46,17 @@ std::shared_ptr<LinuxTextField> makePromptField() {
     return field;
 }
 
+struct PanelSurface::ClipboardRunner {
+    os_services::Reactor reactor;
+    os_services::ProcessRunner processes{reactor};
+    std::unique_ptr<wayland::EventLoop::Watch> watch;
+    explicit ClipboardRunner(wayland::EventLoop &loop)
+        : watch(loop.watch(reactor.fd(), EPOLLIN, [this](uint32_t) { reactor.dispatch(); })) {}
+};
+
 PanelSurface::PanelSurface(ShellContext &context, wayland::LayerConfig config)
     : context_(context), config_(std::move(config)), light_(context.isLight()),
-      sheetHeight_(config_.size.height), closing_(context.app.loop(), [this] { finishClosing(); }),
-      opening_(context.app.loop(), [this] { fadeIn(); }) {
+      sheetHeight_(config_.size.height) {
     config_.keyboard = wayland::KeyboardInteractivity::Exclusive;
 }
 
@@ -63,6 +70,8 @@ bool PanelSurface::isOnScreen() const {
 }
 
 void PanelSurface::create() {
+    closing_ = std::make_unique<wayland::Timer>(context_.app.loop(), [this] { finishClosing(); });
+    opening_ = std::make_unique<wayland::Timer>(context_.app.loop(), [this] { fadeIn(); });
     host_ = LinuxHost::createPanel(context_.app, config_, context_.makeBackend(), [this] {
         const double width = config_.size.width;
         auto root = std::make_shared<View>();
@@ -103,14 +112,16 @@ void PanelSurface::create() {
         return onKey && onKey(key);
     });
     // Its output is gone. Not from inside the callback: closing hides the surface.
-    host_->setClosedHandler([this] { closing_.start(std::chrono::nanoseconds(1)); });
+    host_->setClosedHandler([this] { closing_->start(std::chrono::nanoseconds(1)); });
     if (build) {
         build();
     }
 }
 
 void PanelSurface::open() {
-    closing_.stop();
+    if (closing_) {
+        closing_->stop();
+    }
     if (!host_) {
         create();
     }
@@ -139,7 +150,7 @@ void PanelSurface::fadeIn() {
     // Not before the first frame is out: the renderer may take longer to start than the fade lasts. An output
     // that is off never shows one.
     if (host_->surface().stats().presents == presentsBefore_ && ++waits_ < kMostWaits) {
-        opening_.start(std::chrono::milliseconds(4));
+        opening_->start(std::chrono::milliseconds(4));
         return;
     }
     View::animate(kFadeIn, 0, easeOut(), [this] {
@@ -149,7 +160,9 @@ void PanelSurface::fadeIn() {
 }
 
 void PanelSurface::close(bool animated) {
-    opening_.stop();
+    if (opening_) {
+        opening_->stop();
+    }
     if (!isOnScreen()) {
         open_ = false;
         return;
@@ -171,11 +184,13 @@ void PanelSurface::close(bool animated) {
         sheet_->setAlpha(0);
         sheet_->setTransform(ipr::Transform3D::scale(kRestScale, kRestScale, 1));
     });
-    closing_.start(std::chrono::milliseconds(int(kFadeOut * 1000) + 30));
+    closing_->start(std::chrono::milliseconds(int(kFadeOut * 1000) + 30));
 }
 
 void PanelSurface::finishClosing() {
-    closing_.stop();
+    if (closing_) {
+        closing_->stop();
+    }
     open_ = false;
     if (host_) {
         host_->hide();
@@ -238,6 +253,13 @@ void PanelSurface::resetComposition(LinuxTextField &field) {
 
 // ---- Clipboard ----
 
+PanelSurface::ClipboardRunner &PanelSurface::ensureClipboard() {
+    if (!clipboard_) {
+        clipboard_ = std::make_unique<ClipboardRunner>(context_.app.loop());
+    }
+    return *clipboard_;
+}
+
 void PanelSurface::copy(const std::string &text) {
     // Through a private file: an argument would show in the process list, and is limited to 128 KiB.
     std::string path = os_services::paths::runtimeDir() + "/os-agent-copy-XXXXXX";
@@ -254,14 +276,13 @@ void PanelSurface::copy(const std::string &text) {
         written += size_t(count);
     }
     ::close(file);
-    processes_.detach({"sh", "-c", "wl-copy --type 'text/plain;charset=utf-8' < \"$1\"; rm -f \"$1\"", "sh", path});
+    ensureClipboard().processes.detach(
+        {"sh", "-c", "wl-copy --type 'text/plain;charset=utf-8' < \"$1\"; rm -f \"$1\"", "sh", path}
+    );
 }
 
 void PanelSurface::pasteInto(const std::shared_ptr<LinuxTextField> &field) {
-    if (!watch_) {
-        watch_ = context_.app.loop().watch(reactor_.fd(), EPOLLIN, [this](uint32_t) { reactor_.dispatch(); });
-    }
-    processes_.run(
+    ensureClipboard().processes.run(
         {"wl-paste", "--no-newline", "--type", "text"},
         [this, weak = std::weak_ptr(field)](const os_services::ProcessResult &result) {
             const auto target = weak.lock();

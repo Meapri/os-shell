@@ -91,6 +91,7 @@ private:
     std::string output_;
     bool left_ = false, enabled_ = true;
     bool expanded_ = false, popoverOpen_ = false;
+    int layoutFilled_ = -1;
     // Off for a moment after a click: the next window's pill must not open under a pointer that has just
     // closed this one, or a double click on × would close both.
     bool armed_ = true;

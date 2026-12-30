@@ -110,13 +110,33 @@ std::shared_ptr<const Image> IconCache::app(const std::string &id, double points
     auto *apps = context_.services.apps;
     if (!apps || id.empty()) return nullptr;
     const int pixels = int(std::lround(points * scale));
-    const auto [entry, isNew] = images_.try_emplace({id, pixels});
-    if (isNew) {
-        const auto *app = apps->byId(id);
-        const auto icon = app ? apps->icon(*app, pixels) : nullptr;
-        if (icon) entry->second = imageFromRgba(*icon, scale);
+    const Key key{id, pixels};
+    if (const auto found = images_.find(key); found != images_.end()) {
+        order_.splice(order_.begin(), order_, found->second.lru);
+        return found->second.image;
     }
-    return entry->second;
+    const auto *app = apps->byId(id);
+    const auto icon = app ? apps->icon(*app, pixels) : nullptr;
+    auto image = icon ? imageFromRgba(*icon, scale) : nullptr;
+    if (maxEntries_ == 0) return image;
+    order_.push_front(key);
+    images_.emplace(key, Entry{image, order_.begin()});
+    while (images_.size() > maxEntries_) {
+        images_.erase(order_.back());
+        order_.pop_back();
+    }
+    return image;
+}
+
+void IconCache::pruneExcept(const std::unordered_set<std::string> &keepIds) {
+    for (auto it = order_.begin(); it != order_.end();) {
+        if (keepIds.contains(it->first)) {
+            ++it;
+        } else {
+            images_.erase(*it);
+            it = order_.erase(it);
+        }
+    }
 }
 
 // ---- Views ----

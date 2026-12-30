@@ -104,6 +104,7 @@ struct StartMenuPanel::Impl {
     IconCache icons;
     std::unique_ptr<PanelSurface> surface;
     Connections connections;
+    std::optional<bool> appearanceOverride;
 
     Mode mode = Mode::Pinned;
     bool allApps = false;
@@ -124,32 +125,51 @@ struct StartMenuPanel::Impl {
     std::vector<std::unique_ptr<RecentTile>> recentTiles;
     std::shared_ptr<Label> recentHeading, recentHint, noResults;
     std::shared_ptr<ScrollView> allScroll, resultScroll;
-    std::shared_ptr<ScrollWatcher> watcher = std::make_shared<ScrollWatcher>();
+    std::shared_ptr<ScrollWatcher> watcher;
     std::vector<std::unique_ptr<ResultRow>> rows;
     std::unique_ptr<ResultRow> agentRow;
 
-    explicit Impl(ShellContext &shell) : context(shell), icons(shell) {
-        auto config = wl::panels::startMenu(kSize);
-        config.keyboard = wl::KeyboardInteractivity::Exclusive;
-        std::shared_ptr<VisualEffectView> glass;
-        surface = std::make_unique<PanelSurface>(context, config, [&](View &root) { glass = build(root); });
-        surface->host().setGlassProfile(glass, wl::GlassProfile::Regular);
-        surface->host().setKeyHandler([this](const wl::KeyInput &key) { return handleKey(key); });
+    explicit Impl(ShellContext &shell) : context(shell), icons(shell, 48) {
         if (auto *apps = context.services.apps) {
             const auto refresh = [this] {
                 icons.clear();
                 for (auto *tiles : {&pinnedTiles, &allTiles})
                     for (auto &tile : *tiles) tile->hasIcon = false;
-                if (surface->isPresented()) rebuild();
+                if (surface && surface->isPresented()) rebuild();
             };
             connections.on(apps->changed, refresh);
             connections.on(apps->iconThemeChanged, refresh);
         }
         if (auto *agent = context.services.agent) {
             connections.on(agent->changed, [this] {
-                if (surface->isPresented() && mode == Mode::Pinned) rebuild();
+                if (surface && surface->isPresented() && mode == Mode::Pinned) rebuild();
             });
         }
+    }
+
+    void ensureSurface() {
+        if (surface) return;
+        watcher = std::make_shared<ScrollWatcher>();
+        auto config = wl::panels::startMenu(kSize);
+        config.keyboard = wl::KeyboardInteractivity::Exclusive;
+        std::shared_ptr<VisualEffectView> glass;
+        surface = std::make_unique<PanelSurface>(context, config, [&](View &root) { glass = build(root); });
+        surface->host().setGlassProfile(glass, wl::GlassProfile::Regular);
+        surface->host().setKeyHandler([this](const wl::KeyInput &key) { return handleKey(key); });
+        surface->onHidden = [this] { releaseTransient(); };
+        if (appearanceOverride) surface->setAppearance(*appearanceOverride);
+    }
+
+    void releaseTransient() {
+        std::unordered_set<std::string> keep;
+        keep.reserve(pinnedCount);
+        for (size_t i = 0; i < std::min(pinnedCount, pinnedTiles.size()); ++i) {
+            if (!pinnedTiles[i]->entry.icon.empty()) keep.insert(pinnedTiles[i]->entry.icon);
+        }
+        icons.pruneExcept(keep);
+        for (const auto &tile : allTiles) tile->tile->removeFromSuperview();
+        allTiles.clear();
+        for (const auto &row : rows) row->icon().show(nullptr, "");
     }
 
     // ---- Views ----
@@ -410,6 +430,7 @@ struct StartMenuPanel::Impl {
     // ---- State ----
 
     void open(bool all) {
+        ensureSurface();
         allApps = all;
         category = "all";
         resetSelection();
@@ -590,7 +611,7 @@ void StartMenuPanel::open(bool allApps) {
     if (impl_) impl_->open(allApps);
 }
 void StartMenuPanel::close() {
-    if (impl_) impl_->surface->dismiss();
+    if (impl_ && impl_->surface) impl_->surface->dismiss();
 }
 void StartMenuPanel::toggle() { toggle(false); }
 void StartMenuPanel::toggle(bool allApps) {
@@ -599,13 +620,15 @@ void StartMenuPanel::toggle(bool allApps) {
     else open(allApps);
 }
 void StartMenuPanel::setAppearance(bool lightMode) {
-    if (impl_) impl_->surface->host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    if (!impl_) return;
+    impl_->appearanceOverride = lightMode;
+    if (impl_->surface) impl_->surface->setAppearance(lightMode);
 }
 void StartMenuPanel::setVisible(bool visible) {
     if (visible != isVisible()) visible ? open() : close();
 }
-bool StartMenuPanel::isVisible() const { return impl_ && impl_->surface->isPresented(); }
+bool StartMenuPanel::isVisible() const { return impl_ && impl_->surface && impl_->surface->isPresented(); }
 void StartMenuPanel::shutdown() { impl_.reset(); }
-LinuxHost *StartMenuPanel::host() const { return impl_ ? &impl_->surface->host() : nullptr; }
+LinuxHost *StartMenuPanel::host() const { return impl_ && impl_->surface ? &impl_->surface->host() : nullptr; }
 
 } // namespace os_shell

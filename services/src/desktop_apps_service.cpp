@@ -8,8 +8,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace os_services {
 namespace {
@@ -22,6 +26,20 @@ int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
+
+// Transparent string_view lookup for unordered_map<std::string, ...>
+struct SvHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+    size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+};
+struct SvEq {
+    using is_transparent = void;
+    bool operator()(std::string_view a, std::string_view b) const noexcept { return a == b; }
+};
+
+template <typename V>
+using StringMap = std::unordered_map<std::string, V, SvHash, SvEq>;
 
 // Korean names people type for apps whose desktop files have none
 struct AliasEntry {
@@ -70,14 +88,15 @@ const std::vector<AliasEntry>& aliasTable() {
 }
 
 // "Name[ko_KR]" beats "Name[ko]" beats "Name"
-int localeRank(std::string_view tag, std::string_view locale) {
-    locale = locale.substr(0, locale.find_first_of(".@"));
-    if (tag == locale) return 2;
-    return tag == locale.substr(0, locale.find('_')) ? 1 : -1;
+inline int localeRank(std::string_view tag, std::string_view localeBase, std::string_view localeLang) {
+    if (tag == localeBase) return 2;
+    return tag == localeLang ? 1 : -1;
 }
 
 std::string unescape(std::string_view value) {
+    if (value.find('\\') == value.npos) return std::string(value);
     std::string out;
+    out.reserve(value.size());
     for (size_t i = 0; i < value.size(); i++) {
         if (value[i] != '\\' || i + 1 == value.size()) {
             out += value[i];
@@ -97,38 +116,72 @@ std::string unescape(std::string_view value) {
 
 std::vector<std::string> list(std::string_view value) {
     std::vector<std::string> out;
+    if (value.empty()) return out;
+    if (value.find('\\') == value.npos) {
+        // Fast path: no escapes
+        while (!value.empty()) {
+            const size_t semi = value.find(';');
+            const std::string_view part = trim(value.substr(0, semi));
+            if (!part.empty()) out.emplace_back(part);
+            if (semi == value.npos) break;
+            value.remove_prefix(semi + 1);
+        }
+        return out;
+    }
     std::string item;
     for (size_t i = 0; i < value.size(); i++) {
         if (value[i] == '\\' && i + 1 < value.size() && value[i + 1] == ';') {
             item += ';';
             i++;
         } else if (value[i] == ';') {
-            if (!trim(item).empty()) out.push_back(unescape(trim(item)));
+            if (const std::string_view t = trim(item); !t.empty()) out.push_back(unescape(t));
             item.clear();
         } else {
             item += value[i];
         }
     }
-    if (!trim(item).empty()) out.push_back(unescape(trim(item)));
+    if (const std::string_view t = trim(item); !t.empty()) out.push_back(unescape(t));
     return out;
 }
 
-bool inPath(const std::string& program) {
-    if (program.find('/') != program.npos) return access(program.c_str(), X_OK) == 0;
-    for (const std::string& dir : split(envOr("PATH", "/usr/bin"), ':'))
-        if (access((dir + "/" + program).c_str(), X_OK) == 0) return true;
+bool inPath(std::string_view program) {
+    if (program.find('/') != program.npos) {
+        std::string p(program);
+        return access(p.c_str(), X_OK) == 0;
+    }
+    const char* rawPath = std::getenv("PATH");
+    std::string_view pathEnv = (rawPath && *rawPath) ? std::string_view(rawPath) : std::string_view("/usr/bin");
+    std::string probe;
+    while (true) {
+        const size_t colon = pathEnv.find(':');
+        const std::string_view dir = pathEnv.substr(0, colon);
+        probe.clear();
+        probe.reserve(dir.size() + 1 + program.size());
+        probe.append(dir);
+        probe.push_back('/');
+        probe.append(program);
+        if (access(probe.c_str(), X_OK) == 0) return true;
+        if (colon == pathEnv.npos) break;
+        pathEnv.remove_prefix(colon + 1);
+    }
     return false;
 }
 
-struct Section {
-    std::map<std::string, std::pair<int, std::string>, std::less<>> values; // key -> rank, raw value
-
-    std::string raw(std::string_view key) const {
-        const auto it = values.find(key);
-        return it == values.end() ? "" : it->second.second;
+struct RankedView {
+    int rank = -1;
+    std::string_view value;
+    void set(int r, std::string_view v) {
+        if (r > rank) {
+            rank = r;
+            value = v;
+        }
     }
-    std::string text(std::string_view key) const { return unescape(raw(key)); }
-    bool flag(std::string_view key) const { return raw(key) == "true" || raw(key) == "1"; }
+    bool flag() const { return rank >= 0 && (value == "true" || value == "1"); }
+};
+
+struct RawAction {
+    std::string_view id;
+    RankedView name, icon, exec;
 };
 
 } // namespace
@@ -137,77 +190,253 @@ struct DesktopAppsService::Indexed {
     DesktopApp app;
     std::u32string name, plainName, generic, id, comment;
     std::vector<std::u32string> keywords, aliases;
+    size_t sortRank = 0;
+    bool samePlainName = false;
+    bool hangulName = false;
+
+    // Per-instance O(1) lookup indices kept out of the public header to preserve ABI compatibility.
+    struct FastIndex {
+        std::vector<const Indexed*> visibleIndexed;
+        bool lookupsBuilt = false;
+        StringMap<const DesktopApp*> byId;
+        // Disjoint priority tiers for forWindowClass(): rank 5 -> 4/2 -> 3 -> 1 (rank 6 uses byId)
+        StringMap<const DesktopApp*> byLowerWmClass;
+        StringMap<const DesktopApp*> byLowerId;
+        StringMap<const DesktopApp*> byLowerIdTail;
+        StringMap<const DesktopApp*> byLowerProgram;
+
+        static void insertTier(StringMap<const DesktopApp*>& map, std::string key, const DesktopApp* app) {
+            if (key.empty()) return;
+            auto [it, inserted] = map.try_emplace(std::move(key), app);
+            if (!inserted && it->second->noDisplay && !app->noDisplay) it->second = app;
+        }
+
+        void ensureLookups(const std::vector<std::unique_ptr<Indexed>>& all) {
+            if (lookupsBuilt) return;
+            lookupsBuilt = true;
+            byId.reserve(all.size());
+            byLowerId.reserve(all.size());
+            byLowerIdTail.reserve(all.size());
+            byLowerWmClass.reserve(all.size());
+            byLowerProgram.reserve(all.size());
+            for (const auto& entry : all) {
+                const DesktopApp* app = &entry->app;
+                byId.emplace(app->id, app);
+                if (!app->startupWmClass.empty()) insertTier(byLowerWmClass, toLowerAscii(app->startupWmClass), app);
+                std::string lowerId = toLowerAscii(app->id);
+                const size_t dot = lowerId.rfind('.');
+                std::string lowerTail = dot == lowerId.npos ? lowerId : lowerId.substr(dot + 1);
+                insertTier(byLowerId, std::move(lowerId), app);
+                insertTier(byLowerIdTail, std::move(lowerTail), app);
+                if (!app->exec.empty()) {
+                    const auto argv = app->command();
+                    if (!argv.empty() && !argv[0].empty()) {
+                        const size_t slash = argv[0].rfind('/');
+                        const std::string_view base = slash == argv[0].npos
+                            ? std::string_view(argv[0])
+                            : std::string_view(argv[0]).substr(slash + 1);
+                        if (!base.empty()) insertTier(byLowerProgram, toLowerAscii(base), app);
+                    }
+                }
+            }
+        }
+    };
 };
+
+namespace {
+
+using FastIndex = void; // accessed via Indexed::FastIndex inside member functions
+
+std::mutex gIndexMutex;
+std::unordered_map<const DesktopAppsService*, std::shared_ptr<void>> gFastIndices;
+
+template <typename T>
+std::shared_ptr<T> getFastIndex(const DesktopAppsService* self) {
+    const std::lock_guard lock(gIndexMutex);
+    const auto it = gFastIndices.find(self);
+    return it == gFastIndices.end() ? nullptr : std::static_pointer_cast<T>(it->second);
+}
+
+void setFastIndex(const DesktopAppsService* self, std::shared_ptr<void> idx) {
+    const std::lock_guard lock(gIndexMutex);
+    gFastIndices[self] = std::move(idx);
+}
+
+void dropFastIndex(const DesktopAppsService* self) {
+    const std::lock_guard lock(gIndexMutex);
+    gFastIndices.erase(self);
+}
+
+bool desktopListedIn(std::string_view rawList, std::string_view currentDesktop) {
+    if (rawList.empty() || currentDesktop.empty()) return false;
+    for (const std::string& d : list(rawList)) {
+        std::string_view env = currentDesktop;
+        while (true) {
+            const size_t colon = env.find(':');
+            if (env.substr(0, colon) == d) return true;
+            if (colon == env.npos) break;
+            env.remove_prefix(colon + 1);
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 std::vector<std::string> DesktopApp::command() const {
     return DesktopAppsService::parseExec(exec, this);
 }
 
 std::optional<DesktopApp> DesktopAppsService::parse(std::string_view text, std::string id, std::string_view locale) {
-    std::map<std::string, Section, std::less<>> sections;
-    std::map<std::string, std::string> unlocalized;
-    Section* section = nullptr;
-    std::string sectionName;
+    const std::string_view localeBase = locale.substr(0, locale.find_first_of(".@"));
+    const std::string_view localeLang = localeBase.substr(0, localeBase.find('_'));
+
+    enum class SecKind { None, Entry, Action } secKind = SecKind::None;
+    bool hasEntry = false;
+
+    RankedView type, name, genericName, comment, exec, icon, startupWmClass, workingDirectory;
+    RankedView categories, keywords, terminal, noDisplay, hidden, onlyShowIn, notShowIn, tryExec, actionsList;
+    std::string_view unlocalizedName;
+    bool hasUnlocalizedName = false;
+    std::vector<RawAction> rawActions;
+    RawAction* currentAction = nullptr;
+
     while (!text.empty()) {
         const size_t end = text.find('\n');
         const std::string_view line = trim(text.substr(0, end));
         text.remove_prefix(end == text.npos ? text.size() : end + 1);
         if (line.empty() || line[0] == '#') continue;
         if (line[0] == '[') {
-            sectionName = line.substr(1, line.find(']') - 1);
-            section = &sections[sectionName];
+            const size_t close = line.find(']');
+            const std::string_view sec = close == line.npos ? line.substr(1) : line.substr(1, close - 1);
+            if (sec == "Desktop Entry") {
+                secKind = SecKind::Entry;
+                hasEntry = true;
+                currentAction = nullptr;
+            } else if (sec.starts_with("Desktop Action ")) {
+                secKind = SecKind::Action;
+                const std::string_view actionId = sec.substr(15);
+                currentAction = nullptr;
+                for (RawAction& a : rawActions) {
+                    if (a.id == actionId) {
+                        currentAction = &a;
+                        break;
+                    }
+                }
+                if (!currentAction) {
+                    rawActions.push_back(RawAction{actionId, {}, {}, {}});
+                    currentAction = &rawActions.back();
+                }
+            } else {
+                secKind = SecKind::None;
+                currentAction = nullptr;
+            }
             continue;
         }
+        if (secKind == SecKind::None) continue;
         const size_t eq = line.find('=');
-        if (!section || eq == line.npos) continue;
+        if (eq == line.npos) continue;
         std::string_view key = trim(line.substr(0, eq));
         const std::string_view value = trim(line.substr(eq + 1));
         int rank = 0;
         if (const size_t bracket = key.find('['); bracket != key.npos && key.back() == ']') {
-            rank = localeRank(key.substr(bracket + 1, key.size() - bracket - 2), locale);
+            rank = localeRank(key.substr(bracket + 1, key.size() - bracket - 2), localeBase, localeLang);
             if (rank < 0) continue;
             key = key.substr(0, bracket);
-        } else if (key == "Name" && sectionName == "Desktop Entry") {
-            unlocalized["Name"] = unescape(value);
         }
-        auto [it, inserted] = section->values.try_emplace(std::string(key), rank, value);
-        if (!inserted && rank > it->second.first) it->second = {rank, std::string(value)};
+
+        if (secKind == SecKind::Entry) {
+            if (key == "Name") {
+                if (rank == 0 && !hasUnlocalizedName) {
+                    unlocalizedName = value;
+                    hasUnlocalizedName = true;
+                }
+                name.set(rank, value);
+            } else if (key == "Exec") {
+                exec.set(rank, value);
+            } else if (key == "Icon") {
+                icon.set(rank, value);
+            } else if (key == "Type") {
+                type.set(rank, value);
+            } else if (key == "NoDisplay") {
+                noDisplay.set(rank, value);
+            } else if (key == "Hidden") {
+                hidden.set(rank, value);
+            } else if (key == "GenericName") {
+                genericName.set(rank, value);
+            } else if (key == "Comment") {
+                comment.set(rank, value);
+            } else if (key == "Categories") {
+                categories.set(rank, value);
+            } else if (key == "Keywords") {
+                keywords.set(rank, value);
+            } else if (key == "StartupWMClass") {
+                startupWmClass.set(rank, value);
+            } else if (key == "Path") {
+                workingDirectory.set(rank, value);
+            } else if (key == "Terminal") {
+                terminal.set(rank, value);
+            } else if (key == "OnlyShowIn") {
+                onlyShowIn.set(rank, value);
+            } else if (key == "NotShowIn") {
+                notShowIn.set(rank, value);
+            } else if (key == "TryExec") {
+                tryExec.set(rank, value);
+            } else if (key == "Actions") {
+                actionsList.set(rank, value);
+            }
+        } else if (currentAction) {
+            if (key == "Name") currentAction->name.set(rank, value);
+            else if (key == "Icon") currentAction->icon.set(rank, value);
+            else if (key == "Exec") currentAction->exec.set(rank, value);
+        }
     }
-    const auto main = sections.find("Desktop Entry");
-    if (main == sections.end()) return {};
-    const Section& entry = main->second;
-    if (const std::string type = entry.raw("Type"); !type.empty() && type != "Application") return {};
+
+    if (!hasEntry) return {};
+    if (type.rank >= 0 && !type.value.empty() && type.value != "Application") return {};
+    if (name.rank < 0 || name.value.empty()) return {};
 
     DesktopApp app;
     app.id = std::move(id);
-    app.name = entry.text("Name");
-    app.unlocalizedName = unlocalized["Name"];
-    app.genericName = entry.text("GenericName");
-    app.comment = entry.text("Comment");
-    app.exec = entry.text("Exec");
-    app.icon = entry.text("Icon");
-    app.startupWmClass = entry.text("StartupWMClass");
-    app.workingDirectory = entry.text("Path");
-    app.categories = list(entry.raw("Categories"));
-    app.keywords = list(entry.raw("Keywords"));
-    app.terminal = entry.flag("Terminal");
-    app.noDisplay = entry.flag("NoDisplay") || entry.flag("Hidden");
+    app.name = unescape(name.value);
     if (app.name.empty()) return {};
+    if (hasUnlocalizedName) app.unlocalizedName = unescape(unlocalizedName);
+    if (genericName.rank >= 0) app.genericName = unescape(genericName.value);
+    if (comment.rank >= 0) app.comment = unescape(comment.value);
+    if (exec.rank >= 0) app.exec = unescape(exec.value);
+    if (icon.rank >= 0) app.icon = unescape(icon.value);
+    if (startupWmClass.rank >= 0) app.startupWmClass = unescape(startupWmClass.value);
+    if (workingDirectory.rank >= 0) app.workingDirectory = unescape(workingDirectory.value);
+    if (categories.rank >= 0) app.categories = list(categories.value);
+    if (keywords.rank >= 0) app.keywords = list(keywords.value);
+    app.terminal = terminal.flag();
+    app.noDisplay = noDisplay.flag() || hidden.flag();
 
-    const std::vector<std::string> desktops = split(envOr("XDG_CURRENT_DESKTOP", ""), ':');
-    const auto lists = [&](std::string_view key) {
-        for (const std::string& d : list(entry.raw(key)))
-            if (std::find(desktops.begin(), desktops.end(), d) != desktops.end()) return true;
-        return false;
-    };
-    if (!entry.raw("OnlyShowIn").empty() && !lists("OnlyShowIn")) app.noDisplay = true;
-    if (lists("NotShowIn")) app.noDisplay = true;
-    if (const std::string program = entry.text("TryExec"); !program.empty() && !inPath(program)) app.noDisplay = true;
+    if (!app.noDisplay && ((onlyShowIn.rank >= 0 && !onlyShowIn.value.empty())
+                           || (notShowIn.rank >= 0 && !notShowIn.value.empty()))) {
+        const char* cur = std::getenv("XDG_CURRENT_DESKTOP");
+        const std::string_view currentDesktop = cur ? std::string_view(cur) : std::string_view{};
+        if (onlyShowIn.rank >= 0 && !onlyShowIn.value.empty() && !desktopListedIn(onlyShowIn.value, currentDesktop))
+            app.noDisplay = true;
+        if (!app.noDisplay && notShowIn.rank >= 0 && !notShowIn.value.empty()
+            && desktopListedIn(notShowIn.value, currentDesktop))
+            app.noDisplay = true;
+    }
+    if (!app.noDisplay && tryExec.rank >= 0 && !tryExec.value.empty()) {
+        const std::string program = unescape(tryExec.value);
+        if (!program.empty() && !inPath(program)) app.noDisplay = true;
+    }
 
-    for (const std::string& action : list(entry.raw("Actions"))) {
-        const auto it = sections.find("Desktop Action " + action);
-        if (it == sections.end() || it->second.raw("Exec").empty()) continue;
-        app.actions.push_back({action, it->second.text("Name"), it->second.text("Icon"), it->second.text("Exec")});
+    if (actionsList.rank >= 0 && !actionsList.value.empty() && !rawActions.empty()) {
+        for (const std::string& action : list(actionsList.value)) {
+            for (const RawAction& ra : rawActions) {
+                if (ra.id != action) continue;
+                if (ra.exec.rank < 0 || ra.exec.value.empty()) break;
+                app.actions.push_back({action, ra.name.rank >= 0 ? unescape(ra.name.value) : "",
+                                       ra.icon.rank >= 0 ? unescape(ra.icon.value) : "", unescape(ra.exec.value)});
+                break;
+            }
+        }
     }
     return app;
 }
@@ -273,7 +502,9 @@ DesktopAppsService::DesktopAppsService(Options options) : options_(std::move(opt
     if (options_.pinnedPath.empty()) options_.pinnedPath = paths::stateDir() + "/os-shell-pinned.json";
 }
 
-DesktopAppsService::~DesktopAppsService() = default;
+DesktopAppsService::~DesktopAppsService() {
+    dropFastIndex(this);
+}
 
 void DesktopAppsService::start() {
     loadHistory();
@@ -306,9 +537,13 @@ void DesktopAppsService::scheduleRescan() {
 
 void DesktopAppsService::rescan() {
     std::vector<std::unique_ptr<Indexed>> found;
-    std::set<std::string> seen;
+    std::unordered_set<std::string> seen;
+    seen.reserve(128);
     for (const std::string& root : options_.applicationDirs) {
         std::error_code ec;
+        std::string_view rootView(root);
+        while (rootView.size() > 1 && rootView.back() == '/') rootView.remove_suffix(1);
+        const size_t prefixLen = rootView.size() + 1;
         fs::recursive_directory_iterator it(root, fs::directory_options::follow_directory_symlink
                                                       | fs::directory_options::skip_permission_denied, ec);
         for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -316,48 +551,82 @@ void DesktopAppsService::rescan() {
                 it.disable_recursion_pending();
                 continue;
             }
-            if (it->path().extension() != ".desktop") continue;
-            std::string id = it->path().lexically_relative(root).string();
-            id.resize(id.size() - 8);
+            const std::string& fullPath = it->path().native();
+            if (!fullPath.ends_with(".desktop") || fullPath.size() <= prefixLen + 8) continue;
+            std::string id(fullPath.data() + prefixLen, fullPath.size() - prefixLen - 8);
             std::replace(id.begin(), id.end(), '/', '-');
             if (seen.contains(id)) continue; // the user's own copy wins, also to hide an app
-            const auto text = readFile(it->path());
+            const auto text = readFile(fullPath);
             if (!text) continue;
             auto app = parse(*text, id, options_.locale);
-            seen.insert(id);
+            seen.insert(std::move(id));
             if (!app) continue;
-            app->path = it->path();
+            app->path = fullPath;
             auto entry = std::make_unique<Indexed>();
-            entry->name = normalizeForSearch(app->name);
-            entry->plainName = normalizeForSearch(app->unlocalizedName);
-            entry->generic = normalizeForSearch(app->genericName);
-            entry->id = normalizeForSearch(app->id);
-            entry->comment = normalizeForSearch(app->comment);
-            for (const std::string& k : app->keywords) entry->keywords.push_back(normalizeForSearch(k));
-            const std::string lowerId = toLowerAscii(app->id);
-            for (const AliasEntry& alias : aliasTable()) {
-                // "code" must not match "code-something-else.app"
-                if (!lowerId.starts_with(alias.id)) continue;
-                const char next = lowerId.size() > alias.id.size() ? lowerId[alias.id.size()] : '\0';
-                if (next != '\0' && next != '-' && next != '_') continue;
-                for (const std::string_view n : alias.names) entry->aliases.push_back(normalizeForSearch(n));
+            // Skip search/초성 indexing for NoDisplay=true apps (still indexed for byId/forWindowClass)
+            if (!app->noDisplay) {
+                entry->name = normalizeForSearch(app->name);
+                entry->hangulName = !entry->name.empty() && choseongOf(entry->name[0]) != 0;
+                if (app->unlocalizedName == app->name) {
+                    entry->samePlainName = true;
+                } else {
+                    entry->plainName = normalizeForSearch(app->unlocalizedName);
+                    entry->samePlainName = (entry->plainName == entry->name);
+                    if (entry->samePlainName) entry->plainName.clear();
+                }
+                entry->generic = normalizeForSearch(app->genericName);
+                entry->id = normalizeForSearch(app->id);
+                entry->comment = normalizeForSearch(app->comment);
+                entry->keywords.reserve(app->keywords.size());
+                for (const std::string& k : app->keywords) entry->keywords.push_back(normalizeForSearch(k));
+                const std::string lowerId = toLowerAscii(app->id);
+                for (const AliasEntry& alias : aliasTable()) {
+                    // "code" must not match "code-something-else.app"
+                    if (!lowerId.starts_with(alias.id)) continue;
+                    const char next = lowerId.size() > alias.id.size() ? lowerId[alias.id.size()] : '\0';
+                    if (next != '\0' && next != '-' && next != '_') continue;
+                    for (const std::string_view n : alias.names) entry->aliases.push_back(normalizeForSearch(n));
+                }
             }
             entry->app = std::move(*app);
             found.push_back(std::move(entry));
         }
     }
     all_ = std::move(found);
-    visible_.clear();
+
+    auto fast = std::make_shared<Indexed::FastIndex>();
+    std::vector<Indexed*> vis;
+    vis.reserve(all_.size());
     for (const auto& entry : all_)
-        if (!entry->app.noDisplay) visible_.push_back(&entry->app);
-    std::sort(visible_.begin(), visible_.end(), [](const DesktopApp* a, const DesktopApp* b) {
-        return a->name != b->name ? nameLess(a->name, b->name) : a->id < b->id;
+        if (!entry->app.noDisplay) vis.push_back(entry.get());
+
+    std::sort(vis.begin(), vis.end(), [](const Indexed* a, const Indexed* b) {
+        if (a->app.name != b->app.name) {
+            if (a->hangulName != b->hangulName) return a->hangulName;
+            return a->name != b->name ? a->name < b->name : a->app.name < b->app.name;
+        }
+        return a->app.id < b->app.id;
     });
+
+    visible_.clear();
+    visible_.reserve(vis.size());
+    fast->visibleIndexed.reserve(vis.size());
+    for (size_t i = 0; i < vis.size(); ++i) {
+        vis[i]->sortRank = i;
+        visible_.push_back(&vis[i]->app);
+        fast->visibleIndexed.push_back(vis[i]);
+    }
+    setFastIndex(this, std::move(fast));
     icons_.reload();
 }
 
 const DesktopApp* DesktopAppsService::byId(std::string_view id) const {
     if (id.ends_with(".desktop")) id.remove_suffix(8);
+    if (const auto fast = getFastIndex<Indexed::FastIndex>(this)) {
+        fast->ensureLookups(all_);
+        const auto it = fast->byId.find(id);
+        return it == fast->byId.end() ? nullptr : it->second;
+    }
     for (const auto& entry : all_)
         if (entry->app.id == id) return &entry->app;
     return nullptr;
@@ -365,46 +634,77 @@ const DesktopApp* DesktopAppsService::byId(std::string_view id) const {
 
 const DesktopApp* DesktopAppsService::forWindowClass(std::string_view appClass) const {
     if (appClass.empty()) return nullptr;
+    const auto fast = getFastIndex<Indexed::FastIndex>(this);
+    if (!fast) return nullptr;
+    fast->ensureLookups(all_);
+    // Rank 6: exact app.id == appClass (unique per id; strictly beats rank 5..1)
+    if (const auto it = fast->byId.find(appClass); it != fast->byId.end()) return it->second;
     const std::string wanted = toLowerAscii(appClass);
-    const DesktopApp* best = nullptr;
-    int bestRank = 0;
-    for (const auto& entry : all_) {
-        const DesktopApp& app = entry->app;
-        const std::string id = toLowerAscii(app.id);
-        const auto argv = app.command();
-        const std::string program = argv.empty() ? "" : toLowerAscii(fs::path(argv[0]).filename().string());
-        int rank = 0;
-        if (app.id == appClass) rank = 6;
-        else if (toLowerAscii(app.startupWmClass) == wanted) rank = 5;
-        else if (id == wanted) rank = 4;
-        else if (id.substr(id.rfind('.') + 1) == wanted) rank = 3;
-        else if (wanted.substr(wanted.rfind('.') + 1) == id) rank = 2;
-        else if (program == wanted) rank = 1;
-        // An entry that is hidden may stand for a visible one
-        const int full = rank == 0 ? 0 : rank * 2 + (app.noDisplay ? 0 : 1);
-        if (full > bestRank) {
-            best = &app;
-            bestRank = full;
-        }
+    // Rank 5: lower(startupWmClass) == wanted
+    if (const auto it = fast->byLowerWmClass.find(wanted); it != fast->byLowerWmClass.end()) return it->second;
+    // Rank 4: lower(id) == wanted
+    if (const auto it = fast->byLowerId.find(wanted); it != fast->byLowerId.end()) return it->second;
+    // Rank 3: tail(lower(id)) == wanted
+    if (const auto it = fast->byLowerIdTail.find(wanted); it != fast->byLowerIdTail.end()) return it->second;
+    // Rank 2: lower(id) == tail(wanted)
+    const size_t dot = wanted.rfind('.');
+    if (dot != wanted.npos) {
+        const std::string_view tail = std::string_view(wanted).substr(dot + 1);
+        if (const auto it = fast->byLowerId.find(tail); it != fast->byLowerId.end()) return it->second;
     }
-    return best;
+    // Rank 1: lower(program) == wanted
+    if (const auto it = fast->byLowerProgram.find(wanted); it != fast->byLowerProgram.end()) return it->second;
+    return nullptr;
 }
 
 int DesktopAppsService::score(const Indexed& app, const std::vector<TokenMatcher>& tokens) const {
     int total = 0;
     for (const TokenMatcher& m : tokens) {
-        const auto weigh = [](int quality, int base) { return quality ? base + quality * 100 : 0; };
-        int inKeywords = 0;
-        for (const auto& k : app.keywords) inKeywords = std::max(inKeywords, m.quality(k));
-        for (const auto& k : app.aliases) inKeywords = std::max(inKeywords, m.quality(k));
-        int s = std::max({weigh(std::max(m.quality(app.name), m.quality(app.plainName)), 300),
-                          weigh(inKeywords, 30), weigh(m.quality(app.generic), 20), weigh(m.quality(app.id), 10),
-                          m.quality(app.comment) * 20});
-        if (s == 0) {
-            // Below every real match
-            bool loose = m.fuzzy(app.name) || m.fuzzy(app.plainName);
-            for (const auto& k : app.aliases) loose = loose || m.fuzzy(k);
-            if (loose) s = 12;
+        // Name / plainName weight: quality ? 300 + quality * 100 : 0 (400..600)
+        // Strictly exceeds max of keywords/aliases (330), generic (320), id (310), comment (60).
+        int nameQ = m.quality(app.name);
+        if (nameQ < 3 && !app.samePlainName) nameQ = std::max(nameQ, m.quality(app.plainName));
+        int s = 0;
+        if (nameQ > 0) {
+            s = 300 + nameQ * 100;
+        } else {
+            int inKeywords = 0;
+            for (const auto& k : app.keywords) {
+                inKeywords = std::max(inKeywords, m.quality(k));
+                if (inKeywords == 3) break;
+            }
+            if (inKeywords < 3) {
+                for (const auto& k : app.aliases) {
+                    inKeywords = std::max(inKeywords, m.quality(k));
+                    if (inKeywords == 3) break;
+                }
+            }
+            s = inKeywords ? 30 + inKeywords * 100 : 0;
+            if (inKeywords < 3) {
+                const int genQ = m.quality(app.generic);
+                if (genQ) s = std::max(s, 20 + genQ * 100);
+                if (genQ < 3) {
+                    const int idQ = m.quality(app.id);
+                    if (idQ) s = std::max(s, 10 + idQ * 100);
+                }
+            }
+            if (s == 0) {
+                const int comQ = m.quality(app.comment);
+                if (comQ) {
+                    s = comQ * 20;
+                } else {
+                    bool loose = m.fuzzy(app.name) || (!app.samePlainName && m.fuzzy(app.plainName));
+                    if (!loose) {
+                        for (const auto& k : app.aliases) {
+                            if (m.fuzzy(k)) {
+                                loose = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (loose) s = 12;
+                }
+            }
         }
         if (s == 0) return 0;
         total += s;
@@ -416,17 +716,45 @@ std::vector<AppMatch> DesktopAppsService::search(std::string_view query, size_t 
     const std::vector<TokenMatcher> tokens = searchTokens(query);
     std::vector<AppMatch> out;
     if (tokens.empty()) return out;
-    for (const auto& entry : all_) {
-        if (entry->app.noDisplay) continue;
-        if (const int s = score(*entry, tokens)) out.push_back({&entry->app, s});
+    const auto fast = getFastIndex<Indexed::FastIndex>(this);
+    if (!fast) return out;
+
+    struct RankedMatch {
+        const DesktopApp* app;
+        int score;
+        double usage;
+        size_t sortRank;
+    };
+    std::vector<RankedMatch> matched;
+    const bool hasHistory = !history_.empty();
+    const int64_t now = hasHistory ? nowMs() : 0;
+
+    for (const Indexed* entry : fast->visibleIndexed) {
+        if (const int s = score(*entry, tokens)) {
+            double used = 0;
+            if (hasHistory) {
+                if (const auto it = history_.find(entry->app.id); it != history_.end()) {
+                    const double days = double(now - it->second.lastMs) / 86400000.0;
+                    used = it->second.count * (days < 1 ? 4 : days < 7 ? 2 : days < 30 ? 1 : 0.4);
+                }
+            }
+            matched.push_back({&entry->app, s, used, entry->sortRank});
+        }
     }
-    std::sort(out.begin(), out.end(), [this](const AppMatch& a, const AppMatch& b) {
+
+    const auto cmp = [](const RankedMatch& a, const RankedMatch& b) {
         if (a.score != b.score) return a.score > b.score;
-        const double usedA = usageScore(a.app->id), usedB = usageScore(b.app->id);
-        if (usedA != usedB) return usedA > usedB;
-        return a.app->name != b.app->name ? nameLess(a.app->name, b.app->name) : a.app->id < b.app->id;
-    });
-    if (limit && out.size() > limit) out.resize(limit);
+        if (a.usage != b.usage) return a.usage > b.usage;
+        return a.sortRank < b.sortRank;
+    };
+    if (limit && limit < matched.size()) {
+        std::partial_sort(matched.begin(), matched.begin() + ptrdiff_t(limit), matched.end(), cmp);
+        matched.resize(limit);
+    } else {
+        std::sort(matched.begin(), matched.end(), cmp);
+    }
+    out.reserve(matched.size());
+    for (const RankedMatch& m : matched) out.push_back({m.app, m.score});
     return out;
 }
 

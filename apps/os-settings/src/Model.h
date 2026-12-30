@@ -7,6 +7,7 @@
 #include "InputsConfig.h"
 #include "Options.h"
 #include "UiUiLinux/EventLoop.h"
+#include "UiUiLinux/WaylandApp.h"
 #include "os_services/agent_service.hpp"
 #include "os_services/hyprland_service.hpp"
 #include "os_services/process.hpp"
@@ -26,12 +27,15 @@ class Model {
     explicit Model(uiui::wayland::EventLoop &loop);
     ~Model();
 
-    // Reads what is there at once and asks for the rest. Nothing waits.
-    void start();
+    // Reads only what the first frame of `section` needs synchronously (no subprocesses, sockets or D-Bus).
+    void prepareInitial(Section section, std::optional<bool> forcedDark,
+                        const std::vector<uiui::wayland::OutputInfo> &outputs);
+    // Starts live background services asynchronously after the first frame is presented.
+    void startDeferred();
     std::function<void()> changed;
 
     // Loads what only this section needs, and forgets the messages of the last one
-    void enter(Section section);
+    void enter(Section section, bool initial = false);
 
     os_services::SystemControlService system;
     os_services::HyprlandService hyprland;
@@ -40,7 +44,11 @@ class Model {
     // ---- Appearance ----
     bool dark() const { return dark_; }
     void forceAppearance(bool dark) { dark_ = dark; } // until the desktop's theme changes
+    const os_services::BarPrefs &barPrefs() const { return servicesStarted_ ? system.barPrefs() : initialBarPrefs_; }
+    const os_services::BrightnessState &brightness() const { return servicesStarted_ ? system.brightness() : initialBrightness_; }
+    const os_services::BatteryState &battery() const { return servicesStarted_ ? system.battery() : initialBattery_; }
     void setDark(bool dark);
+    void setBrightness(double value);
     void setBarEdge(const std::string &edge);
     void setBarAutoHide(bool on);
     void setWindowControlsCorner(const std::string &corner);
@@ -107,11 +115,16 @@ class Model {
     void after(int milliseconds, std::function<void()> task) { local_.after(milliseconds, std::move(task)); }
 
     private:
+    void ensureAgentStarted();
+    void ensureInputsWatched();
+    void enterAsync(Section section);
+    void readInitialBrightness();
+    void readInitialBattery();
     void readTheme();
     void readInputs();
     void readImeUnit();
     void readWindowOptions();
-    void readMachine();
+    void readMachine(bool queryCompositor = true);
     void askBridge();
     void setWindowOption(const char *pref, std::optional<bool> &value, bool on);
     void saveInput(InputKey key, const std::string &value);
@@ -129,7 +142,13 @@ class Model {
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
     Section section_ = Section::Appearance;
-    bool refreshPending_ = false, dark_ = false;
+    bool servicesStarted_ = false, agentStarted_ = false, inputsWatched_ = false;
+    bool refreshPending_ = false, dark_ = false, forcedDark_ = false;
+    os_services::BarPrefs initialBarPrefs_;
+    os_services::BrightnessState initialBrightness_;
+    os_services::BatteryState initialBattery_;
+    std::string initialDisplaySummary_;
+    std::string lastDisplaySummary_;
     std::optional<bool> wifiWasOn_;
     bool agentWasOnline_ = false, imeBusy_ = false;
     std::string imeModeToRestore_;

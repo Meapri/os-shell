@@ -93,6 +93,8 @@ class Badge final : public uiui::View {
     private:
     std::shared_ptr<uiui::View> dot_;
     std::shared_ptr<uiui::Label> label_;
+    Tone tone_ = Tone::Neutral;
+    bool initialized_ = false;
 };
 
 // ---- Rows ----
@@ -120,7 +122,9 @@ class SettingRow : public Row {
     public:
     static std::shared_ptr<SettingRow> create(const std::string &title, const std::string &hint = {});
 
-    void setTitle(const std::string &title) { title_->setText(title); }
+    void setTitle(const std::string &title) {
+        if (title_->text() != title) title_->setText(title);
+    }
     void setHint(const std::string &hint);
     void setHintColor(const uiui::Color &color) { hint_->setTextColor(color); }
     void setIcon(const char *symbolName, const uiui::Color &color);
@@ -150,9 +154,11 @@ class SettingRow : public Row {
     ipr::Size trailingSize(double width) const;
 
     std::shared_ptr<uiui::ImageView> icon_;
+    std::string iconSymbol_;
     std::shared_ptr<uiui::Label> title_, hint_, value_;
     std::shared_ptr<uiui::View> trailing_;
     std::function<ipr::Size()> fits_;
+    bool rowEnabled_ = true;
 };
 
 // A slider under its title, with its value at the right.
@@ -185,7 +191,9 @@ class SliderRow final : public Row {
 class TextRow final : public Row {
     public:
     static std::shared_ptr<TextRow> create(const std::string &text = {});
-    void setText(const std::string &text) { label_->setText(text); }
+    void setText(const std::string &text) {
+        if (label_->text() != text) label_->setText(text);
+    }
     double heightFor(double width) const override;
 
     protected:

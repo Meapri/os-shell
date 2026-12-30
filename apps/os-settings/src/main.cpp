@@ -2,11 +2,13 @@
 #include "SingleInstance.h"
 #include "UiUiLinux/IprVulkanSurfaceBackend.h"
 #include "UiUiLinux/UiUiLinuxHost.h"
+#include <malloc.h>
 #include <sys/epoll.h>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <chrono>
 #include <cstdio>
+#include <future>
 #include <string_view>
 
 using namespace uiui;
@@ -76,6 +78,8 @@ void bringToFront(Model &model) {
 } // namespace
 
 int main(int argc, char **argv) {
+    // Keep glibc to one malloc arena so short-lived init/Vulkan threads do not leave permanent multi-MB arenas.
+    mallopt(M_ARENA_MAX, 1);
     std::string error;
     const auto options = Options::parse(argc, argv, error);
     if (!options) {
@@ -100,26 +104,36 @@ int main(int argc, char **argv) {
         case SingleInstance::Result::Primary: break;
     }
 
+    // Create the Vulkan device concurrently with Wayland connection, Fontconfig init, and initial page setup.
+    auto deviceFuture = std::async(std::launch::async, [] { return wayland::IprVulkanSurfaceBackend::createDevice(); });
+
     const auto app = wayland::WaylandApp::connect(&error);
     if (!app) {
         std::fprintf(stderr, "os-settings: %s\n", error.c_str());
         return 1;
     }
-    // First, so that the programs it asks work while the graphics device starts
+    const Section initialSection = options->section.value_or(Section::Appearance);
+    // Only lightweight local state before the first frame; background services start right after first present.
     Model model(app->loop());
-    model.start();
-    if (options->dark) {
-        model.forceAppearance(*options->dark);
-    }
-    const auto device = wayland::IprVulkanSurfaceBackend::createDevice();
+    model.prepareInitial(initialSection, options->dark, app->outputs());
+
+    // Declared before view/host so Vulkan device outlives them on exit.
+    std::shared_ptr<ipr::vulkan::Device> device;
+    std::unique_ptr<LinuxHost> host;
+    auto view = SettingsView::create(
+        model, initialSection,
+        {.close = [&] { app->quit(); }, .move = [&host] { host->surface().startMove(); }}
+    );
+    // Warm up text layout & glyph shaping for the initial window size while Vulkan device finishes initializing.
+    view->setFrame({0, 0, 920, 620});
+    view->layoutIfNeeded();
+
+    device = deviceFuture.get();
     if (!device) {
         std::fprintf(stderr, "os-settings: no Vulkan device can present to Wayland\n");
         return 1;
     }
 
-    std::shared_ptr<SettingsView> view;
-    // Declared after the device: the host goes first.
-    std::unique_ptr<LinuxHost> host;
     const auto applyAppearance = [&] {
         host->setAppearance(model.dark() ? UserInterfaceStyle::Dark : UserInterfaceStyle::Light);
     };
@@ -128,10 +142,6 @@ int main(int argc, char **argv) {
         {.title = "설정", .appId = kAppId, .size = {920, 620}, .minimumSize = {760, 520}, .maximumSize = {}, .opaque = true},
         std::make_unique<wayland::IprVulkanSurfaceBackend>(device),
         [&] {
-            view = SettingsView::create(
-                model, options->section.value_or(Section::Appearance),
-                {.close = [&] { app->quit(); }, .move = [&host] { host->surface().startMove(); }}
-            );
             auto controller = std::make_shared<ViewController>();
             controller->setView(view);
             return controller;
@@ -174,17 +184,29 @@ int main(int argc, char **argv) {
             app->quit();
             return;
         }
+        model.startDeferred();
         if (command.section) view->show(*command.section);
         bringToFront(model);
     };
     const auto commands = app->loop().watch(instance.fd(), EPOLLIN, [&](uint32_t) { instance.dispatch(); });
     host->show();
 
+    // Start live services right after the first frame is presented, keeping launch contention and wakeups minimal.
+    wayland::Timer startServices(app->loop(), [&] {
+        if (host->surface().stats().presents > 0) {
+            startServices.stop();
+            model.startDeferred();
+            malloc_trim(0);
+        }
+    });
+    startServices.start(std::chrono::milliseconds(30), std::chrono::milliseconds(10));
+
     std::unique_ptr<Console> console;
     if (options->stats) {
         console = std::make_unique<Console>(*app, *host, *view, model);
     }
     const int code = app->run();
+    startServices.stop();
     model.changed = {};
     console.reset();
     view.reset();

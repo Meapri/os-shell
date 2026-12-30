@@ -141,7 +141,7 @@ struct AgentHubPanel::Impl {
     std::string notice;
     // Runs once the surface is gone: Hyprland then gives the focus back to the window that had it.
     std::function<void()> afterHidden;
-    wayland::Timer afterHiddenTimer;
+    std::unique_ptr<wayland::Timer> afterHiddenTimer;
 
     // ---- Views ----
 
@@ -175,11 +175,7 @@ struct AgentHubPanel::Impl {
 
     explicit Impl(ShellContext &shell)
         : context(shell), surface(shell, wayland::panels::agentHub({int(kWidth), int(kHeight)})),
-          preview(shell.services.screencopy), afterHiddenTimer(shell.app.loop(), [this] {
-              if (const auto action = std::exchange(afterHidden, {})) {
-                  action();
-              }
-          }) {
+          preview(shell.services.screencopy) {
         surface.build = [this] { build(); };
         surface.onEscape = [this] { hide(); };
         surface.onKey = [this](const wayland::KeyInput &key) { return handleKey(key); };
@@ -226,7 +222,9 @@ struct AgentHubPanel::Impl {
             service->previewFailed.disconnect(std::exchange(failedHandler, 0));
         }
         afterHidden = {};
-        afterHiddenTimer.stop();
+        if (afterHiddenTimer) {
+            afterHiddenTimer->stop();
+        }
         surface.close(false);
     }
 
@@ -245,8 +243,13 @@ struct AgentHubPanel::Impl {
     // ---- Opening and closing ----
 
     void open(const std::string &focus) {
+        if (!*alive) {
+            return;
+        }
         afterHidden = {};
-        afterHiddenTimer.stop();
+        if (afterHiddenTimer) {
+            afterHiddenTimer->stop();
+        }
         const bool opens = !surface.isOpen();
         if (agent()) {
             taskId = selectTask(agent()->tasks(), focus, taskId);
@@ -265,22 +268,42 @@ struct AgentHubPanel::Impl {
         revealSelection();
     }
 
+    void clearPicture() {
+        if (picture) {
+            picture->setImage(nullptr);
+        }
+        if (liveBadge) {
+            setHidden(*liveBadge, true);
+        }
+        if (livePlate) {
+            setHidden(*livePlate, true);
+        }
+    }
+
     void hide() {
-        // Before the fade, not after it.
+        // Before the fade, not after it: drop capture and the last PIP bitmap immediately.
         preview.close();
+        clearPicture();
         surface.close();
     }
 
     void didHide() {
         preview.close();
+        clearPicture();
         if (transcript) {
             transcript->clear();
             logView->clear();
-            picture->setImage(nullptr);
             field->setText({});
         }
         if (afterHidden) {
-            afterHiddenTimer.start(std::chrono::milliseconds(25));
+            if (!afterHiddenTimer) {
+                afterHiddenTimer = std::make_unique<wayland::Timer>(context.app.loop(), [this] {
+                    if (const auto action = std::exchange(afterHidden, {})) {
+                        action();
+                    }
+                });
+            }
+            afterHiddenTimer->start(std::chrono::milliseconds(25));
         }
     }
 

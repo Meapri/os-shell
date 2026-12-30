@@ -22,21 +22,35 @@ using Surface = std::unique_ptr<cairo_surface_t, Release<cairo_surface_t, cairo_
 using Context = std::unique_ptr<cairo_t, Release<cairo_t, cairo_destroy>>;
 using Pattern = std::unique_ptr<cairo_pattern_t, Release<cairo_pattern_t, cairo_pattern_destroy>>;
 
+// Resolve Pretendard Semibold via Fontconfig once per process instead of on every render/minute tick.
+cairo_font_face_t *clockFontFace() {
+    static struct CachedFace {
+        cairo_font_face_t *face = nullptr;
+        CachedFace() {
+            FcPattern *wanted = FcPatternCreate();
+            FcPatternAddString(wanted, FC_FAMILY, reinterpret_cast<const FcChar8 *>("Pretendard"));
+            FcPatternAddInteger(wanted, FC_WEIGHT, FC_WEIGHT_SEMIBOLD);
+            FcConfigSubstitute(nullptr, wanted, FcMatchPattern);
+            cairo_ft_font_options_substitute(nullptr, wanted);
+            FcDefaultSubstitute(wanted);
+            FcResult result;
+            if (FcPattern *found = FcFontMatch(nullptr, wanted, &result)) {
+                face = cairo_ft_font_face_create_for_pattern(found);
+                FcPatternDestroy(found);
+            }
+            FcPatternDestroy(wanted);
+        }
+        ~CachedFace() {
+            if (face) cairo_font_face_destroy(face);
+        }
+    } cached;
+    return cached.face;
+}
+
 void selectFont(cairo_t *cr, double pixelSize) {
-    FcPattern *wanted = FcPatternCreate();
-    FcPatternAddString(wanted, FC_FAMILY, reinterpret_cast<const FcChar8 *>("Pretendard"));
-    FcPatternAddInteger(wanted, FC_WEIGHT, FC_WEIGHT_SEMIBOLD);
-    FcConfigSubstitute(nullptr, wanted, FcMatchPattern);
-    cairo_ft_font_options_substitute(nullptr, wanted);
-    FcDefaultSubstitute(wanted);
-    FcResult result;
-    if (FcPattern *found = FcFontMatch(nullptr, wanted, &result)) {
-        cairo_font_face_t *face = cairo_ft_font_face_create_for_pattern(found);
+    if (cairo_font_face_t *face = clockFontFace()) {
         cairo_set_font_face(cr, face);
-        cairo_font_face_destroy(face);
-        FcPatternDestroy(found);
     }
-    FcPatternDestroy(wanted);
     cairo_set_font_size(cr, pixelSize);
 }
 
@@ -44,6 +58,34 @@ cairo_text_extents_t extentsOf(cairo_t *cr, const char *text) {
     cairo_text_extents_t extents;
     cairo_text_extents(cr, text, &extents);
     return extents;
+}
+
+struct ClockMetrics {
+    double pixelSize = 0;
+    double cell = 0;
+    double colonCell = 0;
+    cairo_text_extents_t zero{};
+    cairo_text_extents_t colon{};
+};
+
+const ClockMetrics &metricsFor(double pixelSize) {
+    static ClockMetrics cached;
+    if (cached.pixelSize == pixelSize) return cached;
+
+    Surface probe(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1));
+    Context measure(cairo_create(probe.get()));
+    selectFont(measure.get(), pixelSize);
+    double cell = 0;
+    for (char digit = '0'; digit <= '9'; ++digit) {
+        const char text[] = {digit, 0};
+        cell = std::max(cell, extentsOf(measure.get(), text).x_advance);
+    }
+    cached.pixelSize = pixelSize;
+    cached.cell = cell * 0.95; // display sizes want tighter spacing
+    cached.zero = extentsOf(measure.get(), "0");
+    cached.colon = extentsOf(measure.get(), ":");
+    cached.colonCell = cached.colon.x_advance * 0.9;
+    return cached;
 }
 
 struct Stop {
@@ -59,65 +101,42 @@ Pattern vertical(double top, double bottom, std::initializer_list<Stop> stops, b
     return pattern;
 }
 
-class PictureSource final : public ipr::ImageSource {
-public:
-    explicit PictureSource(ClockPicture picture) : picture_(std::move(picture)) {}
-    ipr::Size pixelSize() const override { return {double(picture_.width), double(picture_.height)}; }
-    bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
-        const size_t row = size_t(picture_.width) * 4;
-        if (contentSize != pixelSize() || width * 4 < row || height < size_t(picture_.height)) return false;
-        pixels.assign(width * height * 4, 0);
-        for (size_t y = 0; y < size_t(picture_.height); ++y) {
-            std::copy_n(picture_.pixels.data() + y * row, row, pixels.data() + y * width * 4);
-        }
-        return true;
-    }
-
-private:
-    ClockPicture picture_;
+struct ClockLayout {
+    int width = 0, height = 0;
+    double margin = 0;
 };
 
-} // namespace
-
-ClockPicture renderClock(const std::string &time, double pointSize, double scale, bool light) {
-    const double size = pointSize * scale;
-    Surface probe(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1));
-    Context measure(cairo_create(probe.get()));
-    selectFont(measure.get(), size);
-    double cell = 0;
-    for (char digit = '0'; digit <= '9'; ++digit) {
-        const char text[] = {digit, 0};
-        cell = std::max(cell, extentsOf(measure.get(), text).x_advance);
-    }
-    cell *= 0.95; // display sizes want tighter spacing
-    const auto zero = extentsOf(measure.get(), "0"), colon = extentsOf(measure.get(), ":");
-    const double colonCell = colon.x_advance * 0.9;
+ClockLayout layoutFor(const std::string &time, const ClockMetrics &metrics, double scale) {
     double width = 0;
-    for (const char c : time) width += c == ':' ? colonCell : cell;
-
-    ClockPicture picture;
+    for (const char c : time) width += c == ':' ? metrics.colonCell : metrics.cell;
     const double margin = std::ceil(2 * scale);
-    picture.width = int(std::ceil(width + 2 * margin));
-    picture.height = int(std::ceil(zero.height + 2 * margin));
-    picture.pixels.assign(size_t(picture.width) * size_t(picture.height) * 4, 0);
-    Surface surface(cairo_image_surface_create_for_data(
-        picture.pixels.data(), CAIRO_FORMAT_ARGB32, picture.width, picture.height, picture.width * 4
-    ));
+    return {
+        .width = int(std::ceil(width + 2 * margin)),
+        .height = int(std::ceil(metrics.zero.height + 2 * margin)),
+        .margin = margin,
+    };
+}
+
+void drawClock(uint8_t *data, int width, int height, int stride, const std::string &time,
+               const ClockMetrics &metrics, double margin, double size, double scale, bool light) {
+    Surface surface(cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, width, height, stride));
     Context context(cairo_create(surface.get()));
     cairo_t *cr = context.get();
     selectFont(cr, size);
 
-    const double top = margin, bottom = margin + zero.height, baseline = margin - zero.y_bearing;
+    const double top = margin, bottom = margin + metrics.zero.height, baseline = margin - metrics.zero.y_bearing;
     double x = margin;
     for (const char c : time) {
         const char text[] = {c, 0};
         const auto extents = extentsOf(cr, text);
-        const double width = c == ':' ? colonCell : cell;
+        const double cellWidth = c == ':' ? metrics.colonCell : metrics.cell;
         // The colon's font position is for lower case: center it on the digits.
-        const double lift = c == ':' ? zero.y_bearing + zero.height / 2 - (colon.y_bearing + colon.height / 2) : 0;
-        cairo_move_to(cr, x + (width - extents.width) / 2 - extents.x_bearing, baseline + lift);
+        const double lift = c == ':' ? metrics.zero.y_bearing + metrics.zero.height / 2 -
+                                           (metrics.colon.y_bearing + metrics.colon.height / 2)
+                                     : 0;
+        cairo_move_to(cr, x + (cellWidth - extents.width) / 2 - extents.x_bearing, baseline + lift);
         cairo_text_path(cr, text);
-        x += width;
+        x += cellWidth;
     }
 
     // The body lets the silk through, more so towards the bottom
@@ -134,6 +153,44 @@ ClockPicture renderClock(const std::string &time, double pointSize, double scale
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     cairo_stroke(cr);
     cairo_surface_flush(surface.get());
+}
+
+// Rasterizes on demand straight into the renderer's upload buffer without retaining a duplicate CPU bitmap.
+class ClockSource final : public ipr::ImageSource {
+public:
+    ClockSource(std::string time, double pointSize, double scale, bool light)
+        : time_(std::move(time)), pointSize_(pointSize), scale_(scale), light_(light) {
+        const auto &metrics = metricsFor(pointSize_ * scale_);
+        layout_ = layoutFor(time_, metrics, scale_);
+    }
+    ipr::Size pixelSize() const override { return {double(layout_.width), double(layout_.height)}; }
+    bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
+        if (contentSize != pixelSize() || width < size_t(layout_.width) || height < size_t(layout_.height)) return false;
+        pixels.assign(width * height * 4, 0);
+        const double size = pointSize_ * scale_;
+        const auto &metrics = metricsFor(size);
+        drawClock(pixels.data(), layout_.width, layout_.height, int(width * 4), time_, metrics, layout_.margin, size, scale_, light_);
+        return true;
+    }
+
+private:
+    std::string time_;
+    double pointSize_, scale_;
+    bool light_;
+    ClockLayout layout_;
+};
+
+} // namespace
+
+ClockPicture renderClock(const std::string &time, double pointSize, double scale, bool light) {
+    const double size = pointSize * scale;
+    const auto &metrics = metricsFor(size);
+    const auto layout = layoutFor(time, metrics, scale);
+    ClockPicture picture;
+    picture.width = layout.width;
+    picture.height = layout.height;
+    picture.pixels.assign(size_t(picture.width) * size_t(picture.height) * 4, 0);
+    drawClock(picture.pixels.data(), picture.width, picture.height, picture.width * 4, time, metrics, layout.margin, size, scale, light);
     return picture;
 }
 
@@ -171,7 +228,7 @@ void ClockView::layoutSubviews() {
         drawnScale_ = scale;
         drawnLight_ = light;
         digits_->setImage(uiui::Image::fromSource(
-            std::make_shared<PictureSource>(renderClock(time_, kPointSize, scale, light)), scale
+            std::make_shared<ClockSource>(time_, kPointSize, scale, light), scale
         ));
     }
     if (const auto &image = digits_->image()) {

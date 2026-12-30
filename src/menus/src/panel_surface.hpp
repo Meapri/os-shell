@@ -31,6 +31,7 @@ public:
     // Where the panel goes the next time it is presented
     void setConfig(uiui::wayland::LayerConfig config) { config_ = std::move(config); }
     const uiui::wayland::LayerConfig &config() const { return config_; }
+    void setAppearance(bool light);
 
     void present();
     // Gives up the keyboard and the pointer at once, fades out, and hides the surface, which frees its
@@ -50,6 +51,8 @@ public:
 
     // The compositor took the panel away with its output
     std::function<void()> onClosed;
+    // The surface is off the screen and its swapchain is gone
+    std::function<void()> onHidden;
 
 private:
     void finishHiding();
@@ -67,6 +70,7 @@ private:
     uiui::wayland::Timer afterTimer_;
     int themeListener_ = 0;
     unsigned generation_ = 0;
+    bool light_ = true;
     bool presented_ = false;
     bool fades_;
 };

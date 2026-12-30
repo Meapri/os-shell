@@ -154,8 +154,16 @@ void EdgeBubblesPanel::layout() {
         hideTooltip();
         hoveredSlot_ = -1;
         page_ = 0;
-        for (Bubble &bubble : bubbles_) bubble.address.clear();
         host_->hide();
+        for (Bubble &bubble : bubbles_) {
+            bubble.address.clear();
+            if (!bubble.icon_.empty() || bubble.icon->image()) {
+                bubble.icon_.clear();
+                bubble.icon->setImage(nullptr);
+            }
+            bubble.icon->setHidden(true);
+            bubble.button->resetInteraction();
+        }
         return;
     }
 
@@ -185,6 +193,11 @@ void EdgeBubblesPanel::layout() {
         bubble.glass->setHidden(slot >= circles);
         if (slot >= circles) {
             bubble.address.clear();
+            if (!bubble.icon_.empty() || bubble.icon->image()) {
+                bubble.icon_.clear();
+                bubble.icon->setImage(nullptr);
+            }
+            bubble.icon->setHidden(true);
             bubble.button->resetInteraction();
             continue;
         }
@@ -194,7 +207,10 @@ void EdgeBubblesPanel::layout() {
             showIcon(bubble, items_[first + slot]);
         } else {
             bubble.address = "+" + std::to_string(items_.size() - shown);
-            bubble.icon_.clear();
+            if (!bubble.icon_.empty() || bubble.icon->image()) {
+                bubble.icon_.clear();
+                bubble.icon->setImage(nullptr);
+            }
             bubble.icon->setHidden(true);
             bubble.letter->setHidden(false);
             bubble.letter->setText(bubble.address);

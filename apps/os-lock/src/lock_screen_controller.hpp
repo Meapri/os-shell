@@ -28,6 +28,8 @@
 
 namespace os_lock {
 
+class SilkPrefetch;
+
 // The services the lock screen needs, on the application's loop. The input method and sound are not among
 // them, so no helper process runs while the screen is locked.
 class LockServices {
@@ -57,6 +59,10 @@ struct LockScreenOptions {
     std::optional<bool> capsLock = {};
     // Default: follow the desktop's light or dark setting
     std::optional<bool> light = {};
+    // Used before SystemControlService::start() runs when services are started asynchronously after lock.
+    std::optional<bool> initialLight = {};
+    // Optional pre-rendered silk wallpaper for the first frame; consumed and freed on first upload.
+    std::shared_ptr<SilkPrefetch> silkPrefetch = {};
     // Default: the user of this process, and ~/.face
     std::string userName = {}, avatarPath = {};
 };

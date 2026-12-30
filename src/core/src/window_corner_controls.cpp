@@ -415,9 +415,10 @@ bool WindowCornerControlsPanel::isFilled(const os_services::HyprWindow &window) 
 
 void WindowCornerControlsPanel::updateLayoutIcon() {
     const auto *window = context_.services.hypr->window(target_);
-    setSymbol(
-        *layoutIcon_, window && isFilled(*window) ? "square.on.square" : "square", 11, uiui::ImageSymbolWeight::Semibold
-    );
+    const int filled = window && isFilled(*window) ? 1 : 0;
+    if (filled == layoutFilled_) return;
+    layoutFilled_ = filled;
+    setSymbol(*layoutIcon_, filled ? "square.on.square" : "square", 11, uiui::ImageSymbolWeight::Semibold);
 }
 
 // ---- Open and close ----

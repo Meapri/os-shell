@@ -162,6 +162,7 @@ void SnapPreviewPanel::setZone(const std::string &wanted) {
     zone_ = zone;
     if (zone == "none") {
         host_->hide();
+        root_->zone = "none";
         return;
     }
     const auto *system = context_.services.system;

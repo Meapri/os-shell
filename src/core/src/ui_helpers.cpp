@@ -11,65 +11,114 @@
 namespace os_shell::core {
 namespace {
 
-// Premultiplied BGRA8, the format IPR uploads
+inline uint8_t multiply(uint8_t value, uint8_t alpha) {
+    const unsigned product = unsigned(value) * alpha + 128;
+    return uint8_t((product + (product >> 8)) >> 8);
+}
+
+void convertRgbaRowToPremulBgra(
+    const uint8_t *src, uint8_t *dst, size_t count, bool premultiplied, bool opaque
+) {
+    const size_t bytes = count * 4;
+    if (opaque) {
+        for (size_t at = 0; at < bytes; at += 4) {
+            dst[at] = src[at + 2];
+            dst[at + 1] = src[at + 1];
+            dst[at + 2] = src[at];
+            dst[at + 3] = 255;
+        }
+        return;
+    }
+    if (premultiplied) {
+        for (size_t at = 0; at < bytes; at += 4) {
+            const uint8_t alpha = src[at + 3];
+            // A premultiplied channel above its alpha is not a color
+            dst[at] = std::min(src[at + 2], alpha);
+            dst[at + 1] = std::min(src[at + 1], alpha);
+            dst[at + 2] = std::min(src[at], alpha);
+            dst[at + 3] = alpha;
+        }
+        return;
+    }
+    for (size_t at = 0; at < bytes; at += 4) {
+        const uint8_t alpha = src[at + 3];
+        dst[at] = multiply(src[at + 2], alpha);
+        dst[at + 1] = multiply(src[at + 1], alpha);
+        dst[at + 2] = multiply(src[at], alpha);
+        dst[at + 3] = alpha;
+    }
+}
+
+// Converts on demand from the shared RGBA image into IPR's staging buffer (premultiplied BGRA8),
+// avoiding a permanent duplicate BGRA8 copy in CPU RAM alongside cached service images.
 class PixelSource final : public ipr::ImageSource {
 public:
-    PixelSource(size_t width, size_t height, bool opaque, std::vector<uint8_t> pixels)
-        : width_(width), height_(height), opaque_(opaque), pixels_(std::move(pixels)) {}
+    PixelSource(os_services::ImagePtr img, size_t width, size_t height, bool opaque)
+        : img_(std::move(img)), width_(width), height_(height), opaque_(opaque) {}
 
     ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
     bool isOpaque() const override { return opaque_; }
 
     // A raster may be larger than the image, which then lies in its corner
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
-        if (contentSize != pixelSize() || width < width_ || height < height_) return false;
+        const size_t srcBytes = width_ * height_ * 4;
+        if (!img_ || img_->pixels.size() < srcBytes || contentSize != pixelSize() || width < width_ || height < height_) {
+            return false;
+        }
+        const size_t dstBytes = width * height * 4;
         if (width == width_ && height == height_) {
-            pixels = pixels_;
+            pixels.resize(dstBytes);
+            convertRgbaRowToPremulBgra(img_->pixels.data(), pixels.data(), width_ * height_, img_->premultiplied, opaque_);
             return true;
         }
-        pixels.assign(width * height * 4, 0);
+        pixels.assign(dstBytes, 0);
         for (size_t row = 0; row < height_; ++row) {
-            std::copy_n(pixels_.data() + row * width_ * 4, width_ * 4, pixels.data() + row * width * 4);
+            convertRgbaRowToPremulBgra(
+                img_->pixels.data() + row * width_ * 4, pixels.data() + row * width * 4, width_, img_->premultiplied,
+                opaque_
+            );
+        }
+        return true;
+    }
+
+    bool rasterizeRegion(ipr::Rect region, std::vector<uint8_t> &pixels) const override {
+        const size_t srcBytes = width_ * height_ * 4;
+        const size_t x = size_t(region.origin.x), y = size_t(region.origin.y);
+        const size_t rw = size_t(region.size.width), rh = size_t(region.size.height);
+        if (!img_ || img_->pixels.size() < srcBytes || x > width_ || rw > width_ - x || y > height_ || rh > height_ - y) {
+            return false;
+        }
+        pixels.resize(rw * rh * 4);
+        for (size_t row = 0; row < rh; ++row) {
+            convertRgbaRowToPremulBgra(
+                img_->pixels.data() + ((y + row) * width_ + x) * 4, pixels.data() + row * rw * 4, rw,
+                img_->premultiplied, opaque_
+            );
         }
         return true;
     }
 
 private:
+    os_services::ImagePtr img_;
     size_t width_, height_;
     bool opaque_;
-    std::vector<uint8_t> pixels_;
 };
-
-uint8_t multiply(uint8_t value, uint8_t alpha) {
-    const unsigned product = unsigned(value) * alpha + 128;
-    return uint8_t((product + (product >> 8)) >> 8);
-}
 
 } // namespace
 
 std::shared_ptr<const uiui::Image> rgbaImageToUiUi(const os_services::ImagePtr &img, double scale) {
     if (!img || img->width <= 0 || img->height <= 0 || !(scale > 0) || !std::isfinite(scale)) return nullptr;
-    const size_t bytes = size_t(img->width) * size_t(img->height) * 4;
+    const size_t width = size_t(img->width), height = size_t(img->height);
+    const size_t bytes = width * height * 4;
     if (img->pixels.size() < bytes) return nullptr;
 
-    std::vector<uint8_t> pixels(bytes);
-    bool opaque = true;
-    for (size_t at = 0; at < bytes; at += 4) {
-        const uint8_t *in = img->pixels.data() + at;
-        const uint8_t alpha = in[3];
-        opaque = opaque && alpha == 255;
-        const auto channel = [&](uint8_t value) {
-            // A premultiplied channel above its alpha is not a color
-            return img->premultiplied ? std::min(value, alpha) : multiply(value, alpha);
-        };
-        pixels[at] = channel(in[2]);
-        pixels[at + 1] = channel(in[1]);
-        pixels[at + 2] = channel(in[0]);
-        pixels[at + 3] = alpha;
+    uint8_t alphaAnd = 255;
+    const uint8_t *src = img->pixels.data();
+    for (size_t at = 3; at < bytes; at += 4) {
+        alphaAnd &= src[at];
     }
-    return uiui::Image::fromSource(
-        std::make_shared<PixelSource>(size_t(img->width), size_t(img->height), opaque, std::move(pixels)), scale
-    );
+    const bool opaque = alphaAnd == 255;
+    return uiui::Image::fromSource(std::make_shared<PixelSource>(img, width, height, opaque), scale);
 }
 
 // ---- Glass ----

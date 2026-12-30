@@ -104,9 +104,52 @@ class WedgeView final : public View {
 struct SpatialRingPanel::Impl {
     Impl(SpatialRingPanel &panel, ShellContext &shell)
         : owner(panel), context(shell), later(shell.app.loop()), overlay(shell, "os-spatial-ring") {
-        overlay.root()->addSubview(disc);
+        overlay.setTrimAfterEnter(true);
+        overlay.onWillHide = [this] {
+            // A closed ring keeps nothing of the window it was for
+            if (hubIcon) {
+                hubIcon->setPicture(nullptr);
+            }
+            target = {};
+        };
+        overlay.onHidden = [this] { notify(false); };
+    }
+
+    SpatialRingPanel &owner;
+    ShellContext &context;
+    ui::Later later;
+    ui::Overlay overlay;
+    bool built = false;
+    std::shared_ptr<VisualEffectView> disc;
+    std::shared_ptr<WedgeView> wedge;
+    std::shared_ptr<View> hub;
+    std::shared_ptr<ui::IconView> hubIcon;
+    struct SectorView {
+        Item item{};
+        std::shared_ptr<ui::IconView> icon;
+        std::shared_ptr<Label> label, digit;
+    };
+    std::array<SectorView, kRingSectors> views;
+
+    std::optional<os_services::HyprWindow> target;
+    PointD place;
+    int selected = -1;
+    bool fromPointer = false, announced = false;
+
+    void ensureBuilt() {
+        if (built) {
+            return;
+        }
+        built = true;
+        disc = ui::glass(kRingRadius, true);
+        wedge = std::make_shared<WedgeView>();
+        hub = ui::plate(30, color::subtle());
+        hubIcon = ui::IconView::create();
+
+        const auto root = overlay.root();
+        root->addSubview(disc);
         disc->setUserInteractionEnabled(false); // the ring is worked out from where the pointer is
-        overlay.host().setGlassProfile(disc, wayland::GlassProfile::Clear);
+        overlay.setGlassProfile(disc, wayland::GlassProfile::Clear);
         const auto &content = disc->contentView();
         wedge->setAlpha(0);
         wedge->setFrame({0, 0, kSize, kSize});
@@ -120,6 +163,7 @@ struct SpatialRingPanel::Impl {
             const int sector = ringSector(item.action);
             auto &view = views[size_t(sector)];
             view.item = item;
+            view.icon = ui::IconView::create();
             view.icon->setSymbol(item.symbol, 19);
             view.label = ui::label(item.label, 11.5, FontWeight::Semibold, color::ink());
             view.digit = ui::label(std::to_string(index + 1), 10.5, FontWeight::Semibold, color::secondary());
@@ -135,49 +179,23 @@ struct SpatialRingPanel::Impl {
                 content->addSubview(part);
             }
         }
-        overlay.root()->onPointerMove = [this](PointD at) { point(at); };
-        overlay.root()->onPointerInside = [this](bool inside) {
+        root->onPointerMove = [this](PointD at) { point(at); };
+        root->onPointerInside = [this](bool inside) {
             if (!inside && fromPointer) {
                 select(-1);
             }
         };
-        overlay.root()->onBackgroundTap = [this](ui::Button button, PointD at) {
+        root->onBackgroundTap = [this](ui::Button button, PointD at) {
             const int sector = ringSector(at.x - place.x, at.y - place.y);
             later.run([this, sector, button] {
                 sector >= 0 && button == ui::Button::Left ? run(sector) : finish({});
             });
         };
-        overlay.host().setKeyHandler([this](const wayland::KeyInput &event) {
+        overlay.setKeyHandler([this](const wayland::KeyInput &event) {
             key(event);
             return true;
         });
-        overlay.onHidden = [this] {
-            // A closed ring keeps nothing of the window it was for
-            hubIcon->setPicture(nullptr);
-            target = {};
-            notify(false);
-        };
     }
-
-    SpatialRingPanel &owner;
-    ShellContext &context;
-    ui::Later later;
-    ui::Overlay overlay;
-    std::shared_ptr<VisualEffectView> disc = ui::glass(kRingRadius, true);
-    std::shared_ptr<WedgeView> wedge = std::make_shared<WedgeView>();
-    std::shared_ptr<View> hub = ui::plate(30, color::subtle());
-    std::shared_ptr<ui::IconView> hubIcon = ui::IconView::create();
-    struct SectorView {
-        Item item{};
-        std::shared_ptr<ui::IconView> icon = ui::IconView::create();
-        std::shared_ptr<Label> label, digit;
-    };
-    std::array<SectorView, kRingSectors> views;
-
-    std::optional<os_services::HyprWindow> target;
-    PointD place;
-    int selected = -1;
-    bool fromPointer = false, announced = false;
 
     void notify(bool open) {
         if (std::exchange(announced, open) != open && owner.onOpenChanged) {
@@ -188,6 +206,7 @@ struct SpatialRingPanel::Impl {
     bool usable(int sector) const { return target || !ringActionNeedsWindow(ringAction(sector)); }
 
     void open(std::optional<PointD> at) {
+        ensureBuilt();
         wayland::OutputInfo output = ui::outputInfo(context.app, ui::focusedOutput(context));
         for (const auto &candidate : context.app.outputs()) {
             const RectD area{candidate.position.x, candidate.position.y, double(candidate.size.width), double(candidate.size.height)};
@@ -212,7 +231,7 @@ struct SpatialRingPanel::Impl {
         for (int sector = 0; sector < kRingSectors; ++sector) {
             paint(sector);
         }
-        overlay.host().setAppearance(context.uiStyle());
+        overlay.setAppearance(context.uiStyle());
         View::performWithoutAnimation([this] {
             wedge->setAlpha(0);
             ui::place(*disc, {place.x - kRingRadius, place.y - kRingRadius, kSize, kSize});
@@ -327,6 +346,9 @@ struct SpatialRingPanel::Impl {
     }
 
     void finish(std::function<void()> after) {
+        if (!overlay.isOpen()) {
+            return;
+        }
         overlay.close(kLeave, [this] {
             overlay.root()->setAlpha(0);
             disc->setTransform(ipr::Transform3D::scale(0.96, 0.96));
@@ -381,7 +403,7 @@ bool SpatialRingPanel::isOpen() const {
     return impl_->overlay.isOpen();
 }
 void SpatialRingPanel::setAppearance(bool lightMode) {
-    impl_->overlay.host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    impl_->overlay.setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
 }
 void SpatialRingPanel::setVisible(bool visible) {
     if (visible && !isOpen()) {

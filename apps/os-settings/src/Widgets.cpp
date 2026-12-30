@@ -187,6 +187,9 @@ std::shared_ptr<Badge> Badge::create() {
 }
 
 void Badge::set(const std::string &text, Tone tone) {
+    if (initialized_ && label_->text() == text && tone_ == tone) return;
+    initialized_ = true;
+    tone_ = tone;
     label_->setText(text);
     dot_->setBackgroundColor(tone == Tone::Good ? theme::green() : tone == Tone::Bad ? theme::red() : theme::inkMuted());
     setNeedsLayout();
@@ -216,6 +219,7 @@ std::shared_ptr<SettingRow> SettingRow::create(const std::string &title, const s
 }
 
 void SettingRow::setHint(const std::string &hint) {
+    if (hint_->text() == hint) return;
     hint_->setText(hint);
     setNeedsLayout();
 }
@@ -226,7 +230,10 @@ void SettingRow::setIcon(const char *symbolName, const Color &color) {
         icon_->setUserInteractionEnabled(false);
         addSubview(icon_);
     }
-    icon_->setImage(symbol(symbolName, 15));
+    if (iconSymbol_ != symbolName) {
+        iconSymbol_ = symbolName;
+        icon_->setImage(symbol(symbolName, 15));
+    }
     icon_->setTintColor(color);
 }
 
@@ -241,6 +248,8 @@ void SettingRow::setTrailing(std::shared_ptr<View> view, std::function<ipr::Size
 }
 
 void SettingRow::setRowEnabled(bool enabled) {
+    if (rowEnabled_ == enabled) return;
+    rowEnabled_ = enabled;
     title_->setAlpha(enabled ? 1 : 0.45);
     hint_->setAlpha(enabled ? 1 : 0.45);
     if (const auto control = std::dynamic_pointer_cast<Control>(trailing_)) control->setEnabled(enabled);
@@ -412,7 +421,8 @@ void SliderRow::setValue(float value) {
 }
 
 void SliderRow::showValue(float value) {
-    value_->setText(format ? format(value) : std::to_string(std::lround(value * 100)) + "%");
+    const std::string text = format ? format(value) : std::to_string(std::lround(value * 100)) + "%";
+    if (value_->text() != text) value_->setText(text);
 }
 
 void SliderRow::setRowEnabled(bool enabled) {

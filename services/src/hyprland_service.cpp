@@ -4,18 +4,42 @@
 #include "os_services/paths.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <optional>
-#include <tuple>
+#include <unordered_map>
 
 namespace os_services {
 namespace {
 
 constexpr int kRequestTimeoutMs = 5000;
 constexpr const char* kLayouts[] = {"scrolling", "dwindle", "monocle"};
+
+// Selective refresh bitmask (avoids redundant j/workspaces, j/monitors, j/getoption queries)
+constexpr uint8_t kClients = 1 << 0;
+constexpr uint8_t kWorkspaces = 1 << 1;
+constexpr uint8_t kMonitors = 1 << 2;
+constexpr uint8_t kLayout = 1 << 3;
+constexpr uint8_t kState = kClients | kWorkspaces | kMonitors;
+constexpr uint8_t kAll = kState | kLayout;
+
+// Per-instance refresh mask kept out of the public header to preserve ABI compatibility.
+std::mutex gHyprMutex;
+std::unordered_map<const HyprlandService*, uint8_t> gHyprMask;
+
+uint8_t& dirtyMask(const HyprlandService* self) {
+    const std::lock_guard lock(gHyprMutex);
+    return gHyprMask[self];
+}
+
+void dropHyprMask(const HyprlandService* self) {
+    const std::lock_guard lock(gHyprMutex);
+    gHyprMask.erase(self);
+}
 
 int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -30,25 +54,31 @@ std::string normalAddress(std::string_view address) {
     if (address.empty() || address.size() > 16) return {};
     for (const char c : address)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return {};
-    return "0x" + std::string(address);
+    std::string out;
+    out.reserve(2 + address.size());
+    out.append("0x");
+    out.append(address);
+    return out;
 }
 
-// Fields of an event: the last one keeps its commas (titles)
-std::vector<std::string> fields(std::string_view data, size_t count) {
-    std::vector<std::string> out;
-    while (out.size() + 1 < count) {
+// Zero-allocation event field splitter: the last field keeps its commas (titles)
+template <size_t N>
+std::array<std::string_view, N> splitFields(std::string_view data) {
+    std::array<std::string_view, N> out{};
+    size_t idx = 0;
+    while (idx + 1 < N) {
         const size_t comma = data.find(',');
         if (comma == data.npos) break;
-        out.emplace_back(data.substr(0, comma));
+        out[idx++] = data.substr(0, comma);
         data.remove_prefix(comma + 1);
     }
-    out.emplace_back(data);
-    out.resize(count);
+    if (idx < N) out[idx] = data;
     return out;
 }
 
 std::string luaQuote(std::string_view text) {
     std::string out = "\"";
+    out.reserve(text.size() + 2);
     for (const char c : text) {
         if (c == '\\' || c == '"') (out += '\\') += c;
         else if (c == '\n') out += "\\n";
@@ -60,6 +90,7 @@ std::string luaQuote(std::string_view text) {
 
 std::string shellQuote(std::string_view text) {
     std::string out = "'";
+    out.reserve(text.size() + 2);
     for (const char c : text) {
         if (c == '\'') out += "'\\''";
         else out += c;
@@ -146,33 +177,129 @@ constexpr std::string_view kShowDesktop =
     "run(hl.dsp.window.fullscreen_state({ internal = r.fullscreen, client = r.client, action = \"set\", window = sel(r.address) })) end end; "
     "if active then run(hl.dsp.focus({ window = sel(active.address) })) end end";
 
-HyprWindow parseWindow(const Json& j) {
-    HyprWindow w;
-    w.address = normalAddress(j["address"].string());
-    w.appClass = j["class"].string();
-    w.title = j["title"].string();
-    w.initialClass = j["initialClass"].string();
-    w.stableId = j["stableId"].string();
-    w.workspaceId = int(j["workspace"]["id"].integer());
-    w.workspaceName = j["workspace"]["name"].string();
-    w.monitor = int(j["monitor"].integer(-1));
-    const auto pair = [&j](const char* key, int& a, int& b) {
-        const auto& items = j[key].items();
-        if (items.size() != 2) return;
-        a = int(items[0].integer());
-        b = int(items[1].integer());
-    };
-    pair("at", w.x, w.y);
-    pair("size", w.width, w.height);
-    w.pid = int(j["pid"].integer());
-    w.focusHistoryId = int(j["focusHistoryID"].integer(-1));
-    w.floating = j["floating"].boolean();
-    w.pinned = j["pinned"].boolean();
-    w.xwayland = j["xwayland"].boolean();
-    const int64_t state = j["fullscreen"].integer(); // bit 0: maximized, bit 1: fullscreen
-    w.maximized = state == 1;
-    w.fullscreen = state >= 2;
-    return w;
+// Single-pass JSON object extraction (eliminates O(K^2) linear key lookups)
+bool parseWindow(const Json& j, HyprWindow& w) {
+    bool mapped = true;
+    for (const auto& [k, v] : j.members()) {
+        if (k.empty()) continue;
+        switch (k[0]) {
+        case 'a':
+            if (k == "address") {
+                w.address = normalAddress(v.string());
+            } else if (k == "at") {
+                const auto& items = v.items();
+                if (items.size() == 2) {
+                    w.x = int(items[0].integer());
+                    w.y = int(items[1].integer());
+                }
+            }
+            break;
+        case 'c':
+            if (k == "class") w.appClass = v.string();
+            break;
+        case 'f':
+            if (k == "floating") {
+                w.floating = v.boolean();
+            } else if (k == "focusHistoryID") {
+                w.focusHistoryId = int(v.integer(-1));
+            } else if (k == "fullscreen") {
+                const int64_t state = v.integer(); // bit 0: maximized, bit 1: fullscreen
+                w.maximized = state == 1;
+                w.fullscreen = state >= 2;
+            }
+            break;
+        case 'i':
+            if (k == "initialClass") w.initialClass = v.string();
+            break;
+        case 'm':
+            if (k == "mapped") mapped = v.boolean(true);
+            else if (k == "monitor") w.monitor = int(v.integer(-1));
+            break;
+        case 'p':
+            if (k == "pid") w.pid = int(v.integer());
+            else if (k == "pinned") w.pinned = v.boolean();
+            break;
+        case 's':
+            if (k == "size") {
+                const auto& items = v.items();
+                if (items.size() == 2) {
+                    w.width = int(items[0].integer());
+                    w.height = int(items[1].integer());
+                }
+            } else if (k == "stableId") {
+                w.stableId = v.string();
+            }
+            break;
+        case 't':
+            if (k == "title") w.title = v.string();
+            break;
+        case 'w':
+            if (k == "workspace") {
+                for (const auto& [wk, wv] : v.members()) {
+                    if (wk == "id") w.workspaceId = int(wv.integer());
+                    else if (wk == "name") w.workspaceName = wv.string();
+                }
+            }
+            break;
+        case 'x':
+            if (k == "xwayland") w.xwayland = v.boolean();
+            break;
+        default: break;
+        }
+    }
+    return mapped && !w.address.empty();
+}
+
+HyprMonitor parseMonitor(const Json& j) {
+    HyprMonitor monitor;
+    for (const auto& [k, v] : j.members()) {
+        if (k.empty()) continue;
+        switch (k[0]) {
+        case 'a':
+            if (k == "activeWorkspace") monitor.activeWorkspace = int(v["id"].integer());
+            break;
+        case 'f':
+            if (k == "focused") monitor.focused = v.boolean();
+            break;
+        case 'h':
+            if (k == "height") monitor.height = int(v.integer());
+            break;
+        case 'i':
+            if (k == "id") monitor.id = int(v.integer());
+            break;
+        case 'n':
+            if (k == "name") monitor.name = v.string();
+            break;
+        case 's':
+            if (k == "scale") monitor.scale = v.number(1);
+            else if (k == "specialWorkspace") monitor.specialWorkspace = v["name"].string();
+            break;
+        case 't':
+            if (k == "transform") monitor.transform = int(v.integer());
+            break;
+        case 'w':
+            if (k == "width") monitor.width = int(v.integer());
+            break;
+        case 'x':
+            if (k == "x") monitor.x = int(v.integer());
+            break;
+        case 'y':
+            if (k == "y") monitor.y = int(v.integer());
+            break;
+        default: break;
+        }
+    }
+    return monitor;
+}
+
+WorkspaceInfo parseWorkspace(const Json& j) {
+    WorkspaceInfo info;
+    for (const auto& [k, v] : j.members()) {
+        if (k == "id") info.id = int(v.integer());
+        else if (k == "name") info.name = v.string();
+        else if (k == "monitor") info.monitor = v.string();
+    }
+    return info;
 }
 
 } // namespace
@@ -206,7 +333,9 @@ HyprlandService::HyprlandService(Options options) : options_(std::move(options))
     };
 }
 
-HyprlandService::~HyprlandService() = default;
+HyprlandService::~HyprlandService() {
+    dropHyprMask(this);
+}
 
 std::string HyprlandService::socketPath(const char* file) const {
     return options_.runtimeDir + "/hypr/" + options_.signature + "/" + file;
@@ -219,6 +348,7 @@ bool HyprlandService::start() {
         const auto json = ok ? Json::parse(reply) : std::nullopt;
         if (json && (*json)["configProvider"].isString()) lua_ = (*json)["configProvider"].string() == "lua";
     });
+    dirtyMask(this) = kAll;
     refresh();
     return true;
 }
@@ -269,8 +399,12 @@ void HyprlandService::dispatchLua(const std::string& expression, Reply reply) {
     request("dispatch " + expression, [this, reply = std::move(reply)](bool ok, const std::string& answer) {
         const bool accepted = ok && trim(answer) == "ok";
         if (reply) reply(accepted, answer);
-        if (accepted) refreshSoon(); // a move or resize alone causes no event
-        else actionFailed.emit(ok ? answer : "Hyprland did not answer");
+        if (accepted) {
+            dirtyMask(this) |= kState;
+            refreshSoon(); // a move or resize alone causes no event
+        } else {
+            actionFailed.emit(ok ? answer : "Hyprland did not answer");
+        }
     });
 }
 
@@ -279,76 +413,104 @@ void HyprlandService::dispatchLua(const std::string& expression, Reply reply) {
 void HyprlandService::onEvent(std::string_view line) {
     const size_t at = line.find(">>");
     if (at == line.npos) return;
-    const std::string name(line.substr(0, at)), data(line.substr(at + 2));
+    const std::string_view name = line.substr(0, at);
+    const std::string_view data = line.substr(at + 2);
+
+    auto scheduleMask = [this](uint8_t mask) {
+        dirtyMask(this) |= ready_ ? mask : kAll;
+        dirty_ = true;
+        if (refreshing_ || refreshTimer_) return;
+        refreshTimer_ = reactor_.after(8, [this] {
+            refreshTimer_ = 0;
+            refresh();
+        });
+    };
 
     if (name == "windowtitlev2") {
-        const auto f = fields(data, 2);
+        const auto f = splitFields<2>(data);
         if (HyprWindow* w = find(f[0]); w && w->title != f[1]) {
-            w->title = f[1];
+            w->title = std::string(f[1]);
             notifySoon();
         }
     } else if (name == "activewindowv2") {
-        active_ = normalAddress(data);
-        if (HyprWindow* w = find(active_)) w->urgent = false;
-        refreshSoon(); // the focus history of the other windows moved too
-        notifySoon();
-    } else if (name == "openwindow") {
-        const auto f = fields(data, 4);
-        const std::string cls = toLowerAscii(f[2]);
-        const int64_t now = nowMs();
-        std::erase_if(pendingFloats_, [now](const PendingFloat& p) { return p.until <= now; });
-        const auto hit = std::find_if(pendingFloats_.begin(), pendingFloats_.end(), [&cls](const PendingFloat& p) {
-            return std::find(p.classes.begin(), p.classes.end(), cls) != p.classes.end();
-        });
-        if (hit != pendingFloats_.end()) {
-            pendingFloats_.erase(hit);
-            windowLua(normalAddress(f[0]), "if not w.floating then " + miniSteps() + std::string(kFront) + "end;");
+        const std::string nextActive = normalAddress(data);
+        if (!ready_ || nextActive != active_) {
+            active_ = nextActive;
+            if (HyprWindow* w = find(active_)) w->urgent = false;
+            scheduleMask(kClients); // only focusHistoryID / geometry on clients changes
+            notifySoon();
         }
-        refreshSoon();
+    } else if (name == "openwindow") {
+        const auto f = splitFields<4>(data);
+        if (!pendingFloats_.empty()) {
+            const std::string cls = toLowerAscii(f[2]);
+            const int64_t now = nowMs();
+            std::erase_if(pendingFloats_, [now](const PendingFloat& p) { return p.until <= now; });
+            const auto hit = std::find_if(pendingFloats_.begin(), pendingFloats_.end(), [&cls](const PendingFloat& p) {
+                return std::find(p.classes.begin(), p.classes.end(), cls) != p.classes.end();
+            });
+            if (hit != pendingFloats_.end()) {
+                pendingFloats_.erase(hit);
+                windowLua(normalAddress(f[0]), "if not w.floating then " + miniSteps() + std::string(kFront) + "end;");
+            }
+        }
+        scheduleMask(kClients | kWorkspaces);
     } else if (name == "closewindow") {
         const std::string address = normalAddress(data);
+        const bool wasActive = (active_ == address);
+        if (wasActive) active_.clear();
         // The refresh that follows compares against this state and finds nothing new, so the news goes out here
-        if (std::erase_if(windows_, [&address](const HyprWindow& w) { return w.address == address; }) > 0) {
+        const size_t erased = std::erase_if(windows_, [&address](const HyprWindow& w) { return w.address == address; });
+        if (erased > 0) {
             rebuildWorkspaces();
             notifySoon();
         }
-        if (active_ == address) active_.clear();
-        refreshSoon();
+        if (erased > 0 || wasActive || !ready_) scheduleMask(kClients);
     } else if (name == "movewindowv2") {
         // Drags and keybinds park windows without going through parkToBubble()
-        const auto f = fields(data, 3);
+        const auto f = splitFields<3>(data);
         if (f[2] == "special:bubble") lastBubbled_ = normalAddress(f[0]);
-        refreshSoon();
+        scheduleMask(kClients | kWorkspaces);
     } else if (name == "changefloatingmode") {
-        const auto f = fields(data, 2);
-        if (HyprWindow* w = find(f[0]); w && w->floating != (f[1] == "1")) {
-            w->floating = f[1] == "1";
+        const auto f = splitFields<2>(data);
+        const bool nextFloat = (f[1] == "1");
+        if (HyprWindow* w = find(f[0])) {
+            if (w->floating != nextFloat) {
+                w->floating = nextFloat;
+                notifySoon();
+                scheduleMask(kClients);
+            }
+        } else {
+            scheduleMask(kClients);
+        }
+    } else if (name == "urgent") {
+        if (HyprWindow* w = find(data); w && !w->urgent) {
+            w->urgent = true;
+            rebuildWorkspaces();
             notifySoon();
         }
-        refreshSoon();
-    } else if (name == "urgent") {
-        if (HyprWindow* w = find(data)) w->urgent = true;
-        rebuildWorkspaces();
-        notifySoon();
     } else if (name == "configreloaded") {
-        refreshSoon();
+        scheduleMask(kAll);
         request("j/status", [this](bool ok, const std::string& reply) {
             const auto json = ok ? Json::parse(reply) : std::nullopt;
             if (json && (*json)["configProvider"].isString()) lua_ = (*json)["configProvider"].string() == "lua";
         });
     } else if (name == "fullscreen" || name == "pin" || name == "minimized" || name == "togglegroup"
-               || name == "moveintogroup" || name == "moveoutofgroup" || name.starts_with("workspace")
-               || name.starts_with("focusedmon") || name.starts_with("createworkspace")
+               || name == "moveintogroup" || name == "moveoutofgroup") {
+        scheduleMask(kClients);
+    } else if (name.starts_with("workspace") || name.starts_with("focusedmon") || name.starts_with("createworkspace")
                || name.starts_with("destroyworkspace") || name.starts_with("moveworkspace")
                || name.starts_with("renameworkspace") || name.starts_with("activespecial")
                || name.starts_with("monitoradded") || name.starts_with("monitorremoved")) {
-        refreshSoon();
+        scheduleMask(kState);
     }
-    event.emit(name, data);
+    event.emit(std::string(name), std::string(data));
 }
 
 // Events come in bursts: one refresh after a few milliseconds covers them all
 void HyprlandService::refreshSoon() {
+    uint8_t& mask = dirtyMask(this);
+    if (mask == 0) mask = kAll;
     dirty_ = true;
     if (refreshing_ || refreshTimer_) return;
     refreshTimer_ = reactor_.after(8, [this] {
@@ -359,25 +521,37 @@ void HyprlandService::refreshSoon() {
 
 void HyprlandService::refresh() {
     if (refreshing_) return;
+    uint8_t mask = ready_ ? dirtyMask(this) : kAll;
+    if (mask == 0) mask = kAll;
+    dirtyMask(this) = 0;
     refreshing_ = true;
     dirty_ = false;
+
     struct Pending {
         std::string replies[4];
-        int left = 4;
+        uint8_t mask = 0;
+        int left = 0;
         bool ok = true;
     };
     const auto pending = std::make_shared<Pending>();
+    pending->mask = mask;
     static constexpr const char* kRequests[] = {"j/clients", "j/workspaces", "j/monitors", "j/getoption general:layout"};
+    for (size_t i = 0; i < 4; i++)
+        if (mask & (1u << i)) pending->left++;
+
     for (size_t i = 0; i < 4; i++) {
+        if (!(mask & (1u << i))) continue;
         request(kRequests[i], [this, pending, i](bool ok, const std::string& reply) {
             pending->replies[i] = reply;
             pending->ok = pending->ok && ok;
             if (--pending->left > 0) return;
             refreshing_ = false;
             if (pending->ok) {
-                if (const auto option = Json::parse(pending->replies[3]);
-                    option && !(*option)["str"].string().empty())
-                    layout_ = (*option)["str"].string();
+                if ((pending->mask & kLayout) != 0) {
+                    if (const auto option = Json::parse(pending->replies[3]);
+                        option && !(*option)["str"].string().empty())
+                        layout_ = (*option)["str"].string();
+                }
                 applyState(pending->replies[0], pending->replies[1], pending->replies[2]);
             }
             if (dirty_) refreshSoon();
@@ -387,57 +561,95 @@ void HyprlandService::refresh() {
 
 void HyprlandService::applyState(const std::string& clients, const std::string& workspaces,
                                  const std::string& monitors) {
-    const auto snapshot = [this] { return std::tuple(windows_, monitors_, user_, agents_, focusedWorkspace_, active_); };
-    const auto before = snapshot();
-    const auto c = Json::parse(clients), w = Json::parse(workspaces), m = Json::parse(monitors);
-    if (!c || !w || !m) return;
+    const bool hasClients = !clients.empty();
+    const bool hasWorkspaces = !workspaces.empty();
+    const bool hasMonitors = !monitors.empty();
 
-    std::vector<HyprWindow> next;
-    for (const Json& j : c->items()) {
-        if (!j["mapped"].boolean(true)) continue;
-        HyprWindow window = parseWindow(j);
-        if (window.address.empty()) continue;
-        if (const HyprWindow* before = this->window(window.address)) window.urgent = before->urgent;
-        next.push_back(std::move(window));
+    std::optional<Json> c, w, m;
+    if (hasClients) {
+        c = Json::parse(clients);
+        if (!c) return;
     }
-    windows_ = std::move(next);
-
-    monitors_.clear();
-    for (const Json& j : m->items()) {
-        HyprMonitor monitor;
-        monitor.id = int(j["id"].integer());
-        monitor.name = j["name"].string();
-        monitor.x = int(j["x"].integer());
-        monitor.y = int(j["y"].integer());
-        monitor.width = int(j["width"].integer());
-        monitor.height = int(j["height"].integer());
-        monitor.scale = j["scale"].number(1);
-        monitor.transform = int(j["transform"].integer());
-        monitor.focused = j["focused"].boolean();
-        monitor.activeWorkspace = int(j["activeWorkspace"]["id"].integer());
-        monitor.specialWorkspace = j["specialWorkspace"]["name"].string();
-        monitors_.push_back(std::move(monitor));
+    if (hasWorkspaces) {
+        w = Json::parse(workspaces);
+        if (!w) return;
+    }
+    if (hasMonitors) {
+        m = Json::parse(monitors);
+        if (!m) return;
     }
 
-    all_.clear();
-    for (const Json& j : w->items()) {
-        WorkspaceInfo info;
-        info.id = int(j["id"].integer());
-        info.name = j["name"].string();
-        info.monitor = j["monitor"].string();
-        all_.push_back(std::move(info));
+    bool stateChanged = !ready_;
+
+    if (hasClients) {
+        const bool anyUrgent = std::any_of(windows_.begin(), windows_.end(),
+                                           [](const HyprWindow& win) { return win.urgent; });
+        const auto& items = c->items();
+        std::vector<HyprWindow> next;
+        next.reserve(items.size());
+        for (const Json& j : items) {
+            HyprWindow win;
+            if (!parseWindow(j, win)) continue;
+            if (anyUrgent) {
+                for (const HyprWindow& prev : windows_) {
+                    if (prev.address == win.address) {
+                        win.urgent = prev.urgent;
+                        break;
+                    }
+                }
+            }
+            next.push_back(std::move(win));
+        }
+        if (next != windows_) {
+            windows_ = std::move(next);
+            stateChanged = true;
+        }
     }
 
-    rebuildWorkspaces();
+    if (hasMonitors) {
+        const auto& items = m->items();
+        std::vector<HyprMonitor> next;
+        next.reserve(items.size());
+        for (const Json& j : items) next.push_back(parseMonitor(j));
+        if (next != monitors_) {
+            monitors_ = std::move(next);
+            stateChanged = true;
+        }
+    }
+
+    if (hasWorkspaces) {
+        const auto& items = w->items();
+        std::vector<WorkspaceInfo> next;
+        next.reserve(items.size());
+        for (const Json& j : items) next.push_back(parseWorkspace(j));
+        if (next != all_) {
+            all_ = std::move(next);
+            stateChanged = true;
+        }
+    }
+
+    const int prevFocused = focusedWorkspace_;
+    const std::string prevActive = active_;
+    if (stateChanged) {
+        rebuildWorkspaces();
+    } else {
+        // Still verify derived workspace info in case only workspace counts changed
+        const auto prevUser = user_;
+        const auto prevAgents = agents_;
+        rebuildWorkspaces();
+        if (focusedWorkspace_ != prevFocused || user_ != prevUser || agents_ != prevAgents) stateChanged = true;
+    }
+
     // The history knows the focus even when no focus event has arrived yet
     if (!ready_ || !find(active_)) {
         active_.clear();
         for (const HyprWindow& window : windows_)
             if (window.focusHistoryId == 0 && window.workspaceId == focusedWorkspace_) active_ = window.address;
     }
-    const bool first = !ready_;
+    if (active_ != prevActive || focusedWorkspace_ != prevFocused) stateChanged = true;
+
     ready_ = true;
-    if (first || snapshot() != before) changed.emit();
+    if (stateChanged) changed.emit();
 }
 
 void HyprlandService::rebuildWorkspaces() {
@@ -722,6 +934,7 @@ void HyprlandService::setLayout(const std::string& layout) {
     request(lua_ ? "eval hl.config({ general = { layout = \"" + layout + "\" } })" : "keyword general:layout " + layout,
             [this](bool ok, const std::string& reply) {
                 if (!ok || trim(reply) != "ok") actionFailed.emit(reply);
+                dirtyMask(this) |= kAll;
                 refreshSoon();
             });
     notifySoon();

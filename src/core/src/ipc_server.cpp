@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <utility>
 
 namespace os_shell::core {
 namespace {
@@ -19,6 +20,7 @@ constexpr size_t kMaxClients = 32;
 
 std::vector<std::string> split(std::string_view line) {
     std::vector<std::string> words;
+    words.reserve(4);
     while (true) {
         const size_t begin = line.find_first_not_of(" \t\r");
         if (begin == line.npos) return words;
@@ -108,12 +110,36 @@ void IpcServer::accept() {
             if (errno == EINTR) continue;
             return;
         }
+        // Fast path: os-shell-ctl sends the whole request before we even accept, so try a single
+        // non-blocking recv before allocating a Client or touching epoll.
+        char buffer[1024];
+        ssize_t size = 0;
+        do {
+            size = recv(fd, buffer, sizeof(buffer), 0);
+        } while (size < 0 && errno == EINTR);
+
+        if (size > 0) {
+            const std::string_view chunk(buffer, size_t(size));
+            const size_t end = chunk.find('\n');
+            if (end != std::string_view::npos) {
+                const std::string response = respond(chunk.substr(0, end));
+                [[maybe_unused]] const ssize_t sent =
+                    send(fd, response.data(), response.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+                close(fd);
+                continue;
+            }
+        } else if (size == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+            close(fd);
+            continue;
+        }
+
         if (clients_.size() >= kMaxClients) clients_.pop_front();
         Client &client = *clients_.emplace_back(std::make_unique<Client>());
         client.fd = fd;
+        if (size > 0) client.received.assign(buffer, size_t(size));
         client.watch = loop_.watch(fd, EPOLLIN | EPOLLRDHUP, [this, &client](uint32_t ready) { read(client, ready); });
-        // The request usually is there already: no second pass over the loop
-        read(client, 0);
+        // Drain any remaining bytes already queued (e.g. >1024 B or EOF right behind the first chunk)
+        if (size > 0) read(client, 0);
     }
 }
 
@@ -140,9 +166,10 @@ void IpcServer::read(Client &client, uint32_t ready) {
     const bool tooLong = !complete && client.received.size() > kMaxIpcRequest;
     if (!complete && !tooLong && !ended) return;
 
-    // The handler may stop this server, so nothing of it is touched while it runs.
-    const int fd = dup(client.fd);
-    const std::string line = client.received.substr(0, end);
+    // The handler may stop this server, so detach fd and drop the client before running it.
+    const int fd = std::exchange(client.fd, -1);
+    std::string line = std::move(client.received);
+    if (complete) line.resize(end);
     drop(client);
     if (fd < 0) return;
     if (!line.empty() || complete) {
@@ -167,10 +194,17 @@ std::string IpcServer::respond(std::string_view line) {
     } else {
         reply = handler_ ? handler_(words) : IpcReply::failure("no handler");
     }
-    std::string text = reply.ok ? "ok" : "error";
-    if (!reply.text.empty()) text += " " + reply.text;
-    std::ranges::replace(text, '\n', ' ');
-    return text + "\n";
+    const std::string_view prefix = reply.ok ? "ok" : "error";
+    std::string text;
+    text.reserve(prefix.size() + (reply.text.empty() ? 0 : 1 + reply.text.size()) + 1);
+    text.append(prefix);
+    if (!reply.text.empty()) {
+        text.push_back(' ');
+        text.append(reply.text);
+        std::replace(text.begin() + long(prefix.size() + 1), text.end(), '\n', ' ');
+    }
+    text.push_back('\n');
+    return text;
 }
 
 } // namespace os_shell::core

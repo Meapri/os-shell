@@ -19,7 +19,8 @@ class ShapeLayer;
 namespace os_shell::core {
 
 // The pixels of a service's icon as a UiUi image that is `scale` pixels per point. Null for a null or
-// malformed image. The pixels are copied once and shared by everything that displays the image.
+// malformed image. Retains the shared RGBA image and converts on demand into the renderer's staging buffer,
+// avoiding a permanent duplicate BGRA8 copy in CPU RAM.
 std::shared_ptr<const uiui::Image> rgbaImageToUiUi(const os_services::ImagePtr &img, double scale = 1.0);
 
 // ---- Glass ----

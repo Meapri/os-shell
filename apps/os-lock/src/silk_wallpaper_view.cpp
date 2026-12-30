@@ -5,9 +5,46 @@
 #include "os_shell/core/wallpaper_panel.hpp"
 
 #include <cmath>
+#include <utility>
 #include <vector>
 
 namespace os_lock {
+
+void SilkPrefetch::start(int width, int height, bool light) {
+    clear();
+    if (width <= 0 || height <= 0) return;
+    width_ = width;
+    height_ = height;
+    light_ = light;
+    worker_ = std::thread([this, width, height, light] {
+        pixels_.resize(size_t(width) * size_t(height) * 4);
+        os_shell::core::renderSilk(pixels_, width, height, width * 4, light);
+    });
+}
+
+bool SilkPrefetch::take(int width, int height, bool light, std::vector<uint8_t> &out) {
+    join();
+    if (width == width_ && height == height_ && light == light_ && !pixels_.empty()) {
+        out = std::move(pixels_);
+        pixels_.clear();
+        pixels_.shrink_to_fit();
+        width_ = height_ = 0;
+        return true;
+    }
+    clear();
+    return false;
+}
+
+void SilkPrefetch::clear() {
+    join();
+    std::vector<uint8_t>().swap(pixels_);
+    width_ = height_ = 0;
+}
+
+void SilkPrefetch::join() {
+    if (worker_.joinable()) worker_.join();
+}
+
 namespace {
 
 bool isLight(const uiui::View &view) {
@@ -17,13 +54,21 @@ bool isLight(const uiui::View &view) {
 // Paints when the renderer asks, instead of keeping 9 MB of pixels beside the ones on the GPU
 class SilkSource final : public ipr::ImageSource {
 public:
-    SilkSource(int width, int height, bool light) : width_(width), height_(height), light_(light) {}
+    SilkSource(int width, int height, bool light, std::shared_ptr<SilkPrefetch> prefetch = {})
+        : width_(width), height_(height), light_(light), prefetch_(std::move(prefetch)) {}
 
     ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
     bool isOpaque() const override { return true; }
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
         if (contentSize != pixelSize() || width < size_t(width_) || height < size_t(height_)) return false;
-        pixels.assign(width * height * 4, 0);
+        if (auto prefetch = std::exchange(prefetch_, nullptr)) {
+            if (width == size_t(width_) && height == size_t(height_) &&
+                prefetch->take(width_, height_, light_, pixels)) {
+                return true;
+            }
+            prefetch->clear();
+        }
+        pixels.resize(width * height * 4);
         os_shell::core::renderSilk(pixels, width_, height_, int(width * 4), light_);
         return true;
     }
@@ -31,6 +76,7 @@ public:
 private:
     int width_, height_;
     bool light_;
+    mutable std::shared_ptr<SilkPrefetch> prefetch_;
 };
 
 } // namespace
@@ -55,7 +101,9 @@ void SilkWallpaperView::layoutSubviews() {
     height_ = height;
     light_ = light;
     ++rasterizations_;
-    picture_->setImage(uiui::Image::fromSource(std::make_shared<SilkSource>(width, height, light), scale));
+    picture_->setImage(uiui::Image::fromSource(
+        std::make_shared<SilkSource>(width, height, light, std::exchange(prefetch_, nullptr)), scale
+    ));
 }
 
 void SilkWallpaperView::traitCollectionDidChange(const uiui::TraitCollection &previous) {

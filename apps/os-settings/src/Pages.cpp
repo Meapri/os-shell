@@ -56,10 +56,10 @@ void buildAppearance(Page &page, Model &model) {
 
     auto screen = page.addCard("화면");
     auto brightness = screen->add(SliderRow::create("화면 밝기", "sun.min", "sun.max", 0.05f, 1));
-    brightness->onChange = [&model](float value) { model.system.setBrightness(value); };
+    brightness->onChange = [&model](float value) { model.setBrightness(value); };
     page.bind([&model, brightness] {
-        brightness->setRowEnabled(model.system.brightness().available);
-        brightness->setValue(float(model.system.brightness().value));
+        brightness->setRowEnabled(model.brightness().available);
+        brightness->setValue(float(model.brightness().value));
     });
 
     auto bar = page.addCard("작업 표시줄 · 창 버튼");
@@ -74,7 +74,7 @@ void buildAppearance(Page &page, Model &model) {
         model.setWindowControlsCorner(corners[i]);
     });
     page.bind([&model, edge, hideRow, hide, cornerRow, corner] {
-        const auto &prefs = model.system.barPrefs();
+        const auto &prefs = model.barPrefs();
         select(*edge, indexOf(edges, prefs.edge));
         turn(*hide, prefs.autoHide);
         hideRow->setHint(prefs.autoHide ? "창이 있으면 숨었다가, 화면 끝에 포인터를 대면 나타나요"
@@ -89,8 +89,10 @@ void buildAppearance(Page &page, Model &model) {
     auto font = display->add(SettingRow::create("기본 글꼴"))->addValue();
     page.bind([&model, resolution, font] {
         const auto summary = model.displaySummary();
-        resolution->setText(summary.empty() ? "확인하는 중…" : summary);
-        font->setText(model.fontName.empty() ? Font::systemFont(14).familyName() : model.fontName);
+        const std::string resText = summary.empty() ? "확인하는 중…" : summary;
+        if (resolution->text() != resText) resolution->setText(resText);
+        const std::string fontText = model.fontName.empty() ? Font::systemFont(14).familyName() : model.fontName;
+        if (font->text() != fontText) font->setText(fontText);
     });
 }
 
@@ -541,7 +543,7 @@ void buildPower(Page &page, Model &model) {
     auto healthRow = battery->add(SettingRow::create("성능 상태"));
     auto health = healthRow->addValue();
     page.bind([&model, battery = battery.get(), levelRow, level, powerRow, power, cyclesRow, cycles, healthRow, health] {
-        const auto &b = model.system.battery();
+        const auto &b = model.battery();
         const bool charging = b.status == BatteryState::Status::Charging;
         levelRow->setIcon(charging            ? "battery.100.bolt"
                           : b.percent > 85 ? "battery.100"

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 
 namespace os_shell::bar {
 
@@ -74,7 +75,8 @@ class Card final : public Pressable {
     std::array<std::shared_ptr<Pressable>, kUserWorkspaces> moveButtons;
     std::array<std::shared_ptr<Label>, kUserWorkspaces> moveLabels;
 
-    void show(const HyprWindow &next, const ShellContext &context) {
+    void show(const HyprWindow &next, const ShellContext &context,
+              const std::function<std::shared_ptr<const Image>(std::string_view, double)> &iconFor) {
         const bool other = window.appClass != next.appClass || address.empty();
         address = next.address;
         window = next;
@@ -90,7 +92,7 @@ class Card final : public Pressable {
         ui::setText(*state_.label, stateBadge(next, monitor));
         if (other) {
             for (const auto &[view, points] : {std::pair{icon_, 26.0}, std::pair{fallback_, 56.0}}) {
-                if (auto image = ui::appPicture(context, next.appClass, points)) {
+                if (auto image = iconFor(next.appClass, points)) {
                     view->setPicture(image);
                 } else {
                     view->setSymbol("macwindow", points * 0.7);
@@ -114,6 +116,12 @@ class Card final : public Pressable {
                 fallback_->setAlpha(0);
             });
         }
+    }
+
+    void clearImages() {
+        picture_->setPicture(nullptr);
+        icon_->setPicture(nullptr);
+        fallback_->setPicture(nullptr);
     }
 
     void setSelected(bool selected) {
@@ -179,50 +187,9 @@ class Card final : public Pressable {
 struct OverviewPanel::Impl {
     Impl(OverviewPanel &panel, ShellContext &shell)
         : owner(panel), context(shell), later(shell.app.loop()), overlay(shell, "os-overview") {
-        overlay.root()->addSubview(sheet);
-        overlay.host().setGlassProfile(sheet, wayland::GlassProfile::Regular);
-        const auto &content = sheet->contentView();
-        content->setBackgroundColor(color::sheetVeil());
-        ui::setRadius(*content, kRadius);
-        for (int id = 1; id <= kUserWorkspaces; ++id) {
-            auto view = Pressable::create(14.0);
-            Space space{view, ui::label(std::to_string(id), 17, FontWeight::Bold, color::ink()),
-                        ui::label("", 11.5, FontWeight::Medium, color::sheetMuted(), TextAlignment::Left)};
-            view->content()->addSubview(space.number);
-            view->content()->addSubview(space.count);
-            view->onTap = [this, id](Button) { later.run([this, id] { switchTo(id); }); };
-            content->addSubview(view);
-            spaces.push_back(std::move(space));
-        }
-        content->addSubview(scopePlate);
-        for (const bool all : {true, false}) {
-            auto view = Pressable::create(9.0);
-            auto text = ui::label(all ? "전체 공간" : "현재 공간", 12.5, FontWeight::Semibold, color::ink());
-            view->content()->addSubview(text);
-            view->onTap = [this, all](Button) { later.run([this, all] { setScope(all); }); };
-            scopePlate->addSubview(view);
-            scopes.push_back({view, text});
-        }
-        scopePlate->setUserInteractionEnabled(true);
-        for (const std::shared_ptr<View> &view : std::initializer_list<std::shared_ptr<View>>{total, grid, footer, empty}) {
-            content->addSubview(view);
-        }
-        overlay.root()->onBackgroundTap = [this](Button, PointD) { later.run([this] { finish({}); }); };
-        overlay.root()->onLayout = [this] { layout(false); };
-        overlay.root()->onPointerMove = [this](PointD at) { point(at); };
-        overlay.host().setKeyHandler([this](const wayland::KeyInput &event) {
-            key(event);
-            return true;
-        });
-        overlay.onHidden = [this] {
-            for (const auto &card : cards) {
-                card->removeFromSuperview();
-            }
-            cards.clear();
-            ++generation;
-            updates.clear();
-            notify(false);
-        };
+        overlay.setTrimAfterEnter(true);
+        overlay.onWillHide = [this] { clearCards(); };
+        overlay.onHidden = [this] { notify(false); };
     }
 
     struct Space {
@@ -238,18 +205,17 @@ struct OverviewPanel::Impl {
     ShellContext &context;
     ui::Later later;
     ui::Overlay overlay;
-    std::shared_ptr<VisualEffectView> sheet = ui::glass(kRadius, false, GlassEffectStyle::Regular);
+    bool built = false;
+    std::shared_ptr<VisualEffectView> sheet;
     std::vector<Space> spaces;
-    std::shared_ptr<View> scopePlate = ui::plate(12, color::sheetWell());
+    std::shared_ptr<View> scopePlate;
     std::vector<Scope> scopes;
-    std::shared_ptr<Label> total = ui::label("", 12.5, FontWeight::Medium, color::sheetMuted(), TextAlignment::Right);
-    std::shared_ptr<Label> footer = ui::label(
-        "화살표 이동   ·   Enter 열기   ·   Delete 닫기   ·   Shift+1–5 공간으로 보내기   ·   Tab 범위 전환   ·   Esc", 11.5,
-        FontWeight::Medium, color::sheetMuted()
-    );
-    std::shared_ptr<Label> empty = ui::label("이 공간은 비어 있어요", 16, FontWeight::Semibold, color::sheetSecondary());
-    std::shared_ptr<ScrollView> grid = std::make_shared<ScrollView>();
+    std::shared_ptr<Label> total;
+    std::shared_ptr<Label> footer;
+    std::shared_ptr<Label> empty;
+    std::shared_ptr<ScrollView> grid;
     std::vector<std::shared_ptr<Card>> cards;
+    std::map<std::pair<std::string, int>, std::shared_ptr<const Image>> iconCache;
     GridFit fit;
     bool all = true, announced = false, syncPosted = false;
     std::string selected; // address
@@ -258,6 +224,70 @@ struct OverviewPanel::Impl {
     uint64_t generation = 0; // of what the previews on their way belong to
     ui::Connections updates; // while open
 
+    void ensureBuilt() {
+        if (built) {
+            return;
+        }
+        built = true;
+        sheet = ui::glass(kRadius, false, GlassEffectStyle::Regular);
+        scopePlate = ui::plate(12, color::sheetWell());
+        total = ui::label("", 12.5, FontWeight::Medium, color::sheetMuted(), TextAlignment::Right);
+        footer = ui::label(
+            "화살표 이동   ·   Enter 열기   ·   Delete 닫기   ·   Shift+1–5 공간으로 보내기   ·   Tab 범위 전환   ·   Esc", 11.5,
+            FontWeight::Medium, color::sheetMuted()
+        );
+        empty = ui::label("이 공간은 비어 있어요", 16, FontWeight::Semibold, color::sheetSecondary());
+        grid = std::make_shared<ScrollView>();
+
+        const auto root = overlay.root();
+        root->addSubview(sheet);
+        overlay.setGlassProfile(sheet, wayland::GlassProfile::Regular);
+        const auto &content = sheet->contentView();
+        content->setBackgroundColor(color::sheetVeil());
+        ui::setRadius(*content, kRadius);
+        for (int id = 1; id <= kUserWorkspaces; ++id) {
+            auto view = Pressable::create(14.0);
+            Space space{view, ui::label(std::to_string(id), 17, FontWeight::Bold, color::ink()),
+                        ui::label("", 11.5, FontWeight::Medium, color::sheetMuted(), TextAlignment::Left)};
+            view->content()->addSubview(space.number);
+            view->content()->addSubview(space.count);
+            view->onTap = [this, id](Button) { later.run([this, id] { switchTo(id); }); };
+            content->addSubview(view);
+            spaces.push_back(std::move(space));
+        }
+        content->addSubview(scopePlate);
+        for (const bool allScope : {true, false}) {
+            auto view = Pressable::create(9.0);
+            auto text = ui::label(allScope ? "전체 공간" : "현재 공간", 12.5, FontWeight::Semibold, color::ink());
+            view->content()->addSubview(text);
+            view->onTap = [this, allScope](Button) { later.run([this, allScope] { setScope(allScope); }); };
+            scopePlate->addSubview(view);
+            scopes.push_back({view, text});
+        }
+        scopePlate->setUserInteractionEnabled(true);
+        for (const std::shared_ptr<View> &view : std::initializer_list<std::shared_ptr<View>>{total, grid, footer, empty}) {
+            content->addSubview(view);
+        }
+        root->onBackgroundTap = [this](Button, PointD) { later.run([this] { finish({}); }); };
+        root->onLayout = [this] { layout(false); };
+        root->onPointerMove = [this](PointD at) { point(at); };
+        overlay.setKeyHandler([this](const wayland::KeyInput &event) {
+            key(event);
+            return true;
+        });
+    }
+
+    void clearCards() {
+        for (const auto &card : cards) {
+            card->clearImages();
+            card->removeFromSuperview();
+        }
+        cards.clear();
+        iconCache.clear();
+        ++generation;
+        updates.clear();
+    }
+
     void notify(bool open) {
         if (std::exchange(announced, open) != open && owner.onOpenChanged) {
             owner.onOpenChanged(open);
@@ -265,6 +295,7 @@ struct OverviewPanel::Impl {
     }
 
     void open(bool allWorkspaces) {
+        ensureBuilt();
         all = allWorkspaces;
         const auto *hypr = context.services.hypr;
         const auto *active = hypr ? hypr->activeWindow() : nullptr;
@@ -272,7 +303,7 @@ struct OverviewPanel::Impl {
         pointerStart.reset();
         const auto output = ui::outputInfo(context.app, ui::focusedOutput(context));
         const SizeD size = ui::sizeOf(output);
-        overlay.host().setAppearance(context.uiStyle());
+        overlay.setAppearance(context.uiStyle());
         View::performWithoutAnimation([&] {
             sheet->setTransform(ipr::Transform3D::identity);
             place = sheetFrame(size);
@@ -280,9 +311,11 @@ struct OverviewPanel::Impl {
             grid->setContentOffset({0, 0});
         });
         sync();
+        const ipr::Point rest{place.x + place.width / 2, place.y + place.height / 2};
         View::performWithoutAnimation([&] {
             overlay.root()->setAlpha(0);
-            sheet->setTransform(ipr::Transform3D::scale(0.97, 0.97));
+            // Translate rather than scale while fading: constant pixel bounds avoid thrashing IPR's TexturePool
+            sheet->setCenter({rest.x, rest.y + 10});
         });
         if (context.services.hypr) {
             updates.clear();
@@ -298,9 +331,9 @@ struct OverviewPanel::Impl {
             });
             context.services.hypr->update(); // where dragged windows are by now
         }
-        overlay.open(output.name, kEnter, [this] {
+        overlay.open(output.name, kEnter, [this, rest] {
             overlay.root()->setAlpha(1);
-            sheet->setTransform(ipr::Transform3D::identity);
+            sheet->setCenter(rest);
         });
         notify(true);
     }
@@ -331,13 +364,21 @@ struct OverviewPanel::Impl {
         const auto shown = overviewWindows(windows, all, focused);
         std::vector<std::shared_ptr<Card>> next;
         std::vector<std::shared_ptr<Card>> fresh;
+        const auto iconFor = [this](std::string_view windowClass, double points) -> std::shared_ptr<const Image> {
+            const std::pair<std::string, int> key{std::string(windowClass), int(std::lround(points))};
+            if (const auto found = iconCache.find(key); found != iconCache.end()) {
+                return found->second;
+            }
+            auto image = ui::appPicture(context, windowClass, points);
+            return iconCache.emplace(key, std::move(image)).first->second;
+        };
         for (const HyprWindow *window : shown) {
             const auto found = std::ranges::find(cards, window->address, [](const auto &card) { return card->address; });
             std::shared_ptr<Card> card = found != cards.end() ? *found : makeCard();
             if (found == cards.end()) {
                 fresh.push_back(card);
             }
-            card->show(*window, context);
+            card->show(*window, context, iconFor);
             next.push_back(card);
         }
         // The selection moves on to what took the place of a closed window
@@ -345,6 +386,7 @@ struct OverviewPanel::Impl {
         const size_t before = old == cards.end() ? 0 : size_t(old - cards.begin());
         for (const auto &card : cards) {
             if (std::ranges::find(next, card) == next.end()) {
+                card->clearImages();
                 card->removeFromSuperview();
             }
         }
@@ -415,7 +457,11 @@ struct OverviewPanel::Impl {
             return;
         }
         const double scale = ui::displayScale();
-        const double width = fit.tileWidth - 2 * kPreviewInset, height = fit.tileHeight - kChrome - kPreviewInset;
+        const double width = std::max(1.0, fit.tileWidth - 2 * kPreviewInset);
+        const double height = std::max(1.0, fit.tileHeight - kChrome - kPreviewInset);
+        // Exact native-density thumbnail size, capped so 1-window captures stay lean and never request full-screen buffers
+        const int maxWidth = std::clamp(int(std::lround(width * scale)), 64, 640);
+        const int maxHeight = std::clamp(int(std::lround(height * scale)), 40, 400);
         copy->capture(
             os_services::CaptureTarget::ofWindow(card->window.stableId),
             later.guard([this, weak = std::weak_ptr<Card>(card), wanted = generation](os_services::ImagePtr image, const std::string &) {
@@ -424,7 +470,7 @@ struct OverviewPanel::Impl {
                     kept->setPicture(image);
                 }
             }),
-            int(std::lround(width * scale)), int(std::lround(height * scale))
+            maxWidth, maxHeight
         );
     }
 
@@ -484,6 +530,7 @@ struct OverviewPanel::Impl {
                 grid->setContentSize(contentSize);
             }
             grid->setScrollEnabled(fit.scrolls);
+            grid->layer()->setClipToBounds(fit.scrolls);
         });
         const auto position = [&](size_t index) { ui::place(*cards[index], gridTile(fit, index, cards.size(), space, kGap)); };
         const auto isFresh = [&](const auto &card) { return std::ranges::find(fresh, card) != fresh.end(); };
@@ -495,13 +542,29 @@ struct OverviewPanel::Impl {
             }
         });
         if (animated) {
-            View::animateSpring(0.32, 0.1, 0, 0, {}, [&] {
-                for (size_t index = 0; index < cards.size(); ++index) {
-                    if (!isFresh(cards[index])) {
-                        position(index);
-                    }
+            bool anyMoved = false;
+            for (size_t index = 0; index < cards.size(); ++index) {
+                if (isFresh(cards[index])) {
+                    continue;
                 }
-            });
+                const RectD target = gridTile(fit, index, cards.size(), space, kGap);
+                const auto curSize = cards[index]->bounds().size;
+                const auto curCenter = cards[index]->center();
+                if (curSize.width != target.width || curSize.height != target.height ||
+                    curCenter.x != target.x + target.width / 2 || curCenter.y != target.y + target.height / 2) {
+                    anyMoved = true;
+                    break;
+                }
+            }
+            if (anyMoved) {
+                View::animateSpring(0.32, 0.1, 0, 0, {}, [&] {
+                    for (size_t index = 0; index < cards.size(); ++index) {
+                        if (!isFresh(cards[index])) {
+                            position(index);
+                        }
+                    }
+                });
+            }
         }
     }
 
@@ -558,9 +621,15 @@ struct OverviewPanel::Impl {
     }
 
     void finish(std::function<void()> after) {
-        overlay.close(kLeave, [this] {
+        if (!overlay.isOpen()) {
+            return;
+        }
+        ++generation;
+        updates.clear();
+        const ipr::Point rest{place.x + place.width / 2, place.y + place.height / 2};
+        overlay.close(kLeave, [this, rest] {
             overlay.root()->setAlpha(0);
-            sheet->setTransform(ipr::Transform3D::scale(0.98, 0.98));
+            sheet->setCenter({rest.x, rest.y + 8});
         }, std::move(after));
     }
 
@@ -657,7 +726,7 @@ bool OverviewPanel::isOpen() const {
     return impl_->overlay.isOpen();
 }
 void OverviewPanel::setAppearance(bool lightMode) {
-    impl_->overlay.host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    impl_->overlay.setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
 }
 void OverviewPanel::setVisible(bool visible) {
     if (visible && !isOpen()) {

@@ -26,6 +26,7 @@ class MenuPopup {
     void fill(int id, std::vector<os_services::MenuItem> children);
     void close();
     void closeNow();
+    void setAppearance(uiui::UserInterfaceStyle style);
     bool isOpen() const { return overlay_.isOpen(); }
     const std::string &owner() const { return request_.owner; }
 
@@ -37,6 +38,8 @@ class MenuPopup {
     RectD cardFrame() const { return frame_; }
 
     private:
+    void ensureBuilt();
+    void clearContent();
     void rebuild();
     void pick(size_t index);
     void goBack();
@@ -47,9 +50,11 @@ class MenuPopup {
     ShellContext &context_;
     ui::Later later_;
     ui::Overlay overlay_;
+    bool built_ = false;
     std::shared_ptr<uiui::VisualEffectView> card_;
     std::shared_ptr<uiui::View> list_;
     std::vector<std::shared_ptr<ui::Pressable>> views_; // one per row, null for separators
+    std::vector<std::shared_ptr<ui::IconView>> icons_;  // cleared on close so every menu icon frees at once
     Request request_;
     std::vector<MenuRow> rows_;
     std::vector<int> path_;

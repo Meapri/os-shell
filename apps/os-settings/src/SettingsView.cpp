@@ -131,7 +131,7 @@ std::shared_ptr<SettingsView> SettingsView::create(Model &model, Section section
     view->hint_ = makeLabel("↑↓ 이동 · Esc 닫기", 11.5, FontWeight::Regular, theme::inkMuted());
     content->addSubview(view->hint_);
 
-    model.enter(section);
+    model.enter(section, /*initial=*/true);
     view->show(section);
     return view;
 }

@@ -252,16 +252,22 @@ class Later {
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
-// A panel over the whole output that takes the keyboard. It holds no video memory while closed.
+// A panel over the whole output that takes the keyboard. It holds neither a LinuxHost nor video memory while closed.
 class Overlay {
     public:
     Overlay(ShellContext &context, const char *nameSpace);
     ~Overlay();
 
-    const std::shared_ptr<RootView> &root() const { return root_; }
-    uiui::LinuxHost &host() const { return *host_; }
+    const std::shared_ptr<RootView> &root();
+    uiui::LinuxHost &host();
+    bool hasHost() const { return bool(host_); }
     bool isOpen() const { return open_; }
     const std::string &output() const { return output_; }
+
+    void setAppearance(uiui::UserInterfaceStyle style);
+    void setKeyHandler(std::function<bool(const uiui::wayland::KeyInput &)> handler);
+    void setGlassProfile(std::weak_ptr<uiui::VisualEffectView> view, uiui::wayland::GlassProfile profile);
+    void setTrimAfterEnter(bool trim) { trimAfterEnter_ = trim; }
 
     // `enter` runs as an animation once the views are where they start from. Fade root(), not the glass:
     // UiUi reads the opacity of compositor glass from its parents and misses the glass view's own.
@@ -270,17 +276,26 @@ class Overlay {
     // the panel unmaps, so what moves the focus has to come later.
     void close(double duration, std::function<void()> leave, std::function<void()> after = {});
     void closeNow();
+    std::function<void()> onWillHide;
     std::function<void()> onHidden;
 
     private:
+    void ensureHost();
+    void trimWhenSettled();
     void hide();
     ShellContext &context_;
+    const char *nameSpace_;
+    Later later_;
     std::string output_;
-    std::shared_ptr<RootView> root_ = RootView::create();
+    std::shared_ptr<RootView> root_;
     std::unique_ptr<uiui::LinuxHost> host_;
+    std::optional<uiui::UserInterfaceStyle> appearance_;
+    std::function<bool(const uiui::wayland::KeyInput &)> keyHandler_;
+    std::vector<std::pair<std::weak_ptr<uiui::VisualEffectView>, uiui::wayland::GlassProfile>> glassProfiles_;
     bool open_ = false;
+    bool trimAfterEnter_ = false;
     std::function<void()> after_;
-    uiui::wayland::Timer hideTimer_, afterTimer_;
+    uiui::wayland::Timer hideTimer_, afterTimer_, trimTimer_;
 };
 
 // The output a panel is on: the named one, else the first

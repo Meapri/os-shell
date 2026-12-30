@@ -153,6 +153,9 @@ struct QuickAgentPanel::Impl {
     // ---- Opening and closing ----
 
     void open(const std::string &prompt) {
+        if (!*alive) {
+            return;
+        }
         if (surface.isOpen()) {
             if (!prompt.empty()) {
                 setDraft(prompt);

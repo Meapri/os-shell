@@ -2,6 +2,7 @@
 
 #include "os_services/paths.hpp"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/epoll.h>
 #include <unistd.h>
@@ -10,9 +11,12 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
+#include <unordered_map>
 
 namespace os_services {
 namespace {
@@ -24,9 +28,37 @@ constexpr const char* kSink = "@DEFAULT_AUDIO_SINK@";
 constexpr const char* kSource = "@DEFAULT_AUDIO_SOURCE@";
 constexpr const char* kProfiles = "org.freedesktop.UPower.PowerProfiles";
 constexpr const char* kProfilesPath = "/org/freedesktop/UPower/PowerProfiles";
+constexpr const char* kNm = "org.freedesktop.NetworkManager";
+constexpr const char* kNmPath = "/org/freedesktop/NetworkManager";
 
 // A watcher that lived this long did not fail to start, so it may be restarted from scratch
 constexpr int64_t kHealthyMs = 5000;
+
+constexpr uint8_t kAudioSink = 1 << 0;
+constexpr uint8_t kAudioSource = 1 << 1;
+constexpr uint8_t kAudioBoth = kAudioSink | kAudioSource;
+
+// Per-instance internal state kept out of the public header to preserve ABI compatibility.
+struct SysInternal {
+    int64_t maxBrightness = -1;
+    bool systemBusOpen = false;
+    bool audioInitialized = false;
+    uint8_t audioMask = kAudioBoth;
+    uint8_t audioWriteMask = 0;
+};
+
+std::mutex gSysMutex;
+std::unordered_map<const SystemControlService*, SysInternal> gSysInternal;
+
+SysInternal& sysState(const SystemControlService* self) {
+    const std::lock_guard lock(gSysMutex);
+    return gSysInternal[self];
+}
+
+void dropSysState(const SystemControlService* self) {
+    const std::lock_guard lock(gSysMutex);
+    gSysInternal.erase(self);
+}
 
 int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -48,10 +80,9 @@ std::string number(double value) {
     return {buffer, r.ptr};
 }
 
-std::optional<int64_t> readNumber(const std::string& path) {
-    const auto text = readFile(path);
-    if (!text) return {};
-    const std::string_view t = trim(*text);
+std::optional<int64_t> parseInt64(std::string_view t) {
+    t = trim(t);
+    if (t.empty()) return {};
     int64_t value;
     if (const auto r = std::from_chars(t.data(), t.data() + t.size(), value); r.ec == std::errc{}) return value;
     // An unsigned 64-bit value that wrapped below zero
@@ -60,9 +91,33 @@ std::optional<int64_t> readNumber(const std::string& path) {
     return {};
 }
 
-std::string readWord(const std::string& path) {
-    const auto text = readFile(path);
-    return text ? std::string(trim(*text)) : "";
+// Zero-allocation single-read helper for small sysfs / state files
+std::string_view readSmallAt(int dirFd, const char* name, char* buf, size_t cap) {
+    const int fd = openat(dirFd, name, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    const ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return {};
+    return trim(std::string_view(buf, size_t(n)));
+}
+
+std::string_view readSmallPath(const std::string& path, char* buf, size_t cap) {
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    const ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return {};
+    return trim(std::string_view(buf, size_t(n)));
+}
+
+std::optional<int64_t> readNumberAt(int dirFd, const char* name) {
+    char buf[64];
+    return parseInt64(readSmallAt(dirFd, name, buf, sizeof buf));
+}
+
+std::optional<int64_t> readNumber(const std::string& path) {
+    char buf[64];
+    return parseInt64(readSmallPath(path, buf, sizeof buf));
 }
 
 // "Volume: 0.38 [MUTED]"
@@ -120,6 +175,7 @@ SystemControlService::~SystemControlService() {
     system_.close();
     reactor_.unwatch(brightnessWatch_);
     if (brightnessFd_ >= 0) close(brightnessFd_);
+    dropSysState(this);
 }
 
 void SystemControlService::start() {
@@ -137,8 +193,8 @@ void SystemControlService::start() {
     });
     watchBrightness();
     readBattery();
-    readNetwork();
     if (options_.systemBus) connectSystemBus();
+    readNetwork();
     // Both create their socket when they (re)start
     files_.add(options_.runtimeDir, [this](const std::string& name) {
         if (name == "hanul-ime.sock" && options_.watchIme && !imeProcess_) {
@@ -151,10 +207,12 @@ void SystemControlService::start() {
     });
     if (options_.watchIme) watchIme();
     if (options_.watchAudio) watchAudio();
+    sysState(this).audioMask = kAudioBoth;
     readAudio();
 }
 
 void SystemControlService::refresh() {
+    sysState(this).audioMask = kAudioBoth;
     readAudio();
     readBrightness();
     readBattery();
@@ -225,9 +283,12 @@ void SystemControlService::watchAudio() {
     audioProcess_ = processes_.stream({"pactl", "subscribe"},
         [this](std::string_view line) {
             // "Event 'change' on sink #56". Streams and clients (every wpctl call is one) don't matter.
-            if (line.find(" on sink #") == line.npos && line.find(" on source #") == line.npos
-                && line.find(" on server") == line.npos)
-                return;
+            uint8_t mask = 0;
+            if (line.find(" on sink #") != line.npos) mask |= kAudioSink;
+            else if (line.find(" on source #") != line.npos) mask |= kAudioSource;
+            else if (line.find(" on server") != line.npos) mask |= kAudioBoth;
+            else return;
+            sysState(this).audioMask |= mask;
             readAudioSoon();
         },
         [this, started](const ProcessResult& result) {
@@ -245,6 +306,7 @@ void SystemControlService::retryAudio() {
     audioRetryTimer_ = reactor_.after(500 << audioRetries_++, [this] {
         if (audioProcess_) return;
         watchAudio();
+        sysState(this).audioMask |= kAudioBoth;
         readAudioSoon();
     });
 }
@@ -262,19 +324,41 @@ void SystemControlService::readAudio() {
         audioDirty_ = true;
         return;
     }
+    auto& st = sysState(this);
+    uint8_t mask = st.audioInitialized ? st.audioMask : kAudioBoth;
+    if (mask == 0) mask = kAudioBoth;
+    st.audioMask = 0;
+
     audioReading_ = true;
     audioDirty_ = false;
-    processes_.run({"wpctl", "get-volume", kSink}, [this](const ProcessResult& sink) {
-        AudioState next = audio_;
-        next.available = parseVolume(sink, next.volume, next.muted);
-        processes_.run({"wpctl", "get-volume", kSource}, [this, next](const ProcessResult& source) mutable {
-            next.microphoneAvailable = parseVolume(source, next.microphoneVolume, next.microphoneMuted);
-            audioReading_ = false;
-            // While the user drags the slider, their value is newer than this one
-            if (!audioBusy_) assign(audio_, next, audioChanged);
-            if (audioDirty_) readAudioSoon();
+
+    const bool wantSink = (mask & kAudioSink) != 0;
+    const bool wantSource = (mask & kAudioSource) != 0;
+    struct Pending {
+        AudioState next;
+        int left;
+    };
+    const auto pending = std::make_shared<Pending>(Pending{audio_, int(wantSink) + int(wantSource)});
+    const auto finish = [this, pending]() {
+        if (--pending->left > 0) return;
+        sysState(this).audioInitialized = true;
+        audioReading_ = false;
+        // While the user drags the slider, their value is newer than this one
+        if (!audioBusy_) assign(audio_, pending->next, audioChanged);
+        if (audioDirty_) readAudioSoon();
+    };
+    if (wantSink) {
+        processes_.run({"wpctl", "get-volume", kSink}, [pending, finish](const ProcessResult& sink) {
+            pending->next.available = parseVolume(sink, pending->next.volume, pending->next.muted);
+            finish();
         }, plainLocale(5000));
-    }, plainLocale(5000));
+    }
+    if (wantSource) {
+        processes_.run({"wpctl", "get-volume", kSource}, [pending, finish](const ProcessResult& source) {
+            pending->next.microphoneAvailable = parseVolume(source, pending->next.microphoneVolume, pending->next.microphoneMuted);
+            finish();
+        }, plainLocale(5000));
+    }
 }
 
 void SystemControlService::setVolume(double value) {
@@ -311,23 +395,33 @@ void SystemControlService::toggleMicrophoneMute() {
 void SystemControlService::pumpAudio() {
     if (audioBusy_) return;
     std::vector<std::string> argv{"wpctl"};
+    uint8_t touched = 0;
     if (wantedMute_) {
         argv.insert(argv.end(), {"set-mute", kSink, *wantedMute_ ? "1" : "0"});
         wantedMute_.reset();
+        touched = kAudioSink;
     } else if (wantedVolume_) {
         argv.insert(argv.end(), {"set-volume", kSink, number(*wantedVolume_)});
         wantedVolume_.reset();
+        touched = kAudioSink;
     } else if (wantedMicrophoneMute_) {
         argv.insert(argv.end(), {"set-mute", kSource, *wantedMicrophoneMute_ ? "1" : "0"});
         wantedMicrophoneMute_.reset();
+        touched = kAudioSource;
     } else {
         return;
     }
+    sysState(this).audioWriteMask |= touched;
     audioBusy_ = true;
     action(argv, [this](const ProcessResult&) {
         audioBusy_ = false;
         pumpAudio();
-        if (!audioBusy_) readAudioSoon();
+        if (!audioBusy_) {
+            auto& st = sysState(this);
+            st.audioMask |= st.audioWriteMask;
+            st.audioWriteMask = 0;
+            readAudioSoon();
+        }
     }, 5000);
 }
 
@@ -340,6 +434,9 @@ void SystemControlService::watchBrightness() {
     std::sort(devices.begin(), devices.end());
     if (devices.empty()) return;
     backlight_ = devices.front();
+    // Cache read-only max_brightness once to avoid repeated sysfs open/close churn
+    if (const auto maxVal = readNumber(backlight_ + "/max_brightness"); maxVal && *maxVal > 0)
+        sysState(this).maxBrightness = *maxVal;
     // The kernel flags this attribute with POLLPRI on every change, whoever makes it
     brightnessFd_ = open((backlight_ + "/actual_brightness").c_str(), O_RDONLY | O_CLOEXEC);
     if (brightnessFd_ >= 0) {
@@ -349,15 +446,24 @@ void SystemControlService::watchBrightness() {
 }
 
 void SystemControlService::readBrightness() {
+    std::optional<int64_t> now;
     if (brightnessFd_ >= 0) {
-        // Reading is what re-arms the notification
+        // Reading both re-arms POLLPRI and returns the current actual_brightness with zero fd churn
         char buffer[32];
-        [[maybe_unused]] const ssize_t n = pread(brightnessFd_, buffer, sizeof buffer, 0);
+        const ssize_t n = pread(brightnessFd_, buffer, sizeof buffer, 0);
+        if (n > 0) now = parseInt64(std::string_view(buffer, size_t(n)));
     }
     if (backlight_.empty() || brightnessBusy_) return;
-    const auto now = readNumber(backlight_ + "/brightness"), max = readNumber(backlight_ + "/max_brightness");
+    if (!now) now = readNumber(backlight_ + "/brightness");
+    int64_t maxVal = sysState(this).maxBrightness;
+    if (maxVal <= 0) {
+        if (const auto m = readNumber(backlight_ + "/max_brightness"); m && *m > 0) {
+            maxVal = *m;
+            sysState(this).maxBrightness = maxVal;
+        }
+    }
     BrightnessState next;
-    if (now && max && *max > 0) next = {true, std::clamp(double(*now) / double(*max), 0.0, 1.0)};
+    if (now && maxVal > 0) next = {true, std::clamp(double(*now) / double(maxVal), 0.0, 1.0)};
     assign(brightness_, next, brightnessChanged);
 }
 
@@ -403,46 +509,73 @@ void SystemControlService::pumpBrightness() {
 
 void SystemControlService::readBattery() {
     BatteryState next;
-    std::error_code ec;
-    std::vector<std::string> supplies;
-    for (const auto& entry : fs::directory_iterator(options_.sysfs + "/power_supply", ec)) supplies.push_back(entry.path());
-    std::sort(supplies.begin(), supplies.end()); // BAT0 before anything in lower case
-    for (const std::string& dir : supplies) {
-        const std::string type = readWord(dir + "/type");
+    const std::string root = options_.sysfs + "/power_supply";
+    DIR* dirp = opendir(root.c_str());
+    if (!dirp) {
+        assign(battery_, next, batteryChanged);
+        return;
+    }
+    std::vector<std::string> names;
+    while (const dirent* ent = readdir(dirp)) {
+        if (ent->d_name[0] == '.') continue;
+        names.emplace_back(ent->d_name);
+    }
+    closedir(dirp);
+    std::sort(names.begin(), names.end()); // BAT0 before anything in lower case
+
+    const int rootFd = open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (rootFd < 0) {
+        assign(battery_, next, batteryChanged);
+        return;
+    }
+    char buf[64];
+    for (const std::string& name : names) {
+        const int fd = openat(rootFd, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) continue;
+        const std::string_view type = readSmallAt(fd, "type", buf, sizeof buf);
         if (type == "Mains" || type == "USB") {
-            next.onAcPower = next.onAcPower || readNumber(dir + "/online").value_or(0) == 1;
+            next.onAcPower = next.onAcPower || readNumberAt(fd, "online").value_or(0) == 1;
+            close(fd);
             continue;
         }
         // Mice and headsets are batteries too
-        if (type != "Battery" || next.available || readWord(dir + "/scope") == "Device") continue;
-        if (readNumber(dir + "/present").value_or(1) == 0) continue;
+        if (type != "Battery" || next.available || readSmallAt(fd, "scope", buf, sizeof buf) == "Device") {
+            close(fd);
+            continue;
+        }
+        if (readNumberAt(fd, "present").value_or(1) == 0) {
+            close(fd);
+            continue;
+        }
         next.available = true;
-        next.percent = int(std::clamp<int64_t>(readNumber(dir + "/capacity").value_or(0), 0, 100));
-        const std::string status = readWord(dir + "/status");
+        next.percent = int(std::clamp<int64_t>(readNumberAt(fd, "capacity").value_or(0), 0, 100));
+        const std::string_view status = readSmallAt(fd, "status", buf, sizeof buf);
         next.status = status == "Charging"  ? BatteryState::Status::Charging
             : status == "Discharging"  ? BatteryState::Status::Discharging
             : status == "Not charging" ? BatteryState::Status::NotCharging
             : status == "Full"         ? BatteryState::Status::Full
                                        : BatteryState::Status::Unknown;
-        next.cycleCount = int(readNumber(dir + "/cycle_count").value_or(0));
-        const int64_t voltage = readNumber(dir + "/voltage_now").value_or(0);
-        const auto energy = [&](const char* suffix) {
-            if (const auto uwh = readNumber(dir + "/energy_" + suffix)) return double(*uwh) / 1e6;
-            const double uah = double(readNumber(dir + "/charge_" + suffix).value_or(0));
+        next.cycleCount = int(readNumberAt(fd, "cycle_count").value_or(0));
+        const int64_t voltage = readNumberAt(fd, "voltage_now").value_or(0);
+        const auto energy = [&](const char* energyAttr, const char* chargeAttr) {
+            if (const auto uwh = readNumberAt(fd, energyAttr)) return double(*uwh) / 1e6;
+            const double uah = double(readNumberAt(fd, chargeAttr).value_or(0));
             return uah * double(voltage) / 1e12;
         };
-        next.energyWh = energy("now");
-        next.energyFullWh = energy("full");
-        next.energyDesignWh = energy("full_design");
-        if (const auto power = readNumber(dir + "/power_now")) {
+        next.energyWh = energy("energy_now", "charge_now");
+        next.energyFullWh = energy("energy_full", "charge_full");
+        next.energyDesignWh = energy("energy_full_design", "charge_full_design");
+        if (const auto power = readNumberAt(fd, "power_now")) {
             const BatteryPower decoded = decodeBatteryPower(*power, voltage);
             next.watts = decoded.watts;
             next.wattsCorrected = decoded.corrected;
-        } else if (const auto current = readNumber(dir + "/current_now")) {
+        } else if (const auto current = readNumberAt(fd, "current_now")) {
             const double watts = std::fabs(double(*current)) * double(voltage) / 1e12;
             if (watts <= kPlausibleWatts) next.watts = watts;
         }
+        close(fd);
     }
+    close(rootFd);
     assign(battery_, next, batteryChanged);
 }
 
@@ -461,15 +594,24 @@ const std::vector<std::string> kWifiList{"nmcli", "-t", "-e", "no", "-f", "ACTIV
 
 std::vector<WifiNetwork> parseWifi(const std::string& text) {
     std::vector<WifiNetwork> out;
-    for (const std::string& line : split(text, '\n')) {
-        const size_t a = line.find(':'), b = line.find(':', a + 1), c = line.find(':', b + 1);
-        if (a == line.npos || b == line.npos || c == line.npos) continue;
+    std::string_view sv(text);
+    while (!sv.empty()) {
+        const size_t nl = sv.find('\n');
+        const std::string_view line = sv.substr(0, nl);
+        sv.remove_prefix(nl == sv.npos ? sv.size() : nl + 1);
+        const size_t a = line.find(':');
+        if (a == line.npos) continue;
+        const size_t b = line.find(':', a + 1);
+        if (b == line.npos) continue;
+        const size_t c = line.find(':', b + 1);
+        if (c == line.npos) continue;
+        const std::string_view ssid = line.substr(c + 1);
+        if (ssid.empty()) continue; // hidden
         WifiNetwork n;
         n.connected = line.substr(0, a) == "yes";
         std::from_chars(line.data() + a + 1, line.data() + b, n.signal);
-        n.security = line.substr(b + 1, c - b - 1);
-        n.ssid = line.substr(c + 1);
-        if (n.ssid.empty()) continue; // hidden
+        n.security = std::string(line.substr(b + 1, c - b - 1));
+        n.ssid = std::string(ssid);
         // One entry per network, although every access point is listed
         const auto same = std::find_if(out.begin(), out.end(), [&n](const WifiNetwork& o) { return o.ssid == n.ssid; });
         if (same == out.end()) {
@@ -493,25 +635,142 @@ void SystemControlService::readNetwork() {
     }
     networkReading_ = true;
     networkDirty_ = false;
-    processes_.run({"nmcli", "radio", "wifi"}, [this](const ProcessResult& radio) {
-        NetworkState next;
-        next.available = radio.ok();
-        next.wifiEnabled = trim(radio.out) == "enabled";
-        std::vector<std::string> list = kWifiList;
-        list.push_back("no"); // the cache, without waking the radio
-        processes_.run(list, [this, next](const ProcessResult& r) mutable {
-            if (r.ok() && next.wifiEnabled) {
-                for (const WifiNetwork& n : parseWifi(r.out)) {
-                    if (!n.connected) continue;
-                    next.ssid = n.ssid;
-                    next.signal = n.signal;
-                }
+
+    const auto finish = [this](NetworkState next) {
+        networkReading_ = false;
+        assign(network_, std::move(next), networkChanged);
+        if (networkDirty_) readNetworkSoon(100);
+    };
+
+    const auto readViaNmcli = [this, finish]() {
+        processes_.run({"nmcli", "radio", "wifi"}, [this, finish](const ProcessResult& radio) {
+            NetworkState next;
+            next.available = radio.ok();
+            next.wifiEnabled = trim(radio.out) == "enabled";
+            if (!next.available || !next.wifiEnabled) {
+                finish(std::move(next));
+                return;
             }
-            networkReading_ = false;
-            assign(network_, next, networkChanged);
-            if (networkDirty_) readNetworkSoon(100);
+            std::vector<std::string> list = kWifiList;
+            list.push_back("no"); // the cache, without waking the radio
+            processes_.run(list, [next, finish](const ProcessResult& r) mutable {
+                if (r.ok() && next.wifiEnabled) {
+                    for (const WifiNetwork& n : parseWifi(r.out)) {
+                        if (!n.connected) continue;
+                        next.ssid = n.ssid;
+                        next.signal = n.signal;
+                    }
+                }
+                finish(std::move(next));
+            }, plainLocale());
         }, plainLocale());
-    }, plainLocale());
+    };
+
+    // Fast path: query NetworkManager directly over the already-open system bus (zero nmcli forks)
+    if (sysState(this).systemBusOpen && system_) {
+        BusMessage msg = system_.methodCall(kNm, kNmPath, "org.freedesktop.DBus.Properties", "GetAll");
+        if (msg) {
+            sd_bus_message_set_auto_start(msg.get(), 0);
+            sd_bus_message_append(msg.get(), "s", kNm);
+            system_.call(std::move(msg), [this, finish, readViaNmcli](sd_bus_message* m, const sd_bus_error* error) {
+                NetworkState next;
+                std::vector<std::string> devices;
+                if (error) {
+                    // NetworkManager is not on this system bus (e.g. sandbox with mocked nmcli): fall back.
+                    readViaNmcli();
+                    return;
+                }
+                next.available = true;
+                readProperties(m, [&](const std::string& key, sd_bus_message* v) {
+                    if (key == "WirelessEnabled") {
+                        next.wifiEnabled = variantBool(v);
+                    } else if (key == "Devices") {
+                        const char* contents = nullptr;
+                        char type = 0;
+                        if (sd_bus_message_peek_type(v, &type, &contents) > 0 && type == 'v' && contents
+                            && std::string_view(contents) == "ao") {
+                            sd_bus_message_enter_container(v, 'v', "ao");
+                            sd_bus_message_enter_container(v, 'a', "o");
+                            const char* devPath = nullptr;
+                            while (sd_bus_message_read_basic(v, 'o', &devPath) > 0)
+                                if (devPath && *devPath) devices.emplace_back(devPath);
+                            sd_bus_message_exit_container(v);
+                            sd_bus_message_exit_container(v);
+                        } else {
+                            sd_bus_message_skip(v, "v");
+                        }
+                    } else {
+                        sd_bus_message_skip(v, "v");
+                    }
+                });
+                if (!next.wifiEnabled || devices.empty()) {
+                    finish(std::move(next));
+                    return;
+                }
+                struct Pending {
+                    NetworkState next;
+                    int left;
+                };
+                const auto pending = std::make_shared<Pending>(Pending{std::move(next), int(devices.size())});
+                const auto stepDone = [pending, finish]() {
+                    if (--pending->left == 0) finish(std::move(pending->next));
+                };
+                for (const std::string& devPath : devices) {
+                    system_.getAll(kNm, devPath, "org.freedesktop.NetworkManager.Device.Wireless",
+                                   [this, pending, stepDone](sd_bus_message* reply, const sd_bus_error* err) {
+                        std::string apPath;
+                        if (!err) {
+                            readProperties(reply, [&](const std::string& key, sd_bus_message* v) {
+                                if (key == "ActiveAccessPoint") apPath = variantString(v);
+                                else sd_bus_message_skip(v, "v");
+                            });
+                        }
+                        if (!apPath.empty() && apPath != "/") {
+                            pending->left++;
+                            system_.getAll(kNm, apPath, "org.freedesktop.NetworkManager.AccessPoint",
+                                           [pending, stepDone](sd_bus_message* apReply, const sd_bus_error* apErr) {
+                                if (!apErr) {
+                                    std::string ssid;
+                                    int signal = 0;
+                                    readProperties(apReply, [&](const std::string& key, sd_bus_message* v) {
+                                        if (key == "Ssid") {
+                                            const char* contents = nullptr;
+                                            char type = 0;
+                                            if (sd_bus_message_peek_type(v, &type, &contents) > 0 && type == 'v'
+                                                && contents && std::string_view(contents) == "ay") {
+                                                sd_bus_message_enter_container(v, 'v', "ay");
+                                                const void* ptr = nullptr;
+                                                size_t len = 0;
+                                                if (sd_bus_message_read_array(v, 'y', &ptr, &len) >= 0 && ptr && len > 0)
+                                                    ssid.assign(static_cast<const char*>(ptr), len);
+                                                sd_bus_message_exit_container(v);
+                                            } else {
+                                                sd_bus_message_skip(v, "v");
+                                            }
+                                        } else if (key == "Strength") {
+                                            signal = int(variantInteger(v, 0));
+                                        } else {
+                                            sd_bus_message_skip(v, "v");
+                                        }
+                                    });
+                                    if (!ssid.empty()) {
+                                        pending->next.ssid = std::move(ssid);
+                                        pending->next.signal = signal;
+                                    }
+                                }
+                                stepDone();
+                            });
+                        }
+                        stepDone();
+                    });
+                }
+            });
+            return;
+        }
+    }
+
+    // Fallback when systemBus is disabled (e.g. unit tests with scripted nmcli)
+    readViaNmcli();
 }
 
 void SystemControlService::setWifiEnabled(bool enabled) {
@@ -542,6 +801,7 @@ void SystemControlService::connectWifi(const std::string& ssid, std::function<vo
 
 void SystemControlService::connectSystemBus() {
     if (!system_.openSystem()) return;
+    sysState(this).systemBusOpen = true;
     const std::string changedRule = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',";
     system_.match(changedRule + "sender='org.freedesktop.UPower',path='/org/freedesktop/UPower/devices/DisplayDevice'",
                   [this](sd_bus_message*) { readBattery(); });
@@ -696,7 +956,8 @@ void SystemControlService::setPowerProfile(const std::string& profile) {
 
 void SystemControlService::readTheme() {
     if (themeBusy_ || wantedTheme_) return; // about to change anyway
-    const std::string mode = readWord(options_.stateDir + "/system-theme");
+    char buf[32];
+    const std::string_view mode = readSmallPath(options_.stateDir + "/system-theme", buf, sizeof buf);
     if (mode == "light" || mode == "dark") assign(lightMode_, mode == "light", themeChanged);
 }
 

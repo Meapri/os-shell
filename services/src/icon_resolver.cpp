@@ -10,12 +10,14 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
-#include <map>
+#include <unordered_map>
 
 namespace os_services {
 namespace {
 
-constexpr size_t kImagesCached = 384;
+constexpr size_t kImagesCached = 64;
+constexpr size_t kMaxCachedBytes = 8u << 20; // 8 MiB decoded RGBA cache budget
+constexpr size_t kMaxCachedPaths = 4096;
 constexpr int kMaxSize = 2048;
 constexpr const char* kExtensions[] = {".svg", ".png"};
 
@@ -31,48 +33,72 @@ int toInt(std::string_view text, int fallback) {
     return ec == std::errc{} ? value : fallback;
 }
 
-// Group -> key -> value of an index.theme or settings.ini
-std::map<std::string, std::map<std::string, std::string>> parseIni(const std::string& text) {
-    std::map<std::string, std::map<std::string, std::string>> out;
-    std::string group;
-    for (const std::string& raw : split(text, '\n')) {
-        const std::string_view line = trim(raw);
-        if (line.empty() || line[0] == '#') continue;
-        if (line[0] == '[') {
-            group = line.substr(1, line.find(']') - 1);
-        } else if (const size_t eq = line.find('='); eq != line.npos) {
-            out[group].emplace(trim(line.substr(0, eq)), trim(line.substr(eq + 1)));
-        }
-    }
-    return out;
+std::string makePathKey(std::string_view name, int size, int scale) {
+    char suffix[32];
+    suffix[0] = '\n';
+    auto [p1, ec1] = std::to_chars(suffix + 1, suffix + sizeof(suffix) - 1, size);
+    *p1++ = '@';
+    auto [p2, ec2] = std::to_chars(p1, suffix + sizeof(suffix), scale);
+    std::string key;
+    key.reserve(name.size() + size_t(p2 - suffix));
+    key.append(name);
+    key.append(suffix, size_t(p2 - suffix));
+    return key;
+}
+
+std::string makeImageKey(std::string_view path, int size, Alpha alpha) {
+    char suffix[24];
+    suffix[0] = '\n';
+    auto [p1, ec] = std::to_chars(suffix + 1, suffix + sizeof(suffix) - 1, size);
+    *p1++ = (alpha == Alpha::Straight ? 's' : 'p');
+    std::string key;
+    key.reserve(path.size() + size_t(p1 - suffix));
+    key.append(path);
+    key.append(suffix, size_t(p1 - suffix));
+    return key;
 }
 
 // cairo keeps premultiplied BGRA in native-endian 32-bit words
 ImagePtr toImage(cairo_surface_t* surface, Alpha alpha) {
     cairo_surface_flush(surface);
     auto image = std::make_shared<RgbaImage>();
-    image->width = cairo_image_surface_get_width(surface);
-    image->height = cairo_image_surface_get_height(surface);
+    const int width = image->width = cairo_image_surface_get_width(surface);
+    const int height = image->height = cairo_image_surface_get_height(surface);
     image->premultiplied = alpha == Alpha::Premultiplied;
-    image->pixels.resize(size_t(image->width) * size_t(image->height) * 4);
+    image->pixels.resize(size_t(width) * size_t(height) * 4);
     const uint8_t* source = cairo_image_surface_get_data(surface);
     const int stride = cairo_image_surface_get_stride(surface);
     uint8_t* out = image->pixels.data();
-    for (int y = 0; y < image->height; y++) {
-        for (int x = 0; x < image->width; x++, out += 4) {
-            uint32_t p;
-            std::memcpy(&p, source + ptrdiff_t(y) * stride + x * 4, 4);
-            const uint32_t a = p >> 24;
-            uint32_t r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255;
-            if (alpha == Alpha::Straight && a != 0 && a != 255) {
-                r = std::min(255u, (r * 255 + a / 2) / a);
-                g = std::min(255u, (g * 255 + a / 2) / a);
-                b = std::min(255u, (b * 255 + a / 2) / a);
+    if (alpha == Alpha::Premultiplied) {
+        for (int y = 0; y < height; y++) {
+            const uint8_t* row = source + ptrdiff_t(y) * stride;
+            for (int x = 0; x < width; x++, out += 4) {
+                uint32_t p;
+                std::memcpy(&p, row + x * 4, 4);
+                out[0] = uint8_t(p >> 16 & 255);
+                out[1] = uint8_t(p >> 8 & 255);
+                out[2] = uint8_t(p & 255);
+                out[3] = uint8_t(p >> 24);
             }
-            out[0] = uint8_t(r);
-            out[1] = uint8_t(g);
-            out[2] = uint8_t(b);
-            out[3] = uint8_t(a);
+        }
+    } else {
+        for (int y = 0; y < height; y++) {
+            const uint8_t* row = source + ptrdiff_t(y) * stride;
+            for (int x = 0; x < width; x++, out += 4) {
+                uint32_t p;
+                std::memcpy(&p, row + x * 4, 4);
+                const uint32_t a = p >> 24;
+                uint32_t r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255;
+                if (a != 0 && a != 255) {
+                    r = std::min(255u, (r * 255 + a / 2) / a);
+                    g = std::min(255u, (g * 255 + a / 2) / a);
+                    b = std::min(255u, (b * 255 + a / 2) / a);
+                }
+                out[0] = uint8_t(r);
+                out[1] = uint8_t(g);
+                out[2] = uint8_t(b);
+                out[3] = uint8_t(a);
+            }
         }
     }
     return image;
@@ -149,9 +175,27 @@ std::string IconResolver::activeThemeName() {
     for (const char* version : {"/gtk-3.0", "/gtk-4.0"}) {
         const auto text = readFile(paths::configDir() + version + "/settings.ini");
         if (!text) continue;
-        std::string name = parseIni(*text)["Settings"]["gtk-icon-theme-name"];
-        if (name.size() > 1 && name.front() == '"' && name.back() == '"') name = name.substr(1, name.size() - 2);
-        if (!name.empty()) return name;
+        std::string_view sv(*text);
+        bool inSettings = false;
+        while (!sv.empty()) {
+            const size_t nl = sv.find('\n');
+            const std::string_view line = trim(sv.substr(0, nl));
+            sv.remove_prefix(nl == sv.npos ? sv.size() : nl + 1);
+            if (line.empty() || line[0] == '#') continue;
+            if (line[0] == '[') {
+                const size_t close = line.find(']');
+                inSettings = (close != line.npos ? line.substr(1, close - 1) : line.substr(1)) == "Settings";
+                continue;
+            }
+            if (!inSettings) continue;
+            const size_t eq = line.find('=');
+            if (eq == line.npos) continue;
+            if (trim(line.substr(0, eq)) != "gtk-icon-theme-name") continue;
+            std::string_view val = trim(line.substr(eq + 1));
+            if (val.size() > 1 && val.front() == '"' && val.back() == '"') val = val.substr(1, val.size() - 2);
+            if (!val.empty()) return std::string(val);
+            break;
+        }
     }
     return "hicolor";
 }
@@ -172,37 +216,106 @@ bool IconResolver::reload() {
 const IconResolver::Theme& IconResolver::themeData(const std::string& name) {
     if (const auto it = themes_.find(name); it != themes_.end()) return it->second;
     Theme theme;
-    std::map<std::string, std::map<std::string, std::string>> index;
+    std::optional<std::string> indexText;
     for (const std::string& base : baseDirs_) {
-        const auto text = readFile(base + "/" + name + "/index.theme");
-        if (!text) continue;
-        index = parseIni(*text);
-        break;
+        indexText = readFile(base + "/" + name + "/index.theme");
+        if (indexText) break;
     }
-    auto& head = index["Icon Theme"];
-    for (const std::string& parent : split(head["Inherits"], ','))
-        if (const std::string_view trimmed = trim(parent); !trimmed.empty()) theme.parents.emplace_back(trimmed);
-    for (const std::string& raw : split(head["Directories"] + "," + head["ScaledDirectories"], ',')) {
-        const std::string relative(trim(raw));
-        const auto group = index.find(relative);
-        if (relative.empty() || group == index.end()) continue;
-        auto& keys = group->second;
-        Directory dir;
-        dir.size = toInt(keys["Size"], 0);
-        dir.scale = toInt(keys["Scale"], 1);
-        dir.minSize = toInt(keys["MinSize"], dir.size);
-        dir.maxSize = toInt(keys["MaxSize"], dir.size);
-        dir.threshold = toInt(keys["Threshold"], 2);
-        const std::string& type = keys["Type"];
-        dir.type = type == "Fixed"  ? Directory::Type::Fixed
-            : type == "Scalable" ? Directory::Type::Scalable
-                                 : Directory::Type::Threshold;
-        if (dir.size <= 0) continue;
-        for (const std::string& base : baseDirs_) {
-            dir.path = base + "/" + name + "/" + relative;
-            if (fileExists(dir.path)) theme.directories.push_back(dir);
+    if (!indexText) return themes_.emplace(name, std::move(theme)).first->second;
+
+    // Zero-copy single-pass parse of index.theme
+    struct RawDir {
+        int size = 0, scale = 1, minSize = -1, maxSize = -1, threshold = 2;
+        Directory::Type type = Directory::Type::Threshold;
+    };
+    std::string_view inherits, dirsList, scaledDirsList;
+    std::unordered_map<std::string_view, RawDir> rawDirs;
+    rawDirs.reserve(128);
+
+    std::string_view sv(*indexText);
+    bool inHeader = false;
+    RawDir* currentDir = nullptr;
+    while (!sv.empty()) {
+        const size_t nl = sv.find('\n');
+        const std::string_view line = trim(sv.substr(0, nl));
+        sv.remove_prefix(nl == sv.npos ? sv.size() : nl + 1);
+        if (line.empty() || line[0] == '#') continue;
+        if (line[0] == '[') {
+            const size_t close = line.find(']');
+            const std::string_view group = close != line.npos ? line.substr(1, close - 1) : line.substr(1);
+            if (group == "Icon Theme") {
+                inHeader = true;
+                currentDir = nullptr;
+            } else {
+                inHeader = false;
+                currentDir = &rawDirs[group];
+            }
+            continue;
+        }
+        const size_t eq = line.find('=');
+        if (eq == line.npos) continue;
+        const std::string_view key = trim(line.substr(0, eq));
+        const std::string_view val = trim(line.substr(eq + 1));
+        if (inHeader) {
+            if (key == "Inherits" && inherits.empty()) inherits = val;
+            else if (key == "Directories" && dirsList.empty()) dirsList = val;
+            else if (key == "ScaledDirectories" && scaledDirsList.empty()) scaledDirsList = val;
+        } else if (currentDir) {
+            if (key == "Size") currentDir->size = toInt(val, 0);
+            else if (key == "Scale") currentDir->scale = toInt(val, 1);
+            else if (key == "MinSize") currentDir->minSize = toInt(val, -1);
+            else if (key == "MaxSize") currentDir->maxSize = toInt(val, -1);
+            else if (key == "Threshold") currentDir->threshold = toInt(val, 2);
+            else if (key == "Type") {
+                currentDir->type = val == "Fixed"    ? Directory::Type::Fixed
+                    : val == "Scalable"              ? Directory::Type::Scalable
+                                                     : Directory::Type::Threshold;
+            }
         }
     }
+
+    auto forEachCsv = [](std::string_view csv, const auto& fn) {
+        while (!csv.empty()) {
+            const size_t comma = csv.find(',');
+            const std::string_view item = trim(csv.substr(0, comma));
+            if (!item.empty()) fn(item);
+            if (comma == csv.npos) break;
+            csv.remove_prefix(comma + 1);
+        }
+    };
+
+    forEachCsv(inherits, [&](std::string_view parent) { theme.parents.emplace_back(parent); });
+
+    std::string probe;
+    auto addDirs = [&](std::string_view listSv) {
+        forEachCsv(listSv, [&](std::string_view relative) {
+            const auto it = rawDirs.find(relative);
+            if (it == rawDirs.end() || it->second.size <= 0) return;
+            const RawDir& rd = it->second;
+            Directory dir;
+            dir.size = rd.size;
+            dir.scale = rd.scale;
+            dir.minSize = rd.minSize >= 0 ? rd.minSize : rd.size;
+            dir.maxSize = rd.maxSize >= 0 ? rd.maxSize : rd.size;
+            dir.threshold = rd.threshold;
+            dir.type = rd.type;
+            for (const std::string& base : baseDirs_) {
+                probe.clear();
+                probe.reserve(base.size() + 2 + name.size() + relative.size());
+                probe.append(base);
+                probe.push_back('/');
+                probe.append(name);
+                probe.push_back('/');
+                probe.append(relative);
+                if (fileExists(probe)) {
+                    dir.path = probe;
+                    theme.directories.push_back(dir);
+                }
+            }
+        });
+    };
+    addDirs(dirsList);
+    addDirs(scaledDirsList);
     return themes_.emplace(name, std::move(theme)).first->second;
 }
 
@@ -219,29 +332,65 @@ std::string IconResolver::findInThemes(const std::string& icon, int size, int sc
     collectThemes(theme_, themes);
     std::erase(themes, "hicolor");
     themes.push_back("hicolor"); // always the last resort
+
+    std::string probe;
+    std::vector<std::pair<int, size_t>> fallback;
     for (const std::string& name : themes) {
-        std::string best;
-        int bestDistance = INT_MAX;
-        for (const Directory& dir : themeData(name).directories) {
-            // Size 0 stands for an exact match, which beats everything else
-            const int distance = dir.matches(size, scale) ? -1 : dir.distance(size, scale);
-            if (distance >= bestDistance) continue;
-            for (const char* extension : kExtensions) {
-                std::string path = dir.path + "/" + icon + extension;
-                if (!fileExists(path)) continue;
-                best = std::move(path);
-                bestDistance = distance;
-                break;
+        const auto& dirs = themeData(name).directories;
+        fallback.clear();
+        // Pass 1: exact size matches in theme order (return immediately on first hit)
+        for (size_t i = 0; i < dirs.size(); ++i) {
+            const Directory& dir = dirs[i];
+            if (!dir.matches(size, scale)) {
+                fallback.emplace_back(dir.distance(size, scale), i);
+                continue;
             }
-            if (bestDistance < 0) return best;
+            for (const char* extension : kExtensions) {
+                probe.clear();
+                probe.reserve(dir.path.size() + 1 + icon.size() + 4);
+                probe.append(dir.path);
+                probe.push_back('/');
+                probe.append(icon);
+                probe.append(extension);
+                if (fileExists(probe)) return probe;
+            }
         }
-        if (!best.empty()) return best;
+        // Pass 2: nearest-size fallback, preserving theme directory order on equal distance
+        std::stable_sort(fallback.begin(), fallback.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [dist, idx] : fallback) {
+            const Directory& dir = dirs[idx];
+            for (const char* extension : kExtensions) {
+                probe.clear();
+                probe.reserve(dir.path.size() + 1 + icon.size() + 4);
+                probe.append(dir.path);
+                probe.push_back('/');
+                probe.append(icon);
+                probe.append(extension);
+                if (fileExists(probe)) return probe;
+            }
+        }
     }
-    std::vector<std::string> loose = baseDirs_;
-    for (const std::string& dir : paths::dataDirs()) loose.push_back(dir + "/pixmaps");
-    for (const std::string& dir : loose)
-        for (const char* extension : kExtensions)
-            if (std::string path = dir + "/" + icon + extension; fileExists(path)) return path;
+    for (const std::string& dir : baseDirs_) {
+        for (const char* extension : kExtensions) {
+            probe.clear();
+            probe.append(dir);
+            probe.push_back('/');
+            probe.append(icon);
+            probe.append(extension);
+            if (fileExists(probe)) return probe;
+        }
+    }
+    for (const std::string& dir : paths::dataDirs()) {
+        for (const char* extension : kExtensions) {
+            probe.clear();
+            probe.append(dir);
+            probe.append("/pixmaps/");
+            probe.append(icon);
+            probe.append(extension);
+            if (fileExists(probe)) return probe;
+        }
+    }
     return {};
 }
 
@@ -250,6 +399,7 @@ std::string IconResolver::find(std::string_view icon, int size, int scale, const
         // Percent-decoding
         std::string path;
         icon.remove_prefix(7);
+        path.reserve(icon.size());
         for (size_t i = 0; i < icon.size(); i++) {
             unsigned value = 0;
             if (icon[i] == '%' && i + 2 < icon.size()
@@ -266,34 +416,38 @@ std::string IconResolver::find(std::string_view icon, int size, int scale, const
     if (icon.front() == '/') return fileExists(std::string(icon)) ? std::string(icon) : "";
     if (icon.find('/') != icon.npos) return {};
 
-    std::string name(icon);
+    std::string_view nameView = icon;
     for (const char* extension : {".png", ".svg", ".xpm"}) // some desktop files name the file
-        if (name.ends_with(extension)) name.resize(name.size() - 4);
+        if (nameView.ends_with(extension)) nameView.remove_suffix(4);
 
-    for (const std::string& dir : extraDirs) {
-        if (dir.empty()) continue;
-        for (const char* extension : kExtensions)
-            if (std::string path = dir + "/" + name + extension; fileExists(path)) return path;
-        // An IconThemePath can also hold a whole hicolor tree
-        std::string best;
-        int bestDistance = INT_MAX;
-        for (const int s : {16, 22, 24, 32, 48, 64, 128, 256, 512}) {
-            for (const char* context : {"apps", "status"}) {
-                for (const char* extension : kExtensions) {
-                    const std::string square = std::to_string(s) + "x" + std::to_string(s);
-                    std::string path = dir + "/hicolor/" + square + "/" + context + "/" + name + extension;
-                    if (std::abs(s - size * scale) < bestDistance && fileExists(path)) {
-                        bestDistance = std::abs(s - size * scale);
-                        best = std::move(path);
+    if (!extraDirs.empty()) {
+        const std::string name(nameView);
+        for (const std::string& dir : extraDirs) {
+            if (dir.empty()) continue;
+            for (const char* extension : kExtensions)
+                if (std::string path = dir + "/" + name + extension; fileExists(path)) return path;
+            // An IconThemePath can also hold a whole hicolor tree
+            std::string best;
+            int bestDistance = INT_MAX;
+            for (const int s : {16, 22, 24, 32, 48, 64, 128, 256, 512}) {
+                for (const char* context : {"apps", "status"}) {
+                    for (const char* extension : kExtensions) {
+                        const std::string square = std::to_string(s) + "x" + std::to_string(s);
+                        std::string path = dir + "/hicolor/" + square + "/" + context + "/" + name + extension;
+                        if (std::abs(s - size * scale) < bestDistance && fileExists(path)) {
+                            bestDistance = std::abs(s - size * scale);
+                            best = std::move(path);
+                        }
                     }
                 }
             }
+            if (!best.empty()) return best;
         }
-        if (!best.empty()) return best;
     }
 
-    const std::string key = name + '\n' + std::to_string(size) + '@' + std::to_string(scale);
+    std::string key = makePathKey(nameView, size, scale);
     if (const auto it = paths_.find(key); it != paths_.end()) return it->second;
+    std::string name(nameView);
     std::string path = findInThemes(name, size, scale);
     // "network-wireless-signal-good" falls back to "network-wireless-signal", as in Qt and GTK
     for (std::string shorter = name; path.empty();) {
@@ -302,14 +456,15 @@ std::string IconResolver::find(std::string_view icon, int size, int scale, const
         shorter.resize(dash);
         path = findInThemes(shorter, size, scale);
     }
-    return paths_[key] = path;
+    if (paths_.size() >= kMaxCachedPaths) paths_.clear();
+    return paths_[std::move(key)] = path;
 }
 
 ImagePtr IconResolver::load(std::string_view icon, int size, Alpha alpha, const std::vector<std::string>& extraDirs) {
     if (size <= 0 || size > kMaxSize) return nullptr;
     const std::string path = find(icon, size, 1, extraDirs);
     if (path.empty()) return nullptr;
-    const std::string key = path + '\n' + std::to_string(size) + (alpha == Alpha::Straight ? "s" : "p");
+    std::string key = makeImageKey(path, size, alpha);
     if (const auto it = imageIndex_.find(key); it != imageIndex_.end()) {
         images_.splice(images_.begin(), images_, it->second);
         return it->second->second;
@@ -317,8 +472,12 @@ ImagePtr IconResolver::load(std::string_view icon, int size, Alpha alpha, const 
     const ImagePtr image = rasterizeFile(path, size, alpha);
     if (!image) return nullptr;
     images_.emplace_front(key, image);
-    imageIndex_[key] = images_.begin();
-    if (images_.size() > kImagesCached) {
+    imageIndex_[std::move(key)] = images_.begin();
+    // Enforce explicit bounded LRU: <= 64 icons AND <= 8 MiB decoded RGBA pixels
+    size_t totalBytes = 0;
+    for (const auto& entry : images_) totalBytes += entry.second->pixels.size();
+    while (images_.size() > kImagesCached || (totalBytes > kMaxCachedBytes && images_.size() > 1)) {
+        totalBytes -= images_.back().second->pixels.size();
         imageIndex_.erase(images_.back().first);
         images_.pop_back();
     }

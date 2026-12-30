@@ -12,10 +12,12 @@
 #include "UiUiLinux/LinuxTextField.h"
 
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace os_shell::menus {
@@ -45,17 +47,35 @@ std::shared_ptr<const uiui::Image> imageFromRgba(const os_services::RgbaImage &i
 std::shared_ptr<const uiui::Image>
 symbol(std::string_view name, double points, uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium);
 
-// App icons as uiui images, so showing a menu again uploads nothing new.
+// App icons as uiui images, LRU-capped so browsing all apps never bloats memory.
 class IconCache {
 public:
-    explicit IconCache(ShellContext &context) : context_(context) {}
+    static constexpr size_t kDefaultCapacity = 64;
+
+    explicit IconCache(ShellContext &context, size_t maxEntries = kDefaultCapacity)
+        : context_(context), maxEntries_(maxEntries) {}
     // Null when the app has no icon
     std::shared_ptr<const uiui::Image> app(const std::string &id, double points, double scale);
-    void clear() { images_.clear(); }
+    // Drops every cached icon whose app id is not in `keepIds` (keeps pinned icons warm on close).
+    void pruneExcept(const std::unordered_set<std::string> &keepIds);
+    void clear() {
+        images_.clear();
+        order_.clear();
+    }
+    size_t size() const { return images_.size(); }
+    size_t capacity() const { return maxEntries_; }
 
 private:
+    using Key = std::pair<std::string, int>;
+    struct Entry {
+        std::shared_ptr<const uiui::Image> image;
+        std::list<Key>::iterator lru;
+    };
+
     ShellContext &context_;
-    std::map<std::pair<std::string, int>, std::shared_ptr<const uiui::Image>> images_;
+    size_t maxEntries_;
+    std::list<Key> order_;
+    std::map<Key, Entry> images_;
 };
 
 // ---- Views ----

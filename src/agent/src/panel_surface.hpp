@@ -77,10 +77,13 @@ class PanelSurface {
     void pasteInto(const std::shared_ptr<uiui::LinuxTextField> &field);
 
     private:
+    struct ClipboardRunner;
+
     void create();
     void finishClosing();
     void fadeIn();
     void applyInputRegion();
+    ClipboardRunner &ensureClipboard();
 
     ShellContext &context_;
     uiui::wayland::LayerConfig config_;
@@ -92,14 +95,12 @@ class PanelSurface {
     bool open_ = false;
     double sheetHeight_;
     // Decides when the fade is over: frames stop coming when the display sleeps.
-    uiui::wayland::Timer closing_;
-    uiui::wayland::Timer opening_;
+    std::unique_ptr<uiui::wayland::Timer> closing_;
+    std::unique_ptr<uiui::wayland::Timer> opening_;
     uint64_t presentsBefore_ = 0;
     int waits_ = 0;
 
-    os_services::Reactor reactor_;
-    os_services::ProcessRunner processes_{reactor_};
-    std::unique_ptr<uiui::wayland::EventLoop::Watch> watch_;
+    std::unique_ptr<ClipboardRunner> clipboard_;
 };
 
 } // namespace os_shell::agent

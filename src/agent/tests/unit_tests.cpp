@@ -1,5 +1,7 @@
 #include "agent_logic.hpp"
 #include "check.hpp"
+#include "os_shell/agent/agent_hub_panel.hpp"
+#include "os_shell/agent/quick_agent_panel.hpp"
 #include "rgba_image.hpp"
 
 #include "os_services/event_loop.hpp"
@@ -277,6 +279,44 @@ TEST(frames_become_images) {
     CHECK(imageFromRgba(nullptr) == nullptr);
     frame->pixels.resize(4);
     CHECK(imageFromRgba(frame) == nullptr);
+}
+
+TEST(lazy_construction_and_pre_open_safety) {
+    // Constructing both agent panels without a compositor proves zero Wayland/Vulkan/Timer/View work at boot.
+    alignas(uiui::wayland::WaylandApp) unsigned char dummyAppStorage[sizeof(uiui::wayland::WaylandApp)]{};
+    auto &dummyApp = *reinterpret_cast<uiui::wayland::WaylandApp *>(dummyAppStorage);
+    os_shell::ShellContext context{dummyApp, nullptr, {}, {}};
+
+    os_shell::QuickAgentPanel quick(context);
+    os_shell::AgentHubPanel hub(context);
+
+    CHECK(!quick.isVisible());
+    CHECK(!hub.isVisible());
+
+    quick.setAppearance(false);
+    quick.setAppearance(true);
+    quick.hide();
+    quick.setVisible(false);
+
+    hub.setAppearance(false);
+    hub.setAppearance(true);
+    hub.hide();
+    hub.setVisible(false);
+
+    const auto q = quick.snapshot();
+    CHECK(!q.visible && !q.onScreen && q.presents == 0);
+    const auto h = hub.snapshot();
+    CHECK(!h.visible && !h.onScreen && h.presents == 0 && h.previewSpace == 0);
+
+    quick.shutdown();
+    hub.shutdown();
+    // Post-shutdown calls stay safe and never open.
+    quick.setAppearance(false);
+    quick.openWithPrompt("ignored");
+    hub.setAppearance(false);
+    hub.openTask("ignored");
+    CHECK(!quick.isVisible());
+    CHECK(!hub.isVisible());
 }
 
 // ---- With the real daemon ----

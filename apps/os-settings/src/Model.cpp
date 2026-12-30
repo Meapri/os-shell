@@ -5,6 +5,7 @@
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 
@@ -53,6 +54,22 @@ std::string gib(double bytes, int decimals) {
     std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, bytes / double(1 << 30));
     return buffer;
 }
+
+std::optional<int64_t> readSysNumber(const std::string &path) {
+    const auto text = readFile(path);
+    if (!text) return {};
+    const std::string_view t = trim(*text);
+    int64_t value = 0;
+    if (std::from_chars(t.data(), t.data() + t.size(), value).ec == std::errc{}) return value;
+    uint64_t wide = 0;
+    if (std::from_chars(t.data(), t.data() + t.size(), wide).ec == std::errc{}) return int64_t(wide);
+    return {};
+}
+
+std::string readSysWord(const std::string &path) {
+    const auto text = readFile(path);
+    return text ? std::string(trim(*text)) : "";
+}
 } // namespace
 
 Model::Model(uiui::wayland::EventLoop &loop) : loop_(loop) {}
@@ -70,13 +87,106 @@ void Model::refreshSoon() {
     });
 }
 
-void Model::start() {
+void Model::readInitialBrightness() {
+    std::error_code ec;
+    std::vector<std::string> devices;
+    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/backlight", ec)) devices.push_back(entry.path());
+    std::sort(devices.begin(), devices.end());
+    if (devices.empty()) return;
+    const auto now = readSysNumber(devices.front() + "/brightness");
+    const auto max = readSysNumber(devices.front() + "/max_brightness");
+    if (now && max && *max > 0) {
+        initialBrightness_ = {true, std::clamp(double(*now) / double(*max), 0.0, 1.0)};
+    }
+}
+
+void Model::readInitialBattery() {
+    BatteryState next;
+    std::error_code ec;
+    std::vector<std::string> supplies;
+    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/power_supply", ec)) supplies.push_back(entry.path());
+    std::sort(supplies.begin(), supplies.end());
+    for (const std::string &dir : supplies) {
+        const std::string type = readSysWord(dir + "/type");
+        if (type == "Mains" || type == "USB") {
+            next.onAcPower = next.onAcPower || readSysNumber(dir + "/online").value_or(0) == 1;
+            continue;
+        }
+        if (type != "Battery" || next.available || readSysWord(dir + "/scope") == "Device") continue;
+        if (readSysNumber(dir + "/present").value_or(1) == 0) continue;
+        next.available = true;
+        next.percent = int(std::clamp<int64_t>(readSysNumber(dir + "/capacity").value_or(0), 0, 100));
+        const std::string status = readSysWord(dir + "/status");
+        next.status = status == "Charging"     ? BatteryState::Status::Charging
+                    : status == "Discharging"  ? BatteryState::Status::Discharging
+                    : status == "Not charging" ? BatteryState::Status::NotCharging
+                    : status == "Full"         ? BatteryState::Status::Full
+                                               : BatteryState::Status::Unknown;
+        next.cycleCount = int(readSysNumber(dir + "/cycle_count").value_or(0));
+        const int64_t voltage = readSysNumber(dir + "/voltage_now").value_or(0);
+        const auto energy = [&](const char *suffix) {
+            if (const auto uwh = readSysNumber(dir + "/energy_" + suffix)) return double(*uwh) / 1e6;
+            const double uah = double(readSysNumber(dir + "/charge_" + suffix).value_or(0));
+            return uah * double(voltage) / 1e12;
+        };
+        next.energyWh = energy("now");
+        next.energyFullWh = energy("full");
+        next.energyDesignWh = energy("full_design");
+        if (const auto power = readSysNumber(dir + "/power_now")) {
+            const BatteryPower decoded = decodeBatteryPower(*power, voltage);
+            next.watts = decoded.watts;
+            next.wattsCorrected = decoded.corrected;
+        } else if (const auto current = readSysNumber(dir + "/current_now")) {
+            const double watts = std::fabs(double(*current)) * double(voltage) / 1e12;
+            if (watts <= 150.0) next.watts = watts;
+        }
+    }
+    initialBattery_ = std::move(next);
+}
+
+void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
+                           const std::vector<uiui::wayland::OutputInfo> &outputs) {
+    section_ = section;
+    if (forcedDark) {
+        forcedDark_ = true;
+        dark_ = *forcedDark;
+    } else {
+        dark_ = readSysWord(paths::stateDir() + "/system-theme") == "dark";
+    }
+    switch (section) {
+        case Section::Appearance: {
+            initialBarPrefs_ = BarPrefs::load(paths::stateDir());
+            readInitialBrightness();
+            for (const auto &out : outputs) {
+                if (out.pixelSize.width > 0 && out.pixelSize.height > 0) {
+                    char text[64];
+                    std::snprintf(text, sizeof(text), "%d×%d @ %.4g×", out.pixelSize.width, out.pixelSize.height,
+                                  out.scale > 0 ? out.scale : 1.0);
+                    initialDisplaySummary_ = text;
+                    lastDisplaySummary_ = initialDisplaySummary_;
+                    break;
+                }
+            }
+            break;
+        }
+        case Section::Input: readInputs(); break;
+        case Section::Power:
+            readInitialBattery();
+            readMachine(false);
+            break;
+        default: break;
+    }
+}
+
+void Model::startDeferred() {
+    if (servicesStarted_) return;
+    servicesStarted_ = true;
+
+    const bool prevDark = dark_;
     system.start();
     hyprland.start();
-    agent.start();
-    dark_ = !system.lightMode();
+    if (!forcedDark_) dark_ = !system.lightMode();
 
-    const auto refresh = [this] { refreshSoon(); };
     system.themeChanged.connect([this] { readTheme(); });
     system.imeChanged.connect([this] {
         if (system.ime().running && !imeModeToRestore_.empty()) {
@@ -84,8 +194,10 @@ void Model::start() {
             const auto mode = std::exchange(imeModeToRestore_, {});
             if (system.ime().mode != mode) system.setIme(mode);
         }
-        if (section_ == Section::Input) readImeUnit();
-        refreshSoon();
+        if (section_ == Section::Input) {
+            readImeUnit();
+            refreshSoon();
+        }
     });
     system.networkChanged.connect([this] {
         const bool on = system.network().wifiEnabled;
@@ -98,33 +210,47 @@ void Model::start() {
             networks.clear();
         }
         wifiWasOn_ = on;
-        refreshSoon();
+        if (section_ == Section::Network) refreshSoon();
     });
-    for (auto *signal : {&system.audioChanged, &system.brightnessChanged, &system.batteryChanged,
-                         &system.bluetoothChanged, &system.powerProfileChanged, &system.prefsChanged}) {
-        signal->connect(refresh);
-    }
+    system.audioChanged.connect([this] {
+        if (section_ == Section::Sound) refreshSoon();
+    });
+    system.brightnessChanged.connect([this] {
+        if (section_ == Section::Appearance) refreshSoon();
+    });
+    system.prefsChanged.connect([this] {
+        if (section_ == Section::Appearance) refreshSoon();
+    });
+    system.bluetoothChanged.connect([this] {
+        if (section_ == Section::Network) refreshSoon();
+    });
+    system.batteryChanged.connect([this] {
+        if (section_ == Section::Power) refreshSoon();
+    });
+    system.powerProfileChanged.connect([this] {
+        if (section_ == Section::Power) refreshSoon();
+    });
     system.failed.connect([this](const std::string &what) {
         failure = "적용하지 못했어요 · " + what;
         refreshSoon();
     });
-    hyprland.changed.connect(refresh);
+    hyprland.changed.connect([this] {
+        if (section_ == Section::Windows) {
+            refreshSoon();
+        } else if (section_ == Section::Appearance) {
+            const auto summary = displaySummary();
+            if (summary != lastDisplaySummary_) {
+                lastDisplaySummary_ = summary;
+                refreshSoon();
+            }
+        }
+    });
     hyprland.event.connect([this](const std::string &name, const std::string &) {
         if (name == "configreloaded") configReloaded();
     });
     hyprland.actionFailed.connect([this](const std::string &why) {
         windowsStatus = "적용하지 못했어요: " + std::string(trim(why));
-        refreshSoon();
-    });
-    agent.changed.connect([this] {
-        if (agent.online() && !agentWasOnline_ && section_ == Section::Agent) loadAudit();
-        agentWasOnline_ = agent.online();
-        refreshSoon();
-    });
-
-    const std::filesystem::path inputsPath(inputsConfigPath());
-    files_.add(inputsPath.parent_path(), [this, name = inputsPath.filename().string()](const std::string &file) {
-        if (file == name && section_ == Section::Input) readInputs();
+        if (section_ == Section::Windows) refreshSoon();
     });
 
     const auto attach = [this](auto &source) {
@@ -132,33 +258,58 @@ void Model::start() {
     };
     attach(system);
     attach(hyprland);
-    attach(agent);
     attach(local_);
+
+    enterAsync(section_);
+
+    bool needsRefresh = dark_ != prevDark;
+    if (section_ == Section::Appearance) {
+        needsRefresh = needsRefresh || !(system.barPrefs() == initialBarPrefs_) || !(system.brightness() == initialBrightness_);
+    } else if (section_ == Section::Power) {
+        needsRefresh = needsRefresh || !(system.battery() == initialBattery_);
+    }
+    if (needsRefresh) refreshSoon();
 }
 
-void Model::enter(Section section) {
-    section_ = section;
-    failure.clear();
-    wifiStatus.clear();
-    bluetoothStatus.clear();
-    imeStatus.clear();
-    inputsStatus.clear();
-    windowsStatus.clear();
+void Model::ensureAgentStarted() {
+    if (agentStarted_) return;
+    agentStarted_ = true;
+    agent.start();
+    agent.changed.connect([this] {
+        if (agent.online() && !agentWasOnline_ && section_ == Section::Agent) loadAudit();
+        agentWasOnline_ = agent.online();
+        if (section_ == Section::Agent) refreshSoon();
+    });
+    watches_.push_back(loop_.watch(agent.fd(), EPOLLIN, [this](uint32_t) { agent.dispatch(); }));
+}
+
+void Model::ensureInputsWatched() {
+    if (inputsWatched_) return;
+    inputsWatched_ = true;
+    const std::filesystem::path inputsPath(inputsConfigPath());
+    files_.add(inputsPath.parent_path(), [this, name = inputsPath.filename().string()](const std::string &file) {
+        if (file == name && section_ == Section::Input) readInputs();
+    });
+}
+
+void Model::enterAsync(Section section) {
     switch (section) {
         case Section::Appearance:
             if (fontName.empty()) {
                 processes_.run({"gsettings", "get", "org.gnome.desktop.interface", "font-name"}, [this](const ProcessResult &r) {
                     std::string name(trim(r.out));
                     std::erase(name, '\'');
-                    if (r.ok()) fontName = name;
-                    refreshSoon();
+                    if (r.ok() && name != fontName) {
+                        fontName = std::move(name);
+                        if (section_ == Section::Appearance) refreshSoon();
+                    }
                 });
             }
             break;
         case Section::Network: scanWifi(false); break;
         case Section::Sound: break;
         case Section::Input:
-            readInputs();
+            ensureInputsWatched();
             readImeUnit();
             break;
         case Section::Windows:
@@ -166,22 +317,39 @@ void Model::enter(Section section) {
             hyprland.update();
             break;
         case Section::Agent:
+            ensureAgentStarted();
             askBridge();
             loadAudit();
             break;
-        case Section::Power: readMachine(); break;
+        case Section::Power: readMachine(true); break;
     }
-    refreshSoon();
+}
+
+void Model::enter(Section section, bool initial) {
+    section_ = section;
+    failure.clear();
+    wifiStatus.clear();
+    bluetoothStatus.clear();
+    imeStatus.clear();
+    inputsStatus.clear();
+    windowsStatus.clear();
+    if (initial) return;
+    startDeferred();
+    if (section == Section::Input) readInputs();
+    enterAsync(section);
 }
 
 // ---- Appearance ----
 
 void Model::readTheme() {
+    forcedDark_ = false;
     dark_ = !system.lightMode();
     refreshSoon();
 }
 
 void Model::setDark(bool dark) {
+    startDeferred();
+    forcedDark_ = false;
     dark_ = dark;
     if (dark == system.lightMode()) {
         // system-theme reloads Hyprland
@@ -190,19 +358,27 @@ void Model::setDark(bool dark) {
     refreshSoon();
 }
 
+void Model::setBrightness(double value) {
+    startDeferred();
+    system.setBrightness(value);
+}
+
 void Model::setBarEdge(const std::string &edge) {
+    startDeferred();
     auto prefs = system.barPrefs();
     prefs.edge = edge;
     system.setBarPrefs(prefs);
 }
 
 void Model::setBarAutoHide(bool on) {
+    startDeferred();
     auto prefs = system.barPrefs();
     prefs.autoHide = on;
     system.setBarPrefs(prefs);
 }
 
 void Model::setWindowControlsCorner(const std::string &corner) {
+    startDeferred();
     auto prefs = system.barPrefs();
     prefs.windowControlsCorner = corner;
     system.setBarPrefs(prefs);
@@ -212,7 +388,7 @@ void Model::setWindowControlsCorner(const std::string &corner) {
 
 std::string Model::displaySummary() const {
     const auto &monitors = hyprland.monitors();
-    if (monitors.empty()) return {};
+    if (monitors.empty()) return initialDisplaySummary_;
     const auto focused = std::ranges::find_if(monitors, [](const HyprMonitor &m) { return m.focused; });
     const auto &monitor = focused == monitors.end() ? monitors.front() : *focused;
     char text[64];
@@ -496,7 +672,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 
 // ---- System ----
 
-void Model::readMachine() {
+void Model::readMachine(bool queryCompositor) {
     std::string compositor;
     for (const auto &[label, value] : machine) {
         if (label == "컴포지터") compositor = value;
@@ -518,7 +694,7 @@ void Model::readMachine() {
         const double unit = double(disk.f_frsize), size = double(disk.f_blocks) * unit;
         machine.emplace_back("디스크 (/)", gib(size - double(disk.f_bfree) * unit, 0) + " / " + gib(size, 0) + " GiB 사용");
     }
-    if (!compositor.empty()) return;
+    if (!queryCompositor || !compositor.empty()) return;
     hyprland.request("version", [this](bool ok, const std::string &reply) {
         // "Hyprland 0.57.2 built from …"
         const auto words = split(reply.substr(0, reply.find('\n')), ' ');
@@ -526,6 +702,6 @@ void Model::readMachine() {
         for (auto &[label, value] : machine) {
             if (label == "컴포지터") value = words[0] + " " + words[1];
         }
-        refreshSoon();
+        if (section_ == Section::Power) refreshSoon();
     });
 }

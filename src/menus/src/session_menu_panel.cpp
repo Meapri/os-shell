@@ -59,21 +59,30 @@ struct SessionMenuPanel::Impl {
         std::shared_ptr<Label> title = makeLabel(12.5, FontWeight::Medium, ink::primary(), TextAlignment::Center);
     };
 
+    struct Ui {
+        std::array<Item, kActions.size()> items;
+    };
+
     ShellContext &context;
     std::unique_ptr<PanelSurface> surface;
-    std::array<Item, kActions.size()> items;
+    std::unique_ptr<Ui> ui;
+    std::optional<bool> appearanceOverride;
     size_t selected = 0;
     std::optional<size_t> pending; // waits for its second press
     double pendingSince = 0;
 
-    explicit Impl(ShellContext &shell) : context(shell) {
+    explicit Impl(ShellContext &shell) : context(shell) {}
+
+    void ensureSurface() {
+        if (surface) return;
+        ui = std::make_unique<Ui>();
         std::shared_ptr<VisualEffectView> glass;
         surface = std::make_unique<PanelSurface>(context, layerConfig(), [&](View &root) {
             glass = makeGlass(kRadius, GlassEffectStyle::Clear);
             glass->setFrame({0, 0, double(kSize.width), double(kSize.height)});
             root.addSubview(glass);
-            for (size_t i = 0; i < items.size(); ++i) {
-                Item &item = items[i];
+            for (size_t i = 0; i < ui->items.size(); ++i) {
+                Item &item = ui->items[i];
                 item.tile->setFrame({20 + double(i) * kTileWidth, 10, kTileWidth, kTileHeight});
                 const ipr::Rect circle{(kTileWidth - kCircle) / 2, 13, kCircle, kCircle};
                 item.circle->setFrame(circle);
@@ -93,10 +102,12 @@ struct SessionMenuPanel::Impl {
         });
         surface->host().setGlassProfile(glass, wl::GlassProfile::Clear);
         surface->host().setKeyHandler([this](const wl::KeyInput &key) { return handleKey(key); });
+        if (appearanceOverride) surface->setAppearance(*appearanceOverride);
         update();
     }
 
     void open() {
+        ensureSurface();
         if (surface->isPresented()) return;
         select(0);
         surface->present();
@@ -109,9 +120,9 @@ struct SessionMenuPanel::Impl {
     }
 
     void update() {
-        for (size_t i = 0; i < items.size(); ++i) {
-            const Item &item = items[i];
-            const bool asks = pending == i, last = i + 1 == items.size();
+        for (size_t i = 0; i < ui->items.size(); ++i) {
+            const Item &item = ui->items[i];
+            const bool asks = pending == i, last = i + 1 == ui->items.size();
             item.tile->setMarked(i == selected);
             item.circle->setBackgroundColor(asks ? last ? ink::red() : ink::accent() : ink::subtle());
             item.icon->setTintColor(asks ? ink::white() : ink::primary());
@@ -120,7 +131,7 @@ struct SessionMenuPanel::Impl {
     }
 
     void activate(size_t index) {
-        if (!surface->isPresented()) return;
+        if (!surface || !surface->isPresented()) return;
         if (index != selected) select(index);
         const double now = wl::monotonicSeconds();
         if (kActions[index].confirms && pending != index) {
@@ -137,24 +148,24 @@ struct SessionMenuPanel::Impl {
     }
 
     bool handleKey(const wl::KeyInput &key) {
-        if (!key.pressed || !surface->isPresented()) return false;
+        if (!key.pressed || !surface || !surface->isPresented()) return false;
         if (key.modifiers & (wl::ModifierControl | wl::ModifierAlt | wl::ModifierLogo)) return false;
         const bool back = (key.modifiers & wl::ModifierShift) || key.keysym == XKB_KEY_ISO_Left_Tab;
-        const auto move = [this](size_t delta) { select((selected + delta) % items.size()); };
+        const auto move = [this](size_t delta) { select((selected + delta) % ui->items.size()); };
         switch (key.keysym) {
             case XKB_KEY_Left:
-            case XKB_KEY_Up: move(items.size() - 1); return true;
+            case XKB_KEY_Up: move(ui->items.size() - 1); return true;
             case XKB_KEY_Right:
             case XKB_KEY_Down: move(1); return true;
             case XKB_KEY_Tab:
-            case XKB_KEY_ISO_Left_Tab: move(back ? items.size() - 1 : 1); return true;
+            case XKB_KEY_ISO_Left_Tab: move(back ? ui->items.size() - 1 : 1); return true;
             default: break;
         }
         if (key.repeats) return true; // holding a key never confirms
         if (key.keysym == XKB_KEY_Escape) surface->dismiss();
         else if (key.keysym == XKB_KEY_Return || key.keysym == XKB_KEY_KP_Enter || key.keysym == XKB_KEY_space)
             activate(selected);
-        else if (key.keysym >= XKB_KEY_1 && key.keysym < XKB_KEY_1 + items.size()) activate(key.keysym - XKB_KEY_1);
+        else if (key.keysym >= XKB_KEY_1 && key.keysym < XKB_KEY_1 + ui->items.size()) activate(key.keysym - XKB_KEY_1);
         else return false;
         return true;
     }
@@ -167,15 +178,17 @@ void SessionMenuPanel::open() {
     if (impl_) impl_->open();
 }
 void SessionMenuPanel::close() {
-    if (impl_) impl_->surface->dismiss();
+    if (impl_ && impl_->surface) impl_->surface->dismiss();
 }
 void SessionMenuPanel::toggle() { isVisible() ? close() : open(); }
 void SessionMenuPanel::setAppearance(bool lightMode) {
-    if (impl_) impl_->surface->host().setAppearance(lightMode ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+    if (!impl_) return;
+    impl_->appearanceOverride = lightMode;
+    if (impl_->surface) impl_->surface->setAppearance(lightMode);
 }
 void SessionMenuPanel::setVisible(bool visible) { visible ? open() : close(); }
-bool SessionMenuPanel::isVisible() const { return impl_ && impl_->surface->isPresented(); }
+bool SessionMenuPanel::isVisible() const { return impl_ && impl_->surface && impl_->surface->isPresented(); }
 void SessionMenuPanel::shutdown() { impl_.reset(); }
-LinuxHost *SessionMenuPanel::host() const { return impl_ ? &impl_->surface->host() : nullptr; }
+LinuxHost *SessionMenuPanel::host() const { return impl_ && impl_->surface ? &impl_->surface->host() : nullptr; }
 
 } // namespace os_shell

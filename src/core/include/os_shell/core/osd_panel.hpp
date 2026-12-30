@@ -40,6 +40,7 @@ private:
     std::shared_ptr<uiui::Label> title_, readout_;
     std::shared_ptr<uiui::ProgressView> bar_;
     uiui::wayland::Timer timer_;
+    std::string symbol_ = "speaker.wave.2.fill";
     double duration_ = kDefaultDuration;
     bool leaving_ = false;
 };

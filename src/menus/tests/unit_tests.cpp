@@ -1,10 +1,13 @@
 // What the menus show and where, without a compositor.
 #include "calculator.hpp"
+#include "kit.hpp"
 #include "model.hpp"
+#include "os_shell/menus/menus.hpp"
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <unordered_set>
 #include <unistd.h>
 
 using namespace os_shell::menus;
@@ -283,6 +286,85 @@ void words() {
     EQUAL(ago(0, 3 * 3600 * 1000), "3시간 전");
     EQUAL(ago(0, 49 * 3600 * 1000), "2일 전");
 }
+
+void lazyInitAndCaches(DesktopAppsService &apps) {
+    // Lazy panels never touch WaylandApp or Vulkan Device during construction or pre-open calls.
+    alignas(uiui::wayland::WaylandApp) unsigned char dummyAppStorage[sizeof(uiui::wayland::WaylandApp)]{};
+    auto &dummyApp = *reinterpret_cast<uiui::wayland::WaylandApp *>(dummyAppStorage);
+    os_shell::ShellContext context{dummyApp, nullptr, {}, {}};
+    context.services.apps = &apps;
+
+    {
+        os_shell::StartMenuPanel start(context);
+        os_shell::LauncherPanel launcher(context);
+        os_shell::ControlCenterPanel control(context);
+        os_shell::NotificationsPanel toasts(context);
+        os_shell::SessionMenuPanel session(context);
+
+        CHECK(start.host() == nullptr);
+        CHECK(launcher.host() == nullptr);
+        CHECK(control.host() == nullptr);
+        CHECK(toasts.host() == nullptr);
+        CHECK(session.host() == nullptr);
+
+        CHECK(!start.isVisible());
+        CHECK(!launcher.isVisible());
+        CHECK(!control.isVisible());
+        CHECK(!toasts.isVisible());
+        CHECK(!session.isVisible());
+
+        // Pre-open appearance, inset, close, and shutdown calls must be 100% null-safe and stay lazy.
+        for (os_shell::PanelInterface *panel : std::initializer_list<os_shell::PanelInterface *>{
+                 &start, &launcher, &control, &toasts, &session}) {
+            panel->setAppearance(false);
+            panel->setAppearance(true);
+            panel->setVisible(false);
+        }
+        start.close();
+        launcher.close();
+        control.close();
+        session.close();
+        toasts.setRightInset(408);
+        toasts.setRightInset(0);
+        toasts.setVisible(true);
+
+        CHECK(start.host() == nullptr);
+        CHECK(launcher.host() == nullptr);
+        CHECK(control.host() == nullptr);
+        CHECK(toasts.host() == nullptr);
+        CHECK(session.host() == nullptr);
+
+        for (os_shell::PanelInterface *panel : std::initializer_list<os_shell::PanelInterface *>{
+                 &start, &launcher, &control, &toasts, &session}) {
+            panel->shutdown();
+            // Post-shutdown calls must also be null-safe.
+            panel->setAppearance(false);
+            CHECK(!panel->isVisible());
+        }
+        CHECK(start.host() == nullptr);
+        CHECK(launcher.host() == nullptr);
+        CHECK(control.host() == nullptr);
+        CHECK(toasts.host() == nullptr);
+        CHECK(session.host() == nullptr);
+    }
+
+    // IconCache LRU cap and selective pruneExcept() keep pinned ids warm while evicting others.
+    IconCache cache(context, 3);
+    EQUAL(cache.capacity(), size_t(3));
+    EQUAL(cache.size(), size_t(0));
+    (void)cache.app("firefox", 40, 1.0);
+    (void)cache.app("calculator", 40, 1.0);
+    (void)cache.app("kitty", 40, 1.0);
+    EQUAL(cache.size(), size_t(3));
+    // Touch firefox to keep it MRU, then insert editor -> evicts LRU (calculator).
+    (void)cache.app("firefox", 40, 1.0);
+    (void)cache.app("editor", 40, 1.0);
+    EQUAL(cache.size(), size_t(3));
+    cache.pruneExcept(std::unordered_set<std::string>{"firefox", "kitty"});
+    EQUAL(cache.size(), size_t(2));
+    cache.clear();
+    EQUAL(cache.size(), size_t(0));
+}
 } // namespace
 
 int main() {
@@ -300,6 +382,7 @@ int main() {
     toasts();
     placement();
     words();
+    lazyInitAndCaches(apps);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures > 0;
 }

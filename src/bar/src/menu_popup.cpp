@@ -20,35 +20,61 @@ constexpr double kFontSize = 13;
 } // namespace
 
 MenuPopup::MenuPopup(ShellContext &context)
-    : context_(context), later_(context.app.loop()), overlay_(context, "os-tray-menu"), card_(ui::glass(kRadius)) {
-    overlay_.root()->addSubview(card_);
-    overlay_.host().setGlassProfile(card_, wayland::GlassProfile::Clear);
-    overlay_.root()->onBackgroundTap = [this](ui::Button, PointD at) {
+    : context_(context), later_(context.app.loop()), overlay_(context, "os-tray-menu") {
+    overlay_.onWillHide = [this] { clearContent(); };
+}
+
+void MenuPopup::ensureBuilt() {
+    if (built_) {
+        return;
+    }
+    built_ = true;
+    card_ = ui::glass(kRadius);
+    const auto root = overlay_.root();
+    root->addSubview(card_);
+    overlay_.setGlassProfile(card_, wayland::GlassProfile::Clear);
+    root->onBackgroundTap = [this](ui::Button, PointD at) {
         const bool onCard = at.x >= frame_.x && at.y >= frame_.y && at.x <= frame_.right() && at.y <= frame_.bottom();
         if (!onCard) {
             later_.run([this] { close(); });
         }
     };
-    overlay_.root()->onLayout = [this] { card_->setBounds({0, 0, frame_.width, frame_.height}); };
-    overlay_.host().setKeyHandler([this](const wayland::KeyInput &event) { return key(event); });
-    overlay_.onHidden = [this] {
-        // Nothing of the app stays around
+    root->onLayout = [this] {
+        if (card_) {
+            card_->setBounds({0, 0, frame_.width, frame_.height});
+        }
+    };
+    overlay_.setKeyHandler([this](const wayland::KeyInput &event) { return key(event); });
+}
+
+void MenuPopup::clearContent() {
+    for (const auto &icon : icons_) {
+        icon->setPicture(nullptr);
+    }
+    icons_.clear();
+    if (card_) {
         for (const auto &view : card_->contentView()->subviews()) {
             view->removeFromSuperview();
         }
-        views_.clear();
-        rows_.clear();
-        request_.root = {};
-    };
+    }
+    list_.reset();
+    views_.clear();
+    rows_.clear();
+    request_.root = {};
+}
+
+void MenuPopup::setAppearance(UserInterfaceStyle style) {
+    overlay_.setAppearance(style);
 }
 
 void MenuPopup::open(Request request) {
+    ensureBuilt();
     if (overlay_.isOpen() && request_.onClosed) {
         request_.onClosed();
     }
     request_ = std::move(request);
     path_.clear();
-    overlay_.host().setAppearance(context_.uiStyle());
+    overlay_.setAppearance(context_.uiStyle());
     rebuild();
     const double shift = request_.edge == BarEdge::Top ? -8 : request_.edge == BarEdge::Bottom ? 8 : 0;
     const double side = request_.edge == BarEdge::Left ? -8 : request_.edge == BarEdge::Right ? 8 : 0;
@@ -105,6 +131,10 @@ void MenuPopup::rebuild() {
         rows_.push_back(std::move(none));
     }
     selected_ = -1;
+    for (const auto &icon : icons_) {
+        icon->setPicture(nullptr);
+    }
+    icons_.clear();
     views_.clear();
     for (const auto &view : card_->contentView()->subviews()) {
         view->removeFromSuperview();
@@ -167,6 +197,7 @@ void MenuPopup::rebuild() {
             }
             if (picture) {
                 mark->setPicture(ui::toGlyph(picture, ui::displayScale()));
+                icons_.push_back(mark);
             }
         }
         view->content()->addSubview(mark);
