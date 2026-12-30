@@ -6,8 +6,10 @@ project(os_shell_menus LANGUAGES C CXX)
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/OsShellSdk.cmake")
 
 add_library(os_shell_menus STATIC
+    src/audio_outputs.cpp
     src/calculator.cpp
     src/control_center_panel.cpp
+    src/glass_controls.cpp
     src/kit.cpp
     src/launcher_panel.cpp
     src/model.cpp
@@ -31,7 +33,7 @@ if(OS_SHELL_MENUS_TESTS)
     add_executable(os-shell-menus-demo tests/demo.cpp)
     foreach(target os-shell-menus-tests os-shell-menus-demo)
         target_compile_options(${target} PRIVATE -Wall -Wextra)
-        target_include_directories(${target} PRIVATE src)
+        target_include_directories(${target} PRIVATE src ../bar/include)
         target_link_libraries(${target} PRIVATE os_shell_menus)
         set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
     endforeach()

@@ -1,5 +1,8 @@
 # Sourced after uiui-linux's own lib.sh (start, say, inject, saw, never, rest, …).
 INTO=agent
+# A mouse that stays plugged in, as on a desk: each inject brings its own and takes it away again, and a click where
+# the last one was would then reach nobody.
+inject move 20 20 sleep 600000 > /dev/null 2>&1 &
 daemon() { FAKE_ENGINE_LOG=$O/engine.log python3 -I /tmp/os-agentd > $O/agentd.log 2>&1 & daemon=$!; sleep .8; }
 backdrop() { # a window over the whole space, with a picture and some text to see through the glass
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent kitty -o background_image=/tmp/wallpaper.png -o background_image_layout=cscaled -o background_tint=0 -o cursor_blink_interval=0 \
@@ -20,6 +23,7 @@ shot() { grim -s 1.5 ${2:+-g "$2"} "$O/$1.png"; }
 layers() { hyprctl layers | grep -c "namespace: $1"; }
 fds() { ls -l /proc/$pid_agent/fd | grep -c socket; }
 address() { hyprctl clients -j | python3 -c 'import json,sys; print(next((c["address"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]), ""))' "$1"; }
+mapped() { local n; for n in $(seq 50); do [ -n "$(address "$1")" ] && break; sleep .1; done; sleep .5; } # CLASS   waits for the window
 to_space() { hyprctl dispatch "hl.dsp.window.move({ workspace = $2, follow = false, window = \"address:$(address "$1")\" })" > /dev/null; sleep .5; }
 where() { hyprctl clients -j | python3 -c 'import json,sys; print(next((c["workspace"]["id"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]), 0))' "$1"; }
 ticker() { # a window that never stops changing
@@ -30,3 +34,8 @@ engine() { if grep -qzE -- "$1" $O/engine.log; then ok "$2"; else bad "$2" "$(ta
 gpu() { # KiB of GPU memory the panels' process holds, each DRM client counted once
     cat /proc/$pid_agent/fdinfo/* 2>/dev/null | awk '/^drm-client-id/ {id=$2; fresh=!(id in seen); seen[id]=1} /^drm-(total|resident)-(vram|system|gtt|memory|stolen)/ && fresh {k=$1; if (k ~ /total/) n+=$2*($3=="MiB"?1024:1)} END {print n+0}'
 }
+is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "wanted $2, got $3"; fi; } # LABEL WANTED GOT
+lumen() { # STAT   a number of the glass plugin's
+    hyprctl eval "local f = io.open('/tmp/lumen', 'w'); f:write(tostring(hl.plugin.lumen_glass.stats().$1)); f:close()" > /dev/null; cut -d. -f1 /tmp/lumen
+}
+row() { echo $(( 90 + 52 + $1 * 64 + 30 )); } # INDEX   the middle of a task in the hub, from the top

@@ -4,13 +4,13 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent kitty -o background=#808080 -o c
     --class gray sh -c 'printf "\033[?25l"; exec sleep 600' > $O/kitty.log 2>&1 & sleep 1.5
 neutral() { # LABEL X Y   red, green and blue differ by no more than rounding, and a panel is not the bare backdrop
     local c=$(pixel $2 $3); local r=$((16#${c:0:2})) g=$((16#${c:2:2})) b=$((16#${c:4:2}))
-    local d=$(( (r>g?r-g:g-r) > (g>b?g-b:b-g) ? (r>g?r-g:g-r) : (g>b?g-b:b-g) )); expect "$1 is colorless (#$c)" $((d <= 2 && ($2 < 200) == (r == 128)))
+    local d=$(( (r>g?r-g:g-r) > (g>b?g-b:b-g) ? (r>g?r-g:g-r) : (g>b?g-b:b-g) )); expect "$1 is colorless (#$c)" $((d <= 2 && ($2 < 90) == (r == 128)))
 }
 start agent os-shell-agent-harness; sleep .6; m0=$(gpu); inject move 20 20
-neutral "the backdrop" 100 700; say agent quick 1.5; say agent quick-hide .5 # its first frame takes longer
+neutral "the backdrop" 50 700; say agent quick 1.5; say agent quick-hide .5 # its first frame takes longer
 for t in light dark; do
-    theme $t; say agent quick 1; neutral "Quick Agent, $t" 900 340; neutral "its field, $t" 800 244; say agent quick-hide .5
-    say agent hub 1; neutral "Agent Hub, $t" 330 600; neutral "its detail, $t" 800 550; say agent hub-hide .5
+    theme $t; say agent quick 1; neutral "Quick Agent, $t" 700 206; neutral "its field, $t" 800 153; say agent quick-hide .5
+    say agent hub 1; neutral "Agent Hub, $t" 220 500; neutral "its page, $t" 700 600; say agent hub-hide .5
 done
 echo "GPU memory"
 ticker; say agent hub .5; open=; for _ in 1 2 3 4 5 6; do open="$open $(gpu)"; sleep .3; done; say agent hub-hide .6; m1=$(gpu)

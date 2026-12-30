@@ -23,7 +23,7 @@ endforeach()
 
 option(OS_SHELL_AGENT_COMPOSITOR_TESTS "Add the nested compositor scenes to ctest" OFF)
 if(OS_SHELL_AGENT_COMPOSITOR_TESTS)
-    foreach(scene quick hub idle glass)
+    foreach(scene quick hub idle glass look contrast)
         add_test(NAME agent.compositor.${scene} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/e2e/sandbox.sh"
             $<TARGET_FILE_DIR:os-shell-agent-harness> "${CMAKE_CURRENT_BINARY_DIR}/e2e-output/${scene}" ${scene}.sh)
         set_tests_properties(agent.compositor.${scene} PROPERTIES RESOURCE_LOCK compositor TIMEOUT 180)

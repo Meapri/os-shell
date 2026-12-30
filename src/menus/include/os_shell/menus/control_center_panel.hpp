@@ -6,7 +6,9 @@
 
 namespace os_shell {
 
-// Win+A: the notification inbox and the quick controls, two glass cards in one surface.
+// Win+A: one card of glass, 360 points wide. Rows for what connects, for light and sound, for how the machine looks and
+// runs, and for the machine itself. A row with an arrow turns the card into that page: networks, devices, sound outputs
+// or the notifications. Escape goes back, and then closes.
 class ControlCenterPanel final : public PanelInterface {
 public:
     // Created hidden. `context` and what it points to must outlive the panel.

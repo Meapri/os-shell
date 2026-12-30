@@ -16,6 +16,7 @@ std::tm at(int hour, int minute, int second) {
     t.tm_year = 126;
     t.tm_mon = 11;
     t.tm_mday = 30;
+    t.tm_wday = 3;
     t.tm_hour = hour;
     t.tm_min = minute;
     t.tm_sec = second;
@@ -77,21 +78,21 @@ TEST(clock_text) {
     CHECK_EQ(clockTime(at(9, 41, 0)), "오전 9:41");
     CHECK_EQ(clockTime(at(12, 0, 0)), "오후 12:00");
     CHECK_EQ(clockTime(at(23, 59, 0)), "오후 11:59");
-    CHECK_EQ(clockDate(at(0, 0, 0)), "2026-12-30");
+    CHECK_EQ(clockDate(at(0, 0, 0)), "12월 30일 (수)");
 }
 
 TEST(geometry_of_all_edges) {
     for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
         const auto g = barGeometry(edge, true, kScreen);
         CHECK_EQ(g.vertical, edge == BarEdge::Left || edge == BarEdge::Right);
-        CHECK_EQ(g.thickness, g.vertical ? 56 : 48);
+        CHECK_EQ(g.thickness, g.vertical ? 44 : 40);
         CHECK_EQ(g.length(), g.vertical ? 800 - 24.0 : 1280 - 24.0);
         // Where the bar is on the screen
         const RectD bar{g.surfaceOrigin.x + g.bar.x, g.surfaceOrigin.y + g.bar.y, g.bar.width, g.bar.height};
         CHECK_EQ(edge == BarEdge::Bottom  ? 800 - bar.bottom()
                  : edge == BarEdge::Top   ? bar.y
                  : edge == BarEdge::Left  ? bar.x
-                                          : 1280 - bar.right(), 8.0);
+                                          : 1280 - bar.right(), 6.0);
         CHECK_EQ(g.vertical ? bar.y : bar.x, 12.0);
         // A pointer thrown at the edge is on the bar
         const RectD input{g.surfaceOrigin.x + g.input.x, g.surfaceOrigin.y + g.input.y, g.input.width, g.input.height};
@@ -117,7 +118,8 @@ TEST(reserved_insets) {
         CHECK_EQ(hides.reserved.left + hides.reserved.top + hides.reserved.right + hides.reserved.bottom, 0);
         CHECK_EQ(hides.exclusiveZone, -1);
         const auto stays = barGeometry(edge, false, kScreen);
-        const int depth = stays.vertical ? 64 : 56;
+        const int depth = stays.vertical ? 50 : 46;
+        CHECK_EQ(barDepth(stays.vertical), depth);
         CHECK_EQ(stays.exclusiveZone, depth);
         CHECK_EQ(stays.reserved.bottom, edge == BarEdge::Bottom ? depth : 0);
         CHECK_EQ(stays.reserved.top, edge == BarEdge::Top ? depth : 0);
@@ -223,7 +225,7 @@ TEST(menu_tree) {
     CHECK(rows[1].kind == MenuRow::Kind::Separator);
     CHECK(rows[2].checked);
     CHECK(rows[3].submenu && !rows[2].submenu);
-    CHECK_EQ(menuHeight(rows), 3 * 30 + 9.0);
+    CHECK_EQ(menuHeight(rows), 3 * 32 + 8.0);
 
     const auto *level = menuLevel(root, {4});
     REQUIRE(level != nullptr);
@@ -245,10 +247,10 @@ TEST(menu_tree) {
 
 TEST(popups_stay_on_screen) {
     const SizeD size{200, 300};
-    CHECK(popupOrigin(BarEdge::Bottom, {600, 744, 40, 48}, size, kScreen) == (PointD{520, 436}));
-    CHECK(popupOrigin(BarEdge::Top, {600, 8, 40, 48}, size, kScreen) == (PointD{520, 64}));
-    CHECK(popupOrigin(BarEdge::Left, {8, 380, 56, 40}, size, kScreen) == (PointD{72, 250}));
-    CHECK(popupOrigin(BarEdge::Right, {1216, 380, 56, 40}, size, kScreen) == (PointD{1008, 250}));
+    CHECK(popupOrigin(BarEdge::Bottom, {600, 754, 40, 40}, size, kScreen) == (PointD{520, 446}));
+    CHECK(popupOrigin(BarEdge::Top, {600, 6, 40, 40}, size, kScreen) == (PointD{520, 54}));
+    CHECK(popupOrigin(BarEdge::Left, {6, 380, 44, 40}, size, kScreen) == (PointD{58, 250}));
+    CHECK(popupOrigin(BarEdge::Right, {1230, 380, 44, 40}, size, kScreen) == (PointD{1022, 250}));
     for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
         for (double x = 0; x < 1280; x += 160) {
             for (double y = 0; y < 800; y += 100) {

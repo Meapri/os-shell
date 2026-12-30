@@ -162,6 +162,10 @@ IpcReply ShellCommands::run(const std::vector<std::string> &words) {
         const auto shown = std::chrono::milliseconds(int(std::clamp(*ms, kMinPeekMs, kMaxPeekMs)));
         return call(hooks_.peekBar, "the bar", shown);
     }
+    if (name == "revealDesktop") {
+        if (words.size() > 1 && words[1] != "prepare") return IpcReply::failure("usage: revealDesktop [prepare]");
+        return call(hooks_.revealDesktop, "the desktop", words.size() > 1);
+    }
 
     if (name == "volumeUp") return volume(kVolumeStep);
     if (name == "volumeDown") return volume(-kVolumeStep);

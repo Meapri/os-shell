@@ -22,24 +22,62 @@
 
 namespace os_shell::menus {
 
-// ShellPalette's colors, following the view's light or dark appearance. Never a system label color: those
-// turn vibrant on glass, and there is nothing behind them to be vibrant with.
+// The palette of Lumen OS, following the view's light or dark appearance. Never a system label color: those turn
+// vibrant on glass, and there is nothing behind them to be vibrant with. The lesser inks are a step stronger than in
+// a window: glass lets a white page or a black terminal through, and small text keeps 4.5:1 on both.
 namespace ink {
 const uiui::Color &primary();
 const uiui::Color &secondary();
 const uiui::Color &muted();
 const uiui::Color &subtle(); // surfaces
+const uiui::Color &well();   // tonal wells inside a single glass sheet
+const uiui::Color &wellHover();
+const uiui::Color &wellPressed();
+const uiui::Color &tileBadgeOff(); // circular icon badge when a tile is off
 const uiui::Color &hover();
 const uiui::Color &pressed();
+const uiui::Color &raised(); // under what is chosen
 const uiui::Color &hairline();
-const uiui::Color &accent();
-const uiui::Color &accentHover();
-const uiui::Color &green();
-const uiui::Color &amber();
-const uiui::Color &red();
+const uiui::Color &groove();     // what a fader runs in
+const uiui::Color &cobalt();     // the one accent: what is on, how far a fader is
+const uiui::Color &cobaltText(); // words
+const uiui::Color &cobaltTint(); // behind what is on
+const uiui::Color &cobaltHover();
+const uiui::Color &cobaltPressed();
+const uiui::Color &sliderFill(); // luminous pill slider fill (contrast-safe for overlaid text)
+const uiui::Color &sliderDim();  // muted / inactive pill slider fill
+const uiui::Color &emerald();    // healthy / charging
+const uiui::Color &emeraldTint();
+const uiui::Color &amber();   // at work
+const uiui::Color &coral();   // destructive
+const uiui::Color &coralText();
+const uiui::Color &coralTint();
 const uiui::Color &white();
 const uiui::Color &clear();
 } // namespace ink
+
+// Soft, concentric squircles: what lies 8 inside a card of 26 has 18, what lies 10 inside has 16, and inner badges have 12
+namespace corner {
+inline constexpr double card = 26, inner = 18, tile = 16, chip = 12;
+} // namespace corner
+
+// Everything is measured in 4, 8, 12, 16 and 24. Every card starts with a column of icons and one of text, which stand
+// in one line from card to card.
+namespace space {
+inline constexpr double pad = 8;               // from a card's edge to what lies in it, and between those
+inline constexpr double inset = 16;            // to what is written on it
+inline constexpr double icon = 24, text = 52;  // the icons' column begins at the inset
+inline constexpr double button = 32;           // a round button with a symbol
+} // namespace space
+
+// How long things take, in seconds. Springs without a bounce start fast, land softly and can change their mind on the way.
+// What the keyboard does all day (stepping through a list, searching, the launcher) does not move at all.
+namespace motion {
+inline constexpr double press = 0.12, quick = 0.15; // a tile under the finger; a tab, a chevron, the pointer's highlight
+inline constexpr double layout = 0.22;              // cards that make room for one another
+inline constexpr double toastIn = 0.26, toastOut = 0.18;
+void run(double seconds, bool animated, const std::function<void()> &change);
+} // namespace motion
 
 // ---- Images ----
 
@@ -87,20 +125,17 @@ std::shared_ptr<uiui::Label> makeLabel(
 // Not for the pointer: it belongs to the tile below.
 std::shared_ptr<uiui::View> makeFill(const uiui::Color &color, double radius = 0);
 std::shared_ptr<uiui::ImageView> makeSymbol(const uiui::Color &tint);
-// An untinted glass card, for the compositor to draw. Put views into its contentView(). Its style has to be the
-// profile the host is given for it: Regular for menus and sheets, Clear for the small session menu.
-std::shared_ptr<uiui::VisualEffectView> makeGlass(
-    double radius, uiui::GlassEffectStyle style = uiui::GlassEffectStyle::Regular
-);
+// An untinted glass card, for the compositor to draw as the Sheet profile. Put views into its contentView().
+std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius);
 // A field in the menus' ink
 std::shared_ptr<uiui::LinuxTextField> makeField(const std::string &placeholder, double points, double inset);
 
-// An app icon, or the first letter of the name on a soft square.
+// An app icon, or the first letter of the name on a soft square. A symbol lies on nothing.
 class IconView final : public uiui::View {
 public:
     static std::shared_ptr<IconView> create();
     void show(std::shared_ptr<const uiui::Image> image, const std::string &name);
-    void showSymbol(std::string_view name, double points, const uiui::Color &tint, const uiui::Color &background);
+    void showSymbol(std::string_view name, double points, const uiui::Color &tint);
 
 protected:
     void layoutSubviews() override;
@@ -108,7 +143,6 @@ protected:
 private:
     std::shared_ptr<uiui::ImageView> image_;
     std::shared_ptr<uiui::Label> letter_;
-    bool isSymbol_ = false;
 };
 
 // Anything clickable: a rounded surface that answers to the pointer and to the keyboard's selection.
@@ -122,12 +156,12 @@ public:
 
     static std::shared_ptr<Tile> create(double radius);
     static std::shared_ptr<Tile> create(double radius, Colors colors);
-    // A square button with one symbol
-    static std::shared_ptr<Tile> button(std::string_view symbolName, double points, double side);
+    // One symbol on a plate, which is there only under the pointer unless the button stands by itself
+    static std::shared_ptr<Tile> button(std::string_view symbolName, double points, double radius = corner::inner);
+    static std::shared_ptr<Tile> soft(std::string_view symbolName, double points);
+    static Colors softColors() { return {ink::subtle(), ink::hover(), ink::pressed()}; }
 
     void setColors(Colors colors);
-    // The keyboard's place. It looks like hovering.
-    void setMarked(bool marked);
     bool isHovered() const { return hovered_; }
     void setSymbol(std::string_view name, double points, const uiui::Color &tint);
     void setTitle(const std::string &text, double points, uiui::FontWeight weight, const uiui::Color &color);
@@ -154,25 +188,7 @@ private:
     std::shared_ptr<uiui::ImageView> symbol_;
     std::shared_ptr<uiui::Label> title_;
     bool hovered_ = false;
-    bool marked_ = false;
     bool wasHighlighted_ = false;
-};
-
-// An icon, a title and a detail on one line, with a hint at the end: a search result.
-class ResultRow final {
-public:
-    ResultRow(double width, double height);
-    const std::shared_ptr<Tile> &tile() const { return tile_; }
-    void setTexts(const std::string &title, const std::string &detail);
-    void setHint(const std::string &hint);
-    IconView &icon() { return *icon_; }
-
-private:
-    void layout();
-    double width_, height_;
-    std::shared_ptr<Tile> tile_;
-    std::shared_ptr<IconView> icon_;
-    std::shared_ptr<uiui::Label> title_, detail_, hint_;
 };
 
 // Tells a pointer that moved from content that moved under a still pointer, which must not take the
@@ -204,9 +220,8 @@ private:
     std::vector<std::function<void()>> undo_;
 };
 
-// Puts text at the top of `frame`, as tall as it needs to be up to the frame's height.
-void placeTop(uiui::Label &label, ipr::Rect frame);
 void setCorner(uiui::View &view, double radius);
-void reveal(uiui::ScrollView &scroll, ipr::Rect rect);
+double textWidth(const uiui::Label &label);
+void reveal(uiui::ScrollView &scroll, ipr::Rect rect, bool animated = false);
 
 } // namespace os_shell::menus

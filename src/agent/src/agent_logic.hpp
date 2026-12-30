@@ -68,6 +68,8 @@ std::string engineLane(const os_services::AgentTask &task);
 std::string statusLabel(const os_services::AgentTask &task);
 // What it is doing, or how it ended.
 std::string activity(const os_services::AgentTask &task);
+// The same in a few words, with the seconds since it began: what somebody who waits wants to know.
+std::string progress(const os_services::AgentTask &task, int64_t nowMs);
 std::string relativeTime(int64_t thenMs, int64_t nowMs);
 std::string duration(int64_t milliseconds);
 int64_t wallClockMs();
@@ -84,8 +86,8 @@ int chooseSpace(const std::vector<int> &spaces, int wanted);
 // neither a capture nor a Wayland connection behind.
 class PreviewGate {
     public:
-    static constexpr int kMaxWidth = 560;
-    static constexpr int kMaxHeight = 260;
+    static constexpr int kMaxWidth = 672;
+    static constexpr int kMaxHeight = 420;
     static constexpr int kFps = 12;
 
     explicit PreviewGate(os_services::ScreencopyService *service) : service_(service) {}

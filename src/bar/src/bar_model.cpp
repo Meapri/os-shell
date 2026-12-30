@@ -108,7 +108,8 @@ std::string clockTime(const std::tm &local) {
 
 std::string clockDate(const std::tm &local) {
     char text[48];
-    std::snprintf(text, sizeof(text), "%04d-%02d-%02d", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    static constexpr const char *days[] = {"일", "월", "화", "수", "목", "금", "토"};
+    std::snprintf(text, sizeof(text), "%d월 %d일 (%s)", local.tm_mon + 1, local.tm_mday, days[std::clamp(local.tm_wday, 0, 6)]);
     return text;
 }
 
@@ -272,7 +273,7 @@ const MenuItem *menuLevel(const MenuItem &root, const std::vector<int> &path) {
 }
 
 double menuRowHeight(const MenuRow &row) {
-    return row.kind == MenuRow::Kind::Separator ? 9 : 30;
+    return row.kind == MenuRow::Kind::Separator ? 8 : 32;
 }
 
 double menuHeight(const std::vector<MenuRow> &rows) {

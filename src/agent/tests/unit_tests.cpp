@@ -198,6 +198,13 @@ TEST(task_labels) {
     task.createdAtMs = 1'000;
     task.finishedAtMs = 63'000;
     CHECK_EQ(activity(task), std::string("완료 · 도구 2회 · 1분 2초"));
+    CHECK_EQ(progress(task, 900'000), std::string("완료 · 1분 2초"));
+    task.status = "running";
+    CHECK_EQ(progress(task, 3'000), std::string("Bash 실행 중 · 2초"));
+    task.currentTool.clear();
+    CHECK_EQ(progress(task, 1'100), std::string("생성 중"));
+    task.output.clear();
+    CHECK_EQ(progress(task, 13'000), std::string("생각하는 중 · 12초"));
     CHECK_EQ(engineLane(task), std::string("Claude · Fast"));
     CHECK_EQ(relativeTime(0, 100), std::string());
     CHECK_EQ(relativeTime(1, 30'000), std::string("방금"));

@@ -6,10 +6,11 @@
 
 namespace os_shell {
 
-// Win: search, pinned apps, every app by category, recent apps and agent tasks.
+// Win: one card of glass. A field, and below it the pinned apps and then all of them on one page that scrolls. What is
+// typed turns the page into the best six apps and the agent, with what the selected app can do below them.
 //
-// While searching, Return opens the selected row and Shift+Return hands the query to the agent. A right
-// click opens an app as a floating mini-window.
+// Return opens the selected app and Shift+Return hands the query to the agent. A right click opens an app as a floating
+// mini-window. Tab goes to all apps and back.
 class StartMenuPanel final : public PanelInterface {
 public:
     // Created hidden. `context` and what it points to must outlive the panel.
@@ -17,7 +18,7 @@ public:
     ~StartMenuPanel() override;
 
     void open(bool allApps = false);
-    // "All apps" switches an open menu; otherwise an open menu closes.
+    // "All apps" scrolls an open menu there; otherwise an open menu closes.
     void toggle(bool allApps);
     void close();
     void toggle();

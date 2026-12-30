@@ -20,43 +20,53 @@ template <typename Pick> Color adaptive(Pick pick) {
         return pick(traits.userInterfaceStyle != UserInterfaceStyle::Dark);
     });
 }
+Color hex(uint32_t rgb, float alpha = 1) {
+    return {float(rgb >> 16 & 0xff) / 255, float(rgb >> 8 & 0xff) / 255, float(rgb & 0xff) / 255, alpha};
+}
 } // namespace
 
 // One object per color: views compare dynamic colors by identity.
 namespace ink {
-const Color &primary() { static const Color c = adaptive(&ShellPalette::inkPrimary); return c; }
-// Stronger than the palette's, which wash out on dark glass over a white window and on light glass over a black
-// one. src/agent and the overview have the same two.
-const Color &secondary() {
-    static const Color c = adaptive([](bool light) { return light ? ShellPalette::inkSecondary(true) : Color(0xec / 255.0f, 0xec / 255.0f, 0xef / 255.0f); });
-    return c;
-}
-const Color &muted() {
-    static const Color c = adaptive([](bool light) {
-        return light ? Color(0x3f / 255.0f, 0x3f / 255.0f, 0x46 / 255.0f) : Color(0xd0 / 255.0f, 0xd0 / 255.0f, 0xd6 / 255.0f);
-    });
-    return c;
-}
-const Color &subtle() { static const Color c = adaptive(&ShellPalette::surfaceSubtle); return c; }
-const Color &hover() { static const Color c = adaptive(&ShellPalette::surfaceHover); return c; }
-const Color &pressed() {
-    static const Color c = adaptive([](bool light) {
-        return ShellPalette::surfaceHover(light).withAlphaComponent(light ? 0.16f : 0.22f);
-    });
-    return c;
-}
-const Color &hairline() { static const Color c = adaptive(&ShellPalette::hairline); return c; }
-const Color &accent() { static const Color c = adaptive(&ShellPalette::accent); return c; }
-const Color &accentHover() {
-    static const Color c = adaptive([](bool light) { return ShellPalette::accent(light).withAlphaComponent(0.86f); });
-    return c;
-}
-const Color &green() { static const Color c = adaptive(&ShellPalette::green); return c; }
-const Color &amber() { static const Color c = adaptive(&ShellPalette::amber); return c; }
-const Color &red() { static const Color c = adaptive(&ShellPalette::red); return c; }
+#define INK(NAME, LIGHT, DARK)                                                                                         \
+    const Color &NAME() {                                                                                              \
+        static const Color c = adaptive([](bool light) { return light ? LIGHT : DARK; });                              \
+        return c;                                                                                                      \
+    }
+INK(primary, hex(0x0a0f1c), hex(0xffffff))
+INK(secondary, hex(0x1e2638), hex(0xedf3ff))
+INK(muted, hex(0x283146), hex(0xdbe5f8))
+INK(subtle, hex(0x101c38, 0.048f), hex(0xe2ecff, 0.055f))
+INK(well, hex(0x101c38, 0.058f), hex(0xe2ecff, 0.072f))
+INK(wellHover, hex(0x101c38, 0.095f), hex(0xe2ecff, 0.120f))
+INK(wellPressed, hex(0x101c38, 0.140f), hex(0xe2ecff, 0.175f))
+INK(tileBadgeOff, hex(0x101c38, 0.085f), hex(0xe2ecff, 0.125f))
+INK(hover, hex(0x101c38, 0.085f), hex(0xe2ecff, 0.115f))
+INK(pressed, hex(0x101c38, 0.135f), hex(0xe2ecff, 0.170f))
+INK(raised, hex(0xffffff, 0.84f), hex(0xeef3ff, 0.170f))
+INK(hairline, hex(0x101c38, 0.11f), hex(0xe2ecff, 0.14f))
+INK(groove, hex(0x101c38, 0.13f), hex(0xe6eeff, 0.16f))
+INK(cobalt, hex(0x2b6cf6), hex(0x4f8bff))
+INK(cobaltText, hex(0x0d287a), hex(0xe8f2ff))
+INK(cobaltTint, hex(0x2b6cf6, 0.14f), hex(0x4f8bff, 0.23f))
+INK(cobaltHover, hex(0x2b6cf6, 0.20f), hex(0x4f8bff, 0.30f))
+INK(cobaltPressed, hex(0x2b6cf6, 0.26f), hex(0x4f8bff, 0.37f))
+INK(sliderFill, hex(0x2b6cf6, 0.20f), hex(0x4f8bff, 0.32f))
+INK(sliderDim, hex(0x101c38, 0.10f), hex(0xe2ecff, 0.12f))
+INK(emerald, hex(0x059669), hex(0x34d399))
+INK(emeraldTint, hex(0x059669, 0.14f), hex(0x34d399, 0.22f))
+INK(amber, hex(0xd97706), hex(0xfbbf24))
+INK(coral, hex(0xe11d48), hex(0xfb7185))
+INK(coralText, hex(0x63041c), hex(0xffe6ec))
+INK(coralTint, hex(0xe11d48, 0.105f), hex(0xfb7185, 0.22f))
+#undef INK
 const Color &white() { static const Color c = Color::white(); return c; }
 const Color &clear() { static const Color c = Color::clear(); return c; }
 } // namespace ink
+
+void motion::run(double seconds, bool animated, const std::function<void()> &change) {
+    if (animated) View::animateSpring(seconds, 0, 0, 0, {}, change);
+    else View::performWithoutAnimation(change);
+}
 
 // ---- Images ----
 
@@ -166,16 +176,12 @@ std::shared_ptr<ImageView> makeSymbol(const Color &tint) {
     return view;
 }
 
-std::shared_ptr<VisualEffectView> makeGlass(double radius, GlassEffectStyle style) {
-    auto view = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(style));
+std::shared_ptr<VisualEffectView> makeGlass(double radius) {
+    auto view = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Clear));
     view->setContinuousCornerRadius(radius);
-    // A neutral veil between the glass and what is written on it. Regular glass blurs what is behind it and
-    // holds its luminance back by itself: a thin one is enough on dark glass, and light glass goes without, as
-    // white would only wash it out. Clear glass does neither: it takes the veil src/core has. src/agent and
-    // src/bar have the thin one, too.
-    static const Color light = adaptive([](bool light) { return light ? Color(1, 1, 1, 0.00f) : Color(0.04f, 0.04f, 0.05f, 0.15f); });
-    static const Color heavy = adaptive([](bool light) { return light ? Color(1, 1, 1, 0.10f) : Color(0.09f, 0.09f, 0.10f, 0.32f); });
-    view->contentView()->setBackgroundColor(style == GlassEffectStyle::Regular ? light : heavy);
+    // Crystal-clear translucent atmospheric veil: lets LumenGlass Clear refraction & bezel bending shine through
+    static const Color veil = adaptive([](bool light) { return light ? hex(0xf6f9ff, 0.29f) : hex(0x0b1020, 0.32f); });
+    view->contentView()->setBackgroundColor(veil);
     setCorner(*view->contentView(), radius);
     return view;
 }
@@ -184,44 +190,30 @@ std::shared_ptr<LinuxTextField> makeField(const std::string &placeholder, double
     auto field = std::make_shared<LinuxTextField>();
     field->setFont(Font::systemFont(points));
     field->setTextColor(ink::primary());
-    field->setTintColor(ink::accent());
+    field->setTintColor(ink::cobalt());
     field->setPlaceholder(placeholder);
+    field->setPlaceholderColor(ink::muted());
     field->setContentInsets({0, inset, 0, inset});
     // The field tints a template image with the vibrant secondary label color
-    if (const auto glass = symbol("magnifyingglass", points))
-        field->setLeadingImage(glass->withTintColor(ink::secondary()));
-    // The placeholder has no color of its own to set, and its label is only there after a layout
-    field->setNeedsLayout();
-    field->layoutIfNeeded();
-    const std::function<void(View &)> visit = [&](View &view) {
-        for (const auto &child : view.allSubviews()) {
-            const auto label = std::dynamic_pointer_cast<Label>(child);
-            if (label && label->text() == placeholder) label->setTextColor(ink::muted());
-            visit(*child);
-        }
-    };
-    visit(*field);
+    if (const auto glass = symbol("magnifyingglass", points)) field->setLeadingImage(glass->withTintColor(ink::muted()));
     return field;
 }
+
+double textWidth(const Label &label) { return std::ceil(label.sizeThatFits({1000, 100}).width); }
 
 void setCorner(View &view, double radius) {
     view.layer()->setCornerRadius(radius);
     view.layer()->setCornerCurve(ipr::CornerCurve::Continuous);
 }
 
-void placeTop(Label &label, ipr::Rect frame) {
-    frame.size.height = std::min(frame.size.height, std::ceil(label.sizeThatFits(frame.size).height));
-    label.setFrame(frame);
-}
-
-void reveal(ScrollView &scroll, ipr::Rect rect) {
+void reveal(ScrollView &scroll, ipr::Rect rect, bool animated) {
     const double height = scroll.bounds().size.height;
     const double limit = std::max(0.0, scroll.contentSize().height - height);
     double y = scroll.contentOffset().y;
     if (rect.origin.y < y) y = rect.origin.y;
     else if (rect.origin.y + rect.size.height > y + height) y = rect.origin.y + rect.size.height - height;
     y = std::clamp(y, 0.0, limit);
-    if (y != scroll.contentOffset().y) scroll.setContentOffset({0, y});
+    if (y != scroll.contentOffset().y) scroll.setContentOffset({0, y}, animated);
 }
 
 bool HoverFilter::moved(ipr::Point point) {
@@ -243,7 +235,6 @@ std::shared_ptr<IconView> IconView::create() {
 }
 
 void IconView::show(std::shared_ptr<const Image> image, const std::string &name) {
-    isSymbol_ = false;
     const bool hasImage = image != nullptr;
     image_->setContentGravity(ipr::ContentGravity::ResizeAspect);
     image_->setImage(std::move(image));
@@ -254,22 +245,22 @@ void IconView::show(std::shared_ptr<const Image> image, const std::string &name)
     setNeedsLayout();
 }
 
-void IconView::showSymbol(std::string_view name, double points, const Color &tint, const Color &background) {
-    isSymbol_ = true;
+void IconView::showSymbol(std::string_view name, double points, const Color &tint) {
     image_->setContentGravity(ipr::ContentGravity::Center);
     image_->setTintColor(tint);
-    image_->setImage(symbol(name, points, ImageSymbolWeight::Semibold));
+    image_->setImage(symbol(name, points));
     image_->setHidden(false);
     letter_->setHidden(true);
-    setBackgroundColor(background);
+    setBackgroundColor(ink::clear());
     setNeedsLayout();
 }
 
 void IconView::layoutSubviews() {
+    if (bounds().size.width < 1) return; // not placed yet, and no font is that small
     image_->setFrame(bounds());
     letter_->setFrame(bounds());
     letter_->setFont(Font::systemFont(std::round(bounds().size.width * 0.44), FontWeight::Semibold));
-    setCorner(*this, bounds().size.width * 0.27);
+    setCorner(*this, bounds().size.width * 0.26);
 }
 
 // ---- Tile ----
@@ -298,9 +289,15 @@ std::shared_ptr<Tile> Tile::create(double radius, Colors colors) {
     return tile;
 }
 
-std::shared_ptr<Tile> Tile::button(std::string_view symbolName, double points, double side) {
-    auto tile = create(side / 2);
-    tile->setSymbol(symbolName, points, ink::primary());
+std::shared_ptr<Tile> Tile::button(std::string_view symbolName, double points, double radius) {
+    auto tile = create(radius);
+    tile->setSymbol(symbolName, points, ink::secondary());
+    return tile;
+}
+
+std::shared_ptr<Tile> Tile::soft(std::string_view symbolName, double points) {
+    auto tile = button(symbolName, points);
+    tile->setColors(softColors());
     return tile;
 }
 
@@ -325,20 +322,11 @@ void Tile::setTitle(const std::string &text, double points, FontWeight weight, c
     setNeedsLayout();
 }
 
-double Tile::titleWidth() const {
-    return title_ ? std::ceil(title_->sizeThatFits({1000, 100}).width) : 0;
-}
+double Tile::titleWidth() const { return title_ ? textWidth(*title_) : 0; }
 
 void Tile::setColors(Colors colors) {
     colors_ = std::move(colors);
     update();
-}
-
-void Tile::setMarked(bool marked) {
-    if (marked_ != marked) {
-        marked_ = marked;
-        update();
-    }
 }
 
 void Tile::touchesEnded(const Touches &touches, const Event &event) {
@@ -382,10 +370,8 @@ void Tile::stateDidChange() {
     Control::stateDidChange();
     if (wasHighlighted_ != isHighlighted()) {
         wasHighlighted_ = isHighlighted();
-        const double scale = wasHighlighted_ ? 0.965 : 1;
-        View::animateSpring(wasHighlighted_ ? 0.18 : 0.32, wasHighlighted_ ? 0 : 0.3, 0, 0, {}, [&] {
-            setTransform(ipr::Transform3D::scale(scale, scale));
-        });
+        const double scale = wasHighlighted_ ? 0.97 : 1;
+        motion::run(motion::press, true, [&] { setTransform(ipr::Transform3D::scale(scale, scale)); });
     }
     setAlpha(isEnabled() ? 1 : 0.42);
     update();
@@ -398,44 +384,8 @@ void Tile::layoutSubviews() {
 }
 
 void Tile::update() {
-    const Color &color = isHighlighted() ? colors_.pressed : hovered_ || marked_ ? colors_.hover : colors_.rest;
+    const Color &color = isHighlighted() ? colors_.pressed : hovered_ ? colors_.hover : colors_.rest;
     if (!(backgroundColor() == color)) setBackgroundColor(color);
-}
-
-// ---- ResultRow ----
-
-ResultRow::ResultRow(double width, double height)
-    : width_(width), height_(height), tile_(Tile::create(12)), icon_(IconView::create()),
-      title_(makeLabel(14, FontWeight::Medium, ink::primary())),
-      detail_(makeLabel(12, FontWeight::Regular, ink::muted())),
-      hint_(makeLabel(11.5, FontWeight::Medium, ink::muted(), TextAlignment::Right)) {
-    for (const auto &view : std::initializer_list<std::shared_ptr<View>>{icon_, title_, detail_, hint_})
-        tile_->addSubview(view);
-    icon_->setFrame({10, (height - 28) / 2, 28, 28});
-}
-
-void ResultRow::setTexts(const std::string &title, const std::string &detail) {
-    title_->setText(title);
-    detail_->setText(detail);
-    layout();
-}
-
-void ResultRow::setHint(const std::string &hint) {
-    if (hint_->text() != hint) {
-        hint_->setText(hint);
-        layout();
-    }
-}
-
-void ResultRow::layout() {
-    const ipr::Size any{width_, height_};
-    const double hint = hint_->text().empty() ? 0 : std::ceil(hint_->sizeThatFits(any).width);
-    const double left = 50, right = width_ - 12 - (hint > 0 ? hint + 12 : 0);
-    const bool hasDetail = !detail_->text().empty();
-    const double title = std::min(std::ceil(title_->sizeThatFits(any).width), (right - left) * (hasDetail ? 0.68 : 1));
-    title_->setFrame({left, 0, title, height_});
-    detail_->setFrame({left + title + 10, 0.5, std::max(0.0, right - left - title - 10), height_});
-    hint_->setFrame({width_ - 12 - hint, 0, hint, height_});
 }
 
 } // namespace os_shell::menus

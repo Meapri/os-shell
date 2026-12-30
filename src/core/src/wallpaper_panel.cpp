@@ -546,9 +546,12 @@ public:
     static std::shared_ptr<SilkView> create() {
         auto view = std::make_shared<SilkView>();
         view->setUserInteractionEnabled(false);
+        view->setClipsToBounds(true);
         view->addSubview(view->picture_);
         return view;
     }
+
+    const std::shared_ptr<uiui::ImageView> &picture() const { return picture_; }
 
 protected:
     void layoutSubviews() override {
@@ -557,7 +560,9 @@ protected:
         const int width = int(std::lround(bounds.size.width * scale)), height = int(std::lround(bounds.size.height * scale));
         const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
         if (width <= 0 || height <= 0) return;
-        picture_->setFrame({0, 0, bounds.size.width, bounds.size.height});
+        // Not its frame: it may be zoomed
+        picture_->setBounds({0, 0, bounds.size.width, bounds.size.height});
+        picture_->setCenter({bounds.size.width / 2, bounds.size.height / 2});
         if (width == width_ && height == height_ && light == light_) return;
         width_ = width;
         height_ = height;
@@ -597,6 +602,9 @@ void WallpaperPanel::syncOutputs() {
     std::erase_if(hosts_, [&](const auto &entry) {
         return std::ranges::find(outputs, entry.first, &uiui::wayland::OutputInfo::name) == outputs.end();
     });
+    std::erase_if(pictures_, [&](const auto &entry) {
+        return hosts_.find(entry.first) == hosts_.end();
+    });
     for (const auto &output : outputs) {
         auto &host = hosts_[output.name];
         if (!host) {
@@ -612,9 +620,11 @@ void WallpaperPanel::syncOutputs() {
                  .margins = {},
                  .keyboard = KeyboardInteractivity::None},
                 context_.makeBackend(),
-                [] {
+                [this, outputName = output.name] {
                     auto controller = std::make_shared<uiui::ViewController>();
-                    controller->setView(SilkView::create());
+                    auto silk = SilkView::create();
+                    pictures_[outputName] = silk->picture();
+                    controller->setView(std::move(silk));
                     return controller;
                 }
             );
@@ -639,7 +649,24 @@ void WallpaperPanel::setVisible(bool visible) {
 }
 
 void WallpaperPanel::shutdown() {
+    pictures_.clear();
     hosts_.clear();
+}
+
+void WallpaperPanel::prepareUnlockReveal() {
+    uiui::View::performWithoutAnimation([this] {
+        for (const auto &[name, weak] : pictures_) {
+            if (const auto picture = weak.lock()) picture->setTransform(ipr::Transform3D::scale(kLockZoom, kLockZoom));
+        }
+    });
+}
+
+void WallpaperPanel::playUnlockReveal() {
+    for (const auto &[name, weak] : pictures_) {
+        if (const auto picture = weak.lock()) {
+            uiui::View::animateSpring(kLockZoomSettle, 0, 0, 0, {}, [&] { picture->setTransform(ipr::Transform3D::identity); });
+        }
+    }
 }
 
 uiui::LinuxHost *WallpaperPanel::host(const std::string &output) const {

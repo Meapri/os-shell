@@ -126,6 +126,15 @@ int main() {
             in >> prefs.edge >> word;
             prefs.autoHide = word == "hide";
             system.setBarPrefs(prefs);
+        } else if (verb == "unlock") {
+            in >> word;
+            word == "prepare" ? taskbar->prepareUnlockReveal() : taskbar->playUnlockReveal();
+        } else if (verb == "adaptive") {
+            // Off: the theme's own style stays, whatever is behind the glass
+            in >> word;
+            for (auto *host : {&taskbar->barHost(), &taskbar->menuHost(), &ring->host(), &overview->host()}) {
+                host->setAdaptiveAppearance(word == "on");
+            }
         } else if (verb == "tray") {
             for (const auto *item : tray.items()) {
                 std::cout << "item " << item->key << " " << item->title << std::endl;

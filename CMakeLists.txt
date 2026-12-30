@@ -53,3 +53,7 @@ target_link_libraries(os-shell PRIVATE
 )
 target_link_options(os-shell PRIVATE -Wl,--gc-sections)
 install(TARGETS os-shell RUNTIME DESTINATION bin)
+
+if(OS_SHELL_TESTS)
+    add_subdirectory(tests/unit)
+endif()

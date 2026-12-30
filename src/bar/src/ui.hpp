@@ -11,12 +11,32 @@
 #include "os_shell/bar/bar_model.hpp"
 #include "os_shell/shell_context.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace os_shell::bar::ui {
+
+// ---- Measure and motion ----
+
+// Everything of the bar lies on a grid of 4 points, and what is on a card is round about the center its corners have. The
+// cards of the bar are capsules that keep 4 to what is on them, which is round to the end as well: 20 - 4 = 16. A menu
+// has corners of 18 and keeps 6 to its rows, which have corners of 12.
+inline constexpr double kCardPadding = 4;
+inline constexpr double kPanelRadius = 20, kPanelPadding = 6, kItemRadius = kPanelRadius - kPanelPadding;
+// The corners of a capsule, or of a circle
+inline double capsule(double width, double height) { return std::min(width, height) / 2; }
+
+// One curve for all of it: at full speed at once and slower all the way, cubic-bezier(0.23, 1, 0.32, 1) but for a hair.
+// It is a spring let go at the speed of its own decay, so one that is interrupted goes on from where it is.
+void easeOut(double seconds, const std::function<void()> &changes, double delay = 0);
+inline constexpr double kPress = 0.12, kPressScale = 0.96;
+inline constexpr double kLens = 0.14; // from one thing to the next
+
+// A view at `frame`, smaller, with `anchor` staying where it is: how a popup grows out of what it belongs to
+ipr::Transform3D scaledFrom(PointD anchor, const RectD &frame, double scale);
 
 // ---- Images ----
 
@@ -35,24 +55,41 @@ std::shared_ptr<const uiui::Image> symbol(
 
 // ---- Colors ----
 
-// ShellPalette in the view's own appearance. One object per color, so setting it twice changes nothing.
+// The colors of Lumen OS in the view's own appearance. One object per color, so setting it twice changes nothing.
+// Inks are stronger than on an opaque surface: below them is glass, and below that anything.
 namespace color {
 const uiui::Color &ink();
 const uiui::Color &secondary();
 const uiui::Color &muted();
-// For the overview, a sheet of Regular glass: the veil below its content and the inks for it, as src/menus has them
+// For the overview, a sheet of glass: the veil below its content, and what is sunk into it
 const uiui::Color &sheetVeil();
-const uiui::Color &sheetWell(); // below what may lie on another fill
-const uiui::Color &sheetSecondary();
-const uiui::Color &sheetMuted();
+const uiui::Color &sheetWell();
 const uiui::Color &subtle();
 const uiui::Color &hover();
 const uiui::Color &pressed();
 const uiui::Color &hairline();
-const uiui::Color &accent();
+const uiui::Color &lensRim();   // delicate specular edge on gliding glass lenses & sculpted pills
+const uiui::Color &accent();     // Lumen Azure: marks, rings and glyphs
+const uiui::Color &accentFill(); // the same below text, deep enough for white
+const uiui::Color &accentSoft(); // a luminous Azure tint pool, below ink
+const uiui::Color &accentRim();  // delicate Azure rim for active workspace & Hangul pill
+const uiui::Color &accentInk();  // high-contrast ink on accentSoft
 const uiui::Color &onAccent();
-const uiui::Color &green();
-const uiui::Color &red();
+const uiui::Color &inverse(); // on a plate of ink
+const uiui::Color &veil();    // over the face of a card of the bar, for text on it whatever lies behind
+const uiui::Color &slate();   // the mark of what is open but not in use
+const uiui::Color &emptyDot(); // whisper-soft dot for empty workspaces
+const uiui::Color &cardSurface();  // overview satin card resting fill
+const uiui::Color &cardHover();    // overview satin card hover fill
+const uiui::Color &cardSelected(); // overview selected card luminous tint
+const uiui::Color &green();   // Mint Emerald
+const uiui::Color &amber();   // Warm Amber: agents at work
+const uiui::Color &amberSoft();
+const uiui::Color &amberRim();
+const uiui::Color &red();     // Soft Coral
+const uiui::Color &redSoft(); // a tint of it, below ink
+const uiui::Color &redRim();
+const uiui::Color &redFill(); // below white text
 const uiui::Color &clear();
 const uiui::Color &floating(); // under controls that lie on a picture
 } // namespace color
@@ -75,12 +112,60 @@ std::shared_ptr<uiui::Label> label(
 void setText(uiui::Label &label, const std::string &text);
 double textWidth(const uiui::Label &label);
 
+// A line of text whose digits all take the width of the widest one, so nothing in it or beside it moves while it counts.
+// UiUi's fonts have no tabular figures: each digit is a label of its own in a cell of that width.
+class SteadyLabel final : public uiui::View {
+    public:
+    static std::shared_ptr<SteadyLabel> create(
+        double points, uiui::FontWeight weight, const uiui::Color &color, uiui::TextAlignment alignment = uiui::TextAlignment::Center
+    );
+    SteadyLabel(double points, uiui::FontWeight weight, const uiui::Color &color, uiui::TextAlignment alignment); // use create()
+
+    void setText(const std::string &text);
+    const std::string &text() const { return text_; }
+    void setFont(double points, uiui::FontWeight weight);
+    void setTextColor(const uiui::Color &color);
+    void setAlignment(uiui::TextAlignment alignment);
+    double width() const { return measure(text_); }
+    double measure(const std::string &text) const; // the same for any digits
+
+    protected:
+    void layoutSubviews() override;
+
+    private:
+    struct Part {
+        std::string text;
+        double x = 0, width = 0;
+        bool digit = false;
+    };
+    double advance(const std::string &run) const;
+    std::vector<Part> split(const std::string &text, double &width) const;
+    void rebuild();
+    std::string text_;
+    double points_;
+    uiui::FontWeight weight_;
+    uiui::Color color_;
+    uiui::TextAlignment alignment_;
+    std::vector<Part> parts_;
+    double width_ = 0;
+    std::vector<std::shared_ptr<uiui::Label>> labels_;
+    mutable std::vector<std::pair<std::string, double>> advances_; // of this font at this scale
+    mutable double cell_ = 0, scale_ = 0;
+};
+
 // Moves a view only when it is not there yet
 void place(uiui::View &view, const RectD &frame);
 
 // A plain rounded rectangle
-std::shared_ptr<uiui::View> plate(double radius, const uiui::Color &color);
-void setRadius(uiui::View &view, double radius);
+std::shared_ptr<uiui::View> plate(double radius, const uiui::Color &color, bool circle = false);
+
+// What keeps text on glass readable whatever lies behind: color::veil() over the face of a card. It leaves out the
+// rim, where the glass's light plays: two pixels at 1.5x.
+inline constexpr double kGlassRim = 1.0 + 1.0 / 3;
+std::shared_ptr<uiui::View> veil(double radius, bool circle = false);
+void placeVeil(uiui::View &veil, double width, double height);
+// `circle` for what is round to the end; other corners swell out of the sides
+void setRadius(uiui::View &view, double radius, bool circle = false);
 
 std::shared_ptr<uiui::VisualEffectView> glass(
     double radius, bool circle = false, uiui::GlassEffectStyle style = uiui::GlassEffectStyle::Clear
@@ -113,15 +198,66 @@ class OutlineView final : public uiui::View {
     public:
     OutlineView(double radius, double width);
     void setColor(const uiui::Color &color);
+    void setRadius(double radius);
 
     protected:
     void layoutSubviews() override;
     void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
 
     private:
+    void rebuildPath();
     std::shared_ptr<ipr::ShapeLayer> shape_ = std::make_shared<ipr::ShapeLayer>();
     uiui::Color color_;
     double radius_, width_;
+    ipr::Size pathSize_{};
+    double pathRadius_ = -1;
+};
+
+// The soft shadow a card of compositor glass casts on the desktop. Only outside the card, and it has to be drawn
+// after all glass of the surface: what lies under a card keeps the compositor from drawing it.
+class ShadowView final : public uiui::View {
+    public:
+    static std::shared_ptr<ShadowView> create(double radius, bool circle = false);
+    ShadowView(); // use create()
+    void setRadius(double radius, bool circle = false);
+
+    protected:
+    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
+
+    private:
+    void updateShadow();
+};
+
+// What lies on a card and marks one thing on it. There is one per card and purpose: it slides from thing to thing,
+// comes up where it appears and goes where it leaves. A flat tint without an outline: the depth is the glass's.
+class LensView final : public uiui::View {
+    public:
+    enum class Look {
+        Hover,  // silky frosted lens under the pointer
+        Focus,  // rests on what is in use or open
+        Accent, // luminous Lumen Azure glass pill (active workspace)
+        Mark,   // the rounded Lumen Azure pill in the foot of what is in use
+        Danger, // Soft Coral lens under the pointer, on what closes something
+    };
+    static std::shared_ptr<LensView> create(Look look);
+    explicit LensView(Look look); // use create()
+
+    // In the superview. Slides there, or appears there when it is nowhere.
+    void showAt(const RectD &frame, double radius, bool animated = true);
+    void dismiss(bool animated = true);
+    void setPressed(bool pressed);
+    void setLook(Look look);
+    bool isShown() const { return shown_; }
+
+    private:
+    void updateLook();
+    void moveTo(const RectD &frame, double radius);
+    Look look_;
+    std::shared_ptr<uiui::View> body_;
+    std::shared_ptr<OutlineView> rim_;
+    RectD target_; // bounds() and center() only tell how far it has come
+    double radius_ = 0;
+    bool shown_ = false, pressed_ = false;
 };
 
 enum class Button { Left, Right, Middle };
@@ -135,7 +271,7 @@ class Pressable : public uiui::View {
         view->attach();
         return view;
     }
-    explicit Pressable(double radius = 9);
+    explicit Pressable(double radius = kItemRadius);
 
     std::function<void(Button)> onTap;
     std::function<void(bool)> onHover;
@@ -149,6 +285,14 @@ class Pressable : public uiui::View {
     void setResting(const uiui::Color &color); // under the content while nothing happens
     void setHoverColor(const uiui::Color &color);
     void setEngaged(bool engaged); // stays lit, for an open panel or the focused app
+    // A LensView of the card marks it instead of its own lit area
+    void setLensed(bool lensed);
+    // Puts it there, or lets it glide there within an animation. bounds() and center() only tell how far it has come,
+    // so what is aimed at it asks for target().
+    void moveTo(const RectD &frame);
+    const RectD &target() const { return target_; }
+    // The lit area in the superview, where a lens goes
+    RectD litFrame() const;
     void setEnabled(bool enabled);
     bool hovered() const { return hovered_; }
     bool isPressed() const { return pressed_; }
@@ -175,9 +319,10 @@ class Pressable : public uiui::View {
     std::shared_ptr<uiui::View> backing_;
     std::shared_ptr<uiui::View> content_;
     std::optional<ipr::Rect> backingFrame_;
+    RectD target_;
     uiui::Color resting_, hover_;
     Button button_ = Button::Left;
-    bool hovered_ = false, pressed_ = false, tracking_ = false, engaged_ = false, enabled_ = true;
+    bool hovered_ = false, pressed_ = false, tracking_ = false, engaged_ = false, enabled_ = true, lensed_ = false;
     double scrolled_ = 0;
 };
 
@@ -281,6 +426,7 @@ class Overlay {
 
     private:
     void ensureHost();
+    void enterWhenSeen();
     void trimWhenSettled();
     void hide();
     ShellContext &context_;
@@ -295,7 +441,11 @@ class Overlay {
     bool open_ = false;
     bool trimAfterEnter_ = false;
     std::function<void()> after_;
-    uiui::wayland::Timer hideTimer_, afterTimer_, trimTimer_;
+    uiui::wayland::Timer hideTimer_, afterTimer_, trimTimer_, enterTimer_;
+    std::function<void()> enter_; // until its surface has been seen
+    double enterDuration_ = 0;
+    int enterLooks_ = 0;
+    uint64_t framesBefore_ = 0;
 };
 
 // The output a panel is on: the named one, else the first

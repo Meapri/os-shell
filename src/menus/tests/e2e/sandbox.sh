@@ -9,7 +9,9 @@ here=$(dirname "$(realpath "$0")"); build=${BUILD:-$here/../../build}; out=$(rea
 uiui=${UIUI:-$HOME/Projects/uiui-linux}
 glass=${LUMEN_GLASS:-$HOME/.local/lib/lumen-glass.so} config=${LUMEN_CONFIG:-$HOME/.config/hypr/config/lumenglass.lua}
 ime=${HANUL_IME:-$HOME/.local/bin/hanul-ime} papers=${WALLPAPERS:-$here}
-[ $# -gt 0 ] || set -- typing control toasts contrast caret
+measure() { sed -n "s/.*constexpr int $1 = \([0-9]*\);.*/\1/p" "$here/../../../bar/include/os_shell/bar/bar_model.hpp"; }
+depth=$(($(measure kBarHeight) + $(measure kEdgeMargin))) end=$(measure kEndMargin) # what the panels stand beside
+[ $# -gt 0 ] || set -- typing start start-few start-task start-rest start-contrast start-contrast-light control control-rest control-lists control-edges session control-contrast toasts contrast caret
 mkdir -p "$out"
 inner='
 mkdir -p "$XDG_RUNTIME_DIR" ~/.local/state ~/.local/bin ~/.config/hypr/config ~/.config/gtk-3.0 ~/.local/lib /tmp/fake
@@ -38,7 +40,7 @@ for scene in "$@"; do
     --unshare-pid --unshare-ipc --unshare-net --die-with-parent --new-session --clearenv \
     --setenv PATH /tmp/fake:/usr/bin --setenv HOME /home/test --setenv USER "${DEMO_USER:-$USER}" --setenv LANG ko_KR.UTF-8 \
     --perms 0700 --dir /run/user/test --setenv XDG_RUNTIME_DIR /run/user/test \
-    --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 --setenv OS_SHELL_MENUS_SANDBOX 1 \
+    --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 --setenv OS_SHELL_MENUS_SANDBOX 1 --setenv BAR_DEPTH "$depth" --setenv BAR_END "$end" \
     --chdir /home/test dbus-run-session --config-file=/tmp/e2e/bus.conf -- bash -c "$inner" bash "$scene.sh" || code=1
 done
 exit $code

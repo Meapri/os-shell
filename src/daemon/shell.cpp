@@ -9,6 +9,7 @@
 
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <utility>
 
@@ -18,7 +19,7 @@ namespace {
 constexpr PanelId kPopups[] = {PanelId::StartMenu, PanelId::Launcher,    PanelId::ControlCenter, PanelId::QuickAgent,
                                PanelId::AgentHub,  PanelId::SessionMenu, PanelId::Overview,      PanelId::SpatialRing};
 // Toasts step aside by the control center's width and a gap
-constexpr int kControlCenterInset = 408;
+constexpr int kControlCenterInset = 372;
 
 constexpr unsigned bit(PanelId panel) { return 1u << unsigned(panel); }
 constexpr unsigned kFullScreen = bit(PanelId::Overview) | bit(PanelId::SpatialRing);
@@ -71,7 +72,15 @@ int Shell::run() {
     // WaylandApp::run(), with a look at the panels after each pass
     auto &loop = app_->loop();
     int code = 0;
-    loop.post([&] { reconcile(); });
+    loop.post([&] {
+        reconcile();
+        if (const char *runtime = std::getenv("XDG_RUNTIME_DIR"); runtime && *runtime) {
+            const std::string marker = std::string(runtime) + "/os-shell-reveal-on-start";
+            if (::unlink(marker.c_str()) == 0) {
+                revealDesktop();
+            }
+        }
+    });
     while (!loop.isQuitting()) {
         loop.iterate();
         reconcile();
@@ -82,6 +91,7 @@ int Shell::run() {
     }
 
     ipc_.reset();
+    revealFallback_.reset();
     catcher_.reset();
     panels_.reset();
     if (const auto issues = device_->validationIssueCount(); options_.validates) {
@@ -116,7 +126,8 @@ bool Shell::connect() {
         core::ShellCommands::Hooks{.quit = [this] { app_->quit(); },
                                    .reloadTheme = [this] { setAppearance(); },
                                    .isPanelOpen = [this](PanelId panel) { return isOpen(panel); },
-                                   .peekBar = [this](auto duration) { panels_->taskbar.peek(duration); }}
+                                   .peekBar = [this](auto duration) { panels_->taskbar.peek(duration); },
+                                   .revealDesktop = [this](bool prepareOnly) { revealDesktop(prepareOnly); }}
     );
     ipc_ = std::make_unique<core::IpcServer>(app_->loop(), [this](const std::vector<std::string> &words) {
         return words[0] == "status" ? core::IpcReply::success(status()) : commands_->run(words);
@@ -303,6 +314,27 @@ void Shell::setAppearance() {
     panels_->each([light](PanelInterface &panel) { panel.setAppearance(light); });
 }
 
+void Shell::revealDesktop(bool prepareOnly) {
+    if (!panels_) return;
+    if (!revealPrepared_) {
+        closeAllExcept({});
+        panels_->wallpaper.prepareUnlockReveal();
+        panels_->taskbar.prepareUnlockReveal();
+        revealPrepared_ = true;
+    }
+    if (prepareOnly) {
+        // Whoever asked may be gone before the lock opens: the desktop does not stay without its bar
+        constexpr auto kLongest = std::chrono::milliseconds(1500);
+        if (!revealFallback_) revealFallback_ = std::make_unique<uiui::wayland::Timer>(app_->loop(), [this] { revealDesktop(); });
+        revealFallback_->start(kLongest);
+        return;
+    }
+    if (revealFallback_) revealFallback_->stop();
+    revealPrepared_ = false;
+    panels_->wallpaper.playUnlockReveal();
+    panels_->taskbar.playUnlockReveal();
+}
+
 void Shell::openSettings() {
     // It is an ordinary window, and a popup would keep the keyboard from it
     closeAllExcept({});
@@ -335,6 +367,8 @@ std::string Shell::status() {
         entry.set("frames", int64_t(surface.stats().presents));
         entry.set("mapped", surface.isMapped());
         entry.set("glass", kGlass[int(surface.glass().state())]);
+        // The theme, or what the glass has behind it
+        entry.set("appearance", host->effectiveAppearance() == uiui::UserInterfaceStyle::Dark ? "dark" : "light");
         surfaces.set(name, std::move(entry));
     };
     auto &p = *panels_;

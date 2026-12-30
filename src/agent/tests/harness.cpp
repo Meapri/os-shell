@@ -81,12 +81,13 @@ int main(int argc, char **argv) {
                 q.activity.c_str(), q.notice.c_str(), q.answer.size()
             );
             const auto h = hub->snapshot();
+            const auto *shown = agent.task(h.taskId);
             std::printf(
                 "hub visible=%d onscreen=%d rows=%zu preview=%d previewframes=%llu text=[%s] preedit=[%s] "
-                "task=[%s] bytes=%zu spaces=",
+                "task=[%s] status=%s bytes=%zu spaces=",
                 h.visible, h.onScreen, h.rows, h.previewSpace,
                 static_cast<unsigned long long>(h.previewFrames), h.text.c_str(), h.preedit.c_str(),
-                h.taskId.c_str(), h.answer.size()
+                h.taskId.c_str(), shown ? shown->status.c_str() : "", h.answer.size()
             );
             for (const int space : h.spaces) {
                 std::printf("%d,", space);

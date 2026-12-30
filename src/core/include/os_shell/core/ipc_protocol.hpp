@@ -37,6 +37,7 @@ inline constexpr IpcCommand kIpcCommands[] = {
     {"openSpatialRing", 2, 2, "<x> <y>"},
     {"setSnapPreview", 1, 1, "<zone>"},
     {"peekBar", 0, 1, "[ms]"},
+    {"revealDesktop", 0, 1, "[prepare]"},
     {"toggleActiveFloat"},
     {"cycleWindowWidth"},
     {"parkActiveToBubble"},

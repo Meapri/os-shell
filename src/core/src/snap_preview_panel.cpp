@@ -1,205 +1,171 @@
 #include "os_shell/core/snap_preview_panel.hpp"
 
-#include <array>
+#include <algorithm>
 #include <cmath>
 
 namespace os_shell::core {
+
+uiui::Color support(bool light); // ui_helpers.cpp
+
 namespace {
 
+using uiui::wayland::Rect;
+using uiui::wayland::Size;
+
 struct Zone {
-    std::string_view name;
-    std::array<double, 4> box; // left, top, right and bottom as shares of the work area
-    const char *label;
+    std::string_view key;
+    double x0, y0, x1, y1;
 };
 
+// Opposing edges share a coordinate, including on an odd-sized work area.
 constexpr Zone kZones[] = {
-    {"maximize", {0, 0, 1, 1}, "최대화"},
-    {"left", {0, 0, 0.5, 1}, "왼쪽 절반"},
-    {"right", {0.5, 0, 1, 1}, "오른쪽 절반"},
-    {"top-left", {0, 0, 0.5, 0.5}, "왼쪽 위"},
-    {"top-right", {0.5, 0, 1, 0.5}, "오른쪽 위"},
-    {"bottom-left", {0, 0.5, 0.5, 1}, "왼쪽 아래"},
-    {"bottom-right", {0.5, 0.5, 1, 1}, "오른쪽 아래"},
-    {"center", {0.17, 0.13, 0.83, 0.87}, "가운데"},
+    {"left", 0, 0, .5, 1},
+    {"right", .5, 0, 1, 1},
+    {"top-left", 0, 0, .5, .5},
+    {"top-right", .5, 0, 1, .5},
+    {"bottom-left", 0, .5, .5, 1},
+    {"bottom-right", .5, .5, 1, 1},
+    {"center", .17, .13, .83, .87},
+    {"maximize", 0, 0, 1, 1},
+    {"bubble", 0, 0, 0, 0},
 };
-constexpr double kRadius = 14, kOutline = 2;
-constexpr double kBubbleWidth = 64, kBubbleHeight = 180, kBubbleGap = 8;
 
-const Zone *findZone(std::string_view name) {
-    if (name == "top") name = "maximize"; // older name
-    for (const Zone &zone : kZones) {
-        if (zone.name == name) return &zone;
+const Zone *findZone(std::string_view key) {
+    if (key == "top") key = "maximize";
+    for (const auto &zone : kZones) {
+        if (zone.key == key) return &zone;
     }
     return nullptr;
 }
 
+constexpr double kLine = 2, kPixel = 2.0 / 3, kInnerRadius = 20;
+
 } // namespace
 
-std::optional<uiui::wayland::Rect> snapZoneRect(
-    std::string_view name, uiui::wayland::Size output, os_services::Insets reserved, bool bubbleLeft
-) {
-    const double x = reserved.left, y = reserved.top;
-    const double width = output.width - reserved.left - reserved.right;
-    const double height = output.height - reserved.top - reserved.bottom;
-    if (width <= 0 || height <= 0) return std::nullopt;
+bool isSnapPreviewZone(std::string_view zone) { return zone == "none" || findZone(zone); }
+
+std::optional<Rect> snapZoneRect(std::string_view name, Size output, os_services::Insets insets, bool bubbleLeft) {
+    const auto *zone = findZone(name);
+    if (!zone || output.width <= 0 || output.height <= 0) return std::nullopt;
     if (name == "bubble") {
-        return uiui::wayland::Rect{
-            bubbleLeft ? x + kBubbleGap : x + width - kBubbleGap - kBubbleWidth,
-            std::round(y + (height - kBubbleHeight) / 2), kBubbleWidth, kBubbleHeight
-        };
+        const double width = std::min(64.0, output.width - 16.0);
+        const double height = std::min(180.0, output.height - 16.0);
+        if (width <= 0 || height <= 0) return std::nullopt;
+        return Rect{bubbleLeft ? 8 : output.width - 8 - width, (output.height - height) / 2, width, height};
     }
-    const Zone *zone = findZone(name);
-    if (!zone) return std::nullopt;
-    const auto round = [](double value) { return std::floor(value + 0.5); };
-    const double left = round(x + width * zone->box[0]), top = round(y + height * zone->box[1]);
-    const double right = round(x + width * zone->box[2]), bottom = round(y + height * zone->box[3]);
-    return uiui::wayland::Rect{left, top, right - left, bottom - top};
+    const double width = double(output.width) - insets.left - insets.right;
+    const double height = double(output.height) - insets.top - insets.bottom;
+    if (width <= 0 || height <= 0) return std::nullopt;
+    const auto x = [&](double f) { return insets.left + std::round(width * f); };
+    const auto y = [&](double f) { return insets.top + std::round(height * f); };
+    const double left = x(zone->x0), top = y(zone->y0);
+    const double right = x(zone->x1), bottom = y(zone->y1);
+    if (right <= left || bottom <= top) return std::nullopt;
+    return Rect{left, top, right - left, bottom - top};
 }
 
-bool isSnapPreviewZone(std::string_view zone) {
-    return zone == "none" || zone == "bubble" || findZone(zone);
-}
-
+// The outline of the place itself, to the pixel, and nothing in it: no glass, no tag, no travel from the last
+// zone. It ends exactly on the edge. The line lies on whatever the desktop shows there, so the opposite tone runs
+// along both its sides, one physical pixel wide.
 class SnapPreviewPanel::RootView final : public uiui::View {
 public:
-    std::shared_ptr<uiui::VisualEffectView> card = makeCompositorGlassCard(kRadius, uiui::GlassEffectStyle::Clear);
-    std::string zone = "none";
+    const Zone *zone = nullptr;
     os_services::Insets reserved;
     bool bubbleLeft = false;
 
-    static std::shared_ptr<RootView> create() {
-        auto view = std::make_shared<RootView>();
-        view->build();
-        return view;
+    void build() {
+        addSubview(ground_);
+        addSubview(line_);
     }
 
 protected:
     void layoutSubviews() override {
-        const auto size = bounds().size;
-        const auto rect =
-            snapZoneRect(zone, {int32_t(std::lround(size.width)), int32_t(std::lround(size.height))}, reserved, bubbleLeft);
-        card->setHidden(!rect);
+        View::layoutSubviews();
+        const auto [w, h] = bounds().size;
+        const auto rect = zone ? snapZoneRect(zone->key, {int(w), int(h)}, reserved, bubbleLeft) : std::nullopt;
+        ground_->setHidden(!rect);
+        line_->setHidden(!rect);
         if (!rect) return;
-        card->setFrame({rect->x, rect->y, rect->width, rect->height});
-        wash_->setFrame({0, 0, rect->width, rect->height});
-        edge_->setFrame({0, 0, rect->width, rect->height});
-
-        const Zone *named = findZone(zone);
-        chip_->setHidden(!named); // the bubble strip is too narrow for it
-        if (!named) return;
-        label_->setText(named->label);
-        const auto text = label_->intrinsicContentSize();
-        const double width = std::ceil(text.width) + 32, height = 32;
-        chip_->setFrame({std::floor((rect->width - width) / 2), std::floor((rect->height - height) / 2), width, height});
-        label_->setFrame({0, 0, width, height});
-        chipEdge_->setFrame({0, 0, width, height});
+        const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
+        const auto edge = [&](double x) { return std::round(x * scale) / scale; };
+        const double left = edge(rect->x), top = edge(rect->y);
+        const ipr::Rect box{left, top, edge(rect->x + rect->width) - left, edge(rect->y + rect->height) - top};
+        ground_->setFrame(box);
+        line_->setFrame({left + kPixel, top + kPixel, box.size.width - kPixel * 2, box.size.height - kPixel * 2});
     }
 
 private:
-    void build() {
-        setUserInteractionEnabled(false);
-        addSubview(card);
-        // Clear glass over a plain window is nearly invisible: a breath of accent and a crisp edge.
-        wash_->setBackgroundColor(ink([](bool light) {
-            return ShellPalette::accent(light).withAlphaComponent(light ? 0.10f : 0.14f);
-        }));
-        wash_->layer()->setCornerRadius(kRadius);
-        // Its own opaque plate keeps the label readable whatever is behind the glass.
-        chip_->setBackgroundColor(ink([](bool light) {
-            return light ? uiui::Color(1, 1, 1, 1) : uiui::Color(0.11f, 0.11f, 0.12f, 1);
-        }));
-        chip_->layer()->setCornerRadius(16);
-        chip_->addSubview(label_);
-        chip_->addSubview(chipEdge_);
-        for (const auto &view : std::initializer_list<std::shared_ptr<uiui::View>>{wash_, edge_, chip_}) {
-            card->contentView()->addSubview(view);
-        }
-    }
-
-    std::shared_ptr<uiui::View> wash_ = std::make_shared<uiui::View>();
-    std::shared_ptr<uiui::View> chip_ = std::make_shared<uiui::View>();
-    std::shared_ptr<OutlineView> edge_ = std::make_shared<OutlineView>(kRadius, kOutline, ink([](bool light) {
-        return ShellPalette::accent(light).withAlphaComponent(0.75f);
-    }));
-    std::shared_ptr<OutlineView> chipEdge_ = std::make_shared<OutlineView>(16, 1, ink(ShellPalette::hairline));
-    std::shared_ptr<uiui::Label> label_ =
-        makeLabel(13, uiui::FontWeight::Semibold, ShellPalette::inkPrimary, uiui::TextAlignment::Center);
+    const std::shared_ptr<OutlineView> line_ =
+        std::make_shared<OutlineView>(kInnerRadius + kLine, kLine, ink(ShellPalette::accent));
+    const std::shared_ptr<OutlineView> ground_ =
+        std::make_shared<OutlineView>(kInnerRadius + kLine + kPixel, kLine + kPixel * 2, ink(support));
 };
 
 SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context) {
     using namespace uiui::wayland;
-    host_ = uiui::LinuxHost::createPanel(
-        context.app,
-        {.nameSpace = "os-snap-preview",
-         .output = {},
-         .layer = Layer::Top,
-         .anchors = AnchorTop | AnchorBottom | AnchorLeft | AnchorRight,
-         .size = {0, 0},
-         .exclusiveZone = -1, // zones are measured from the output's edges; `reserved` holds the bar
-         .margins = {},
-         .keyboard = KeyboardInteractivity::None},
-        context.makeBackend(),
-        [this] {
-            root_ = RootView::create();
-            auto controller = std::make_shared<uiui::ViewController>();
-            controller->setView(root_);
-            return controller;
-        }
-    );
-    applyPanelProfile(*host_, root_->card, GlassProfile::Clear);
+    const LayerConfig config{
+        .nameSpace = "os-snap-preview",
+        .output = {},
+        .layer = Layer::Top,
+        .anchors = AnchorTop | AnchorBottom | AnchorLeft | AnchorRight,
+        .size = {},
+        .exclusiveZone = -1,
+        .margins = {},
+    };
+    host_ = uiui::LinuxHost::createPanel(context.app, config, context.makeBackend(), [this] {
+        root_ = std::make_shared<RootView>();
+        root_->build();
+        auto controller = std::make_shared<uiui::ViewController>();
+        controller->setView(root_);
+        return controller;
+    });
     host_->surface().setInputRegion(std::vector<Rect>{});
-    host_->setAppearance(context.uiStyle());
+    setAppearance(context.isLight());
 }
 
-SnapPreviewPanel::~SnapPreviewPanel() {
-    shutdown();
-}
+SnapPreviewPanel::~SnapPreviewPanel() { shutdown(); }
 
-void SnapPreviewPanel::setZone(const std::string &wanted) {
+void SnapPreviewPanel::setZone(const std::string &name) {
     if (!host_) return;
-    const std::string zone = isSnapPreviewZone(wanted) ? wanted : "none";
-    if (zone == zone_) return;
-    zone_ = zone;
-    if (zone == "none") {
+    const auto *next = findZone(name);
+    if (!next) {
+        zone_ = "none";
+        root_->zone = nullptr;
         host_->hide();
-        root_->zone = "none";
         return;
     }
     const auto *system = context_.services.system;
-    root_->bubbleLeft = system && system->barPrefs().edge == "right"; // where EdgeBubblesPanel is
-    root_->zone = zone;
+    const bool left = system && system->barPrefs().edge == "right";
+    auto config = host_->surface().layerConfig();
+    const auto *monitor = focusedMonitor(context_.services.hypr);
+    config.output = monitor ? monitor->name : "";
+    zone_ = name;
+    if (config == host_->surface().layerConfig() && root_->zone == next && root_->bubbleLeft == left && isVisible()) return;
+    host_->surface().setLayerConfig(config);
+    root_->zone = next;
+    root_->bubbleLeft = left;
     root_->setNeedsLayout();
-    const bool appears = !host_->isShown();
-    if (const auto *monitor = focusedMonitor(context_.services.hypr); monitor && appears) {
-        auto config = host_->surface().layerConfig();
-        config.output = monitor->name;
-        host_->surface().setLayerConfig(config);
-    }
-    uiui::View::performWithoutAnimation([&] { root_->card->setAlpha(appears ? 0 : 0.5); });
     host_->show();
-    uiui::View::animate(0.12, 0, uiui::AnimationCurve::EaseOut, [this] { root_->card->setAlpha(1); });
 }
 
-void SnapPreviewPanel::setReserved(os_services::Insets reserved) {
+void SnapPreviewPanel::setReserved(os_services::Insets insets) {
     if (!root_) return;
-    root_->reserved = reserved;
-    root_->setNeedsLayout();
+    root_->reserved = insets;
+    if (isVisible()) root_->setNeedsLayout();
 }
 
-void SnapPreviewPanel::setAppearance(bool lightMode) {
-    if (host_) host_->setAppearance(lightMode ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
+void SnapPreviewPanel::setAppearance(bool light) {
+    if (host_) host_->setAppearance(light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
 }
 
 void SnapPreviewPanel::setVisible(bool visible) {
     if (!visible) setZone("none");
 }
 
-bool SnapPreviewPanel::isVisible() const {
-    return host_ && host_->isShown();
-}
+bool SnapPreviewPanel::isVisible() const { return host_ && host_->isShown(); }
 
 void SnapPreviewPanel::shutdown() {
-    zone_ = "none";
+    setVisible(false);
     host_.reset();
     root_.reset();
 }

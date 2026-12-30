@@ -109,6 +109,18 @@ std::string activity(const AgentTask &task) {
     return result;
 }
 
+std::string progress(const AgentTask &task, int64_t nowMs) {
+    std::string result = statusLabel(task);
+    if (task.running()) {
+        const auto tool = oneLine(task.currentTool);
+        result = !tool.empty()         ? tool.substr(0, tool.find(" · ")) + " 실행 중"
+                 : task.output.empty() ? "생각하는 중"
+                                       : "생성 중";
+    }
+    const auto took = duration((task.running() ? nowMs : task.finishedAtMs) - task.createdAtMs);
+    return took.empty() ? result : result + " · " + took;
+}
+
 std::string relativeTime(int64_t thenMs, int64_t nowMs) {
     const int64_t minutes = (nowMs - thenMs) / 60'000;
     if (thenMs <= 0) {

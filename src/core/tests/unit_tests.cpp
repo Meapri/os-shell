@@ -125,6 +125,7 @@ struct FakeShell {
                 .reloadTheme = [this] { log.push_back("theme"); },
                 .isPanelOpen = [this](PanelId id) { return open.contains(id); },
                 .peekBar = [this](std::chrono::milliseconds ms) { log.push_back("peek " + std::to_string(ms.count())); },
+                .revealDesktop = [this](bool prepare) { log.push_back(prepare ? "prepare reveal" : "reveal"); },
             }
         );
         server = std::make_unique<IpcServer>(loop, [this](const auto &words) { return commands->run(words); });
@@ -181,6 +182,8 @@ TEST(ipc_every_command) {
         expect(std::string("setSnapPreview ") + zone, std::string("snap ") + zone);
     }
     expect("peekBar", "peek 2000");
+    expect("revealDesktop prepare", "prepare reveal");
+    expect("revealDesktop", "reveal");
     expect("volumeUp", "osd speaker.wave.2.fill 45");
     expect("volumeUp", "osd speaker.wave.2.fill 50");
     expect("volumeDown", "osd speaker.wave.2.fill 45");
@@ -517,6 +520,37 @@ TEST(silk) {
     std::vector<uint8_t> small(16);
     renderSilk(small, 100, 100, 400, true); // too small a buffer is left alone
     CHECK(small == std::vector<uint8_t>(16));
+}
+
+TEST(hud_ui_helpers) {
+    // Text veil resolves distinct dark obsidian-slate vs light porcelain frost fills with continuous corners
+    auto veil = makeTextVeil(24);
+    CHECK_EQ(veil->layer()->cornerRadius(), 24.0);
+    CHECK(veil->layer()->cornerCurve() == ipr::CornerCurve::Continuous);
+    uiui::TraitCollection lightTraits, darkTraits;
+    lightTraits.userInterfaceStyle = uiui::UserInterfaceStyle::Light;
+    darkTraits.userInterfaceStyle = uiui::UserInterfaceStyle::Dark;
+    const auto lightVeil = veil->backgroundColor().components(lightTraits);
+    const auto darkVeil = veil->backgroundColor().components(darkTraits);
+    CHECK(lightVeil.alpha >= 0.10f && lightVeil.alpha <= 0.14f);
+    CHECK(darkVeil.alpha >= 0.16f && darkVeil.alpha <= 0.22f);
+    CHECK(lightVeil.red > 0.9f && darkVeil.blue > darkVeil.red); // alabaster light, midnight-indigo dark
+
+    // PressableView keeps continuous radius, toggles lit state, and resets interaction transform cleanly
+    auto button = PressableView::create(12);
+    CHECK_EQ(button->layer()->cornerRadius(), 12.0);
+    CHECK(button->layer()->cornerCurve() == ipr::CornerCurve::Continuous);
+    button->setFill({
+        .rest = uiui::Color::clear(),
+        .hovered = uiui::Color(0.31f, 0.54f, 1.0f, 0.2f),
+        .pressed = uiui::Color(0.31f, 0.54f, 1.0f, 0.3f),
+    });
+    CHECK_EQ(button->backgroundColor().components(darkTraits).alpha, 0.0f);
+    button->setLit(true);
+    CHECK(button->backgroundColor().components(darkTraits).alpha > 0.15f);
+    button->resetInteraction();
+    CHECK(button->transform().isIdentity());
+    CHECK(!button->isHovered());
 }
 
 int main(int argc, char **argv) {

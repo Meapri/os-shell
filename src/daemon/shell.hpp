@@ -104,6 +104,7 @@ private:
     void willOpen(PanelId panel);
     void openSettings();
     void setAppearance();
+    void revealDesktop(bool prepareOnly = false);
     std::string status();
 
     const ShellOptions options_;
@@ -120,6 +121,8 @@ private:
     std::unique_ptr<core::IpcServer> ipc_;
     std::unique_ptr<Panels> panels_;
     std::unique_ptr<ClickCatcher> catcher_;
+    std::unique_ptr<uiui::wayland::Timer> revealFallback_;
+    bool revealPrepared_ = false;
     State state_;
 };
 

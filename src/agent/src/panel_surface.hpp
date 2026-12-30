@@ -1,106 +1,109 @@
-// A glass sheet on its own layer surface, with the opening and closing both agent panels share.
-//
-// The surface has a fixed size; only the sheet on it changes its height, and the rest neither shows nor takes
-// clicks. Closed, there is no swapchain, no keyboard and no wakeup.
 #pragma once
 
+#include "agent_logic.hpp"
+#include "os_services/paths.hpp"
 #include "os_shell/shell_context.hpp"
-
+#include "widgets.hpp"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
-#include "UiUiLinux/EventLoop.h"
-#include "UiUiLinux/LinuxTextField.h"
-#include "os_services/process.hpp"
-
-#include <functional>
-#include <memory>
-#include <string>
 
 namespace os_shell::agent {
 
-// A text field whose placeholder is readable over glass; the system's placeholder color is not.
-std::shared_ptr<uiui::LinuxTextField> makePromptField();
-
+// Both panels are one sheet of glass with this lifetime. Closed it holds no swapchain and no subscriptions,
+// and one that has never opened owns no views.
 class PanelSurface {
     public:
-    static constexpr double kCornerRadius = 24;
-
-    PanelSurface(ShellContext &context, uiui::wayland::LayerConfig config);
-    ~PanelSurface();
-    PanelSurface(const PanelSurface &) = delete;
-    PanelSurface &operator=(const PanelSurface &) = delete;
-
-    // Builds the panel's views into content(); runs once, before the first opening.
-    std::function<void()> build;
-    // Escape, before anything else sees it.
-    std::function<void()> onEscape;
-    // Every other key press. Returning true consumes it.
-    std::function<bool(const uiui::wayland::KeyInput &)> onKey;
-    // The surface is gone from the screen; `closed` says it was not told to.
-    std::function<void()> onHidden;
-
-    void open();
-    // Gives the keyboard back at once and fades out; or is gone at once.
-    void close(bool animated = true);
-
-    // Between open and close.
-    bool isOpen() const {
-        return open_;
-    }
-
-    // Also while fading out.
-    bool isOnScreen() const;
-
-    bool isBuilt() const {
-        return host_ != nullptr;
-    }
-
+    virtual ~PanelSurface();
+    void hide();
+    void shutdown();
     void setAppearance(bool light);
+    bool visible() const { return visible_; }
+    bool onScreen() const { return host_ && host_->surface().isMapped(); }
+    uint64_t presents() const;
 
-    // Where the panel's views go, clipped to the sheet.
-    const std::shared_ptr<uiui::View> &content() const {
-        return content_;
+    // How the sheet looks and comes in. Its content starts `travel` points off and the glass itself stays put.
+    struct Style {
+        double radius = 32;
+        double fieldSize = 18;
+        double enter = .16, leave = .11;
+        double travel = -6;
+    };
+
+    protected:
+    PanelSurface(ShellContext &context, Style style);
+    virtual void build() = 0;
+    virtual void refresh() = 0;
+    virtual void opened() {}
+    virtual void closing() {}
+    virtual bool key(const uiui::wayland::KeyInput &) { return false; }
+    virtual void submit() = 0;
+
+    bool prepare(uiui::wayland::LayerConfig config);
+    void show();
+    void update();
+    void transfer(Action openOther);
+    void resizeSheet(double height, bool animate = false);
+    void setDraft(const std::string &text);
+    // Places the field, its hint and the send button in an editor row of `parent`.
+    void placeEditor(const ViewPtr &parent, ipr::Rect frame);
+    void setHint(const std::string &text);
+    // The output's size in points.
+    uiui::wayland::Size outputSize() const;
+    void ask(os_services::AgentAsk question);
+    void cancelTask();
+    void copyAnswer();
+    void notify(std::string message);
+    void clearNotice();
+    void loadAnswer();
+    const os_services::AgentTask *task() const;
+    bool online() const { return service && service->online(); }
+
+    // Keep signal subscriptions scoped to visibility. An in-flight notification
+    // takes its own copy of the handler, hence the lifetime check as well.
+    template <typename... Ts, class F> void observe(os_services::Signal<Ts...> &signal, F handler) {
+        auto id = signal.connect([this, life = lifetime(), handler](Ts... args) {
+            if (!life.expired() && visible_) handler(args...);
+        });
+        disconnect_.push_back([&signal, id] { signal.disconnect(id); });
     }
+    std::weak_ptr<int> lifetime() const { return life_; }
 
-    void setSheetHeight(double height, bool animated);
-    double sheetHeight() const {
-        return sheetHeight_;
-    }
-
-    uiui::LinuxHost *host() const {
-        return host_.get();
-    }
-
-    // Ends the input method's syllable for good, so it does not turn up in what is typed next.
-    void resetComposition(uiui::LinuxTextField &field);
-
-    void copy(const std::string &text);
-    void pasteInto(const std::shared_ptr<uiui::LinuxTextField> &field);
+    ShellContext &ctx;
+    os_services::AgentService *service;
+    std::string taskId;
+    std::string notice;
+    bool asking = false;
+    std::shared_ptr<uiui::ViewController> root;
+    ViewPtr sheet;
+    std::shared_ptr<uiui::LinuxTextField> field;
+    std::shared_ptr<uiui::ActivityIndicatorView> spinner;
+    ButtonPtr send;
+    TextPtr hint;
+    double width = 0;
+    double maxHeight = 0;
 
     private:
-    struct ClipboardRunner;
+    void suspend();
+    void draftChanged();
+    void updateSend();
+    void finishHide();
+    bool handleKey(const uiui::wayland::KeyInput &event);
+    void copyText(std::string_view text);
+    void paste();
 
-    void create();
-    void finishClosing();
-    void fadeIn();
-    void applyInputRegion();
-    ClipboardRunner &ensureClipboard();
-
-    ShellContext &context_;
-    uiui::wayland::LayerConfig config_;
+    std::shared_ptr<int> life_ = std::make_shared<int>(0);
     std::unique_ptr<uiui::LinuxHost> host_;
-    std::shared_ptr<uiui::View> sheet_;
     std::shared_ptr<uiui::VisualEffectView> glass_;
-    std::shared_ptr<uiui::View> content_;
+    Style style_;
+    std::string sendState_;
     bool light_;
-    bool open_ = false;
-    double sheetHeight_;
-    // Decides when the fade is over: frames stop coming when the display sleeps.
-    std::unique_ptr<uiui::wayland::Timer> closing_;
-    std::unique_ptr<uiui::wayland::Timer> opening_;
-    uint64_t presentsBefore_ = 0;
-    int waits_ = 0;
-
-    std::unique_ptr<ClipboardRunner> clipboard_;
+    bool visible_ = false;
+    uint64_t frames_ = 0;
+    std::string loading_;
+    std::vector<Action> disconnect_;
+    std::unique_ptr<uiui::wayland::Timer> closeTimer_, noticeTimer_;
+    uiui::ViewAnimation fade_, resize_, travel_;
+    struct Clipboard;
+    std::unique_ptr<Clipboard> clipboard_;
 };
 
 } // namespace os_shell::agent

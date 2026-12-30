@@ -6,7 +6,8 @@
 
 namespace os_shell {
 
-// Win+Space: one field for arithmetic, open windows, apps and the agent. The card is as tall as its results.
+// Win+Space: one field for arithmetic, open windows, apps and the agent. Before anything is typed it holds the windows
+// used last, so Return goes back to the previous one. The card is as tall as what is on it.
 class LauncherPanel final : public PanelInterface {
 public:
     // Created hidden. `context` and what it points to must outlive the panel.

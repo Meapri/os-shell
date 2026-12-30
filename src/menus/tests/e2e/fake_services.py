@@ -19,6 +19,8 @@ class Blue(dbus.service.Object):
             dbus.ObjectPath("/org/bluez/hci0"): {"org.bluez.Adapter1": {"Powered": True}},
             dbus.ObjectPath("/org/bluez/hci0/dev"): {"org.bluez.Device1": {
                 "Address": "00:11:22:33:44:55", "Alias": "Galaxy Buds", "Icon": "audio-headset", "Connected": True, "Paired": True}},
+            dbus.ObjectPath("/org/bluez/hci0/keys"): {"org.bluez.Device1": {
+                "Address": "00:11:22:33:44:66", "Alias": "Magic Keyboard", "Icon": "input-keyboard", "Connected": False, "Paired": True}},
         }
 
 

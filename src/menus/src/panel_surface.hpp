@@ -1,4 +1,4 @@
-// What the menus have in common: a panel that fades in and out, and is off the screen when closed.
+// What the menus have in common: a panel that comes out of what opened it, and is off the screen when closed.
 #pragma once
 
 #include "os_shell/shell_context.hpp"
@@ -12,13 +12,19 @@
 
 namespace os_shell::menus {
 
+// How a panel appears and goes, in seconds
+struct Entrance {
+    double in = 0.20, out = 0.14;
+};
+
 class PanelSurface {
 public:
-    // `build` fills the view that fades. It runs once, from the constructor. Without `fades` the panel's
-    // content does its own appearing and disappearing.
+    // `build` fills the view that moves. It runs once, from the constructor. The panel grows out of the edge or the
+    // corner it is anchored to, and one without anchors out of its middle. All of it moves as one, so its cards of
+    // glass keep their distance. Without an entrance it is there at once.
     PanelSurface(
         ShellContext &context, uiui::wayland::LayerConfig config, const std::function<void(uiui::View &)> &build,
-        bool fades = true
+        std::optional<Entrance> entrance = Entrance{}
     );
     ~PanelSurface();
     PanelSurface(const PanelSurface &) = delete;
@@ -34,10 +40,10 @@ public:
     void setAppearance(bool light);
 
     void present();
-    // Gives up the keyboard and the pointer at once, fades out, and hides the surface, which frees its
+    // Gives up the keyboard and the pointer at once, goes, and hides the surface, which frees its
     // swapchain. `after` runs when the surface is gone and the compositor has moved the focus back.
     void dismiss(std::function<void()> after = {});
-    // Without the fade
+    // Right now, also with an entrance. Not from an event of the panel's own views.
     void hideNow();
     // Between present and dismiss
     bool isPresented() const { return presented_; }
@@ -57,6 +63,7 @@ public:
 private:
     void finishHiding();
     void resignField();
+    ipr::Transform3D away() const;
 
     ShellContext &context_;
     uiui::wayland::LayerConfig config_;
@@ -72,7 +79,7 @@ private:
     unsigned generation_ = 0;
     bool light_ = true;
     bool presented_ = false;
-    bool fades_;
+    std::optional<Entrance> entrance_;
 };
 
 } // namespace os_shell::menus

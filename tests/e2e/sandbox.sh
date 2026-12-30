@@ -15,8 +15,11 @@ mkdir -p "$out/sys/backlight/fake" "$out/sys/power_supply/BAT0" "$out/sys/power_
   cd "$out/sys/power_supply/BAT0"; for pair in type=Battery present=1 capacity=78 status=Discharging voltage_now=11500000 \
     power_now=8600000 energy_now=46000000 energy_full=59000000 energy_full_design=63000000; do echo "${pair#*=}" > "${pair%%=*}"; done
   cd ../AC; echo Mains > type; echo 0 > online )
-binds=(); for tool in os-settings os-agentd os-ctl os-bridge-mcp hanul-ime hanul-ctl; do
+settings=${OS_SETTINGS:-$local_/bin/os-settings} plugin=${LUMEN_GLASS:-$local_/lib/lumen-glass.so}
+binds=(); [ -x "$settings" ] && binds+=(--ro-bind "$settings" "$local_/bin/os-settings")
+for tool in os-agentd os-ctl os-bridge-mcp hanul-ime hanul-ctl; do
     [ -x "$local_/bin/$tool" ] && binds+=(--ro-bind "$local_/bin/$tool" "$local_/bin/$tool"); done
+lock=${OS_LOCK:-$local_/bin/os-lock}; [ -x "$lock" ] && binds+=(--ro-bind "$lock" "$local_/bin/os-lock")
 [ -n "${VK_LAYERS:-}" ] && binds+=(--ro-bind "$VK_LAYERS" /tmp/layers --setenv VK_LAYER_PATH /tmp/layers)
 inner='
 mkdir -p ~/.local/state ~/.config/os-agent ~/.config/gtk-3.0
@@ -53,11 +56,11 @@ exec timeout "${LIMIT:-170}" bwrap --ro-bind / / --dev /dev --dev-bind /dev/dri/
   --bind "$out/sys/backlight" /sys/class/backlight --bind "$out/sys/power_supply" /sys/class/power_supply \
   --ro-bind "$here" /tmp/e2e --ro-bind "$root/src/menus/tests/e2e" /tmp/menus-e2e --ro-bind "$root/src/agent/tests/e2e" /tmp/engine \
   --ro-bind "$helpers" /tmp/bin --ro-bind "$HOME/.config/hypr" /tmp/hypr \
-  --ro-bind "$local_/lib/lumen-glass.so" "$local_/lib/lumen-glass.so" \
+  --ro-bind "$plugin" "$local_/lib/lumen-glass.so" \
   --ro-bind "$shell" "$local_/bin/os-shell" --ro-bind "$ctl" "$local_/bin/os-shell-ctl" \
   --unshare-pid --unshare-ipc --unshare-net --die-with-parent --new-session --clearenv \
   --setenv PATH /tmp/fake/bin:/usr/bin:"$local_/bin" --setenv HOME "$HOME" --setenv USER "$USER" --setenv LANG ko_KR.UTF-8 --setenv TZ Asia/Seoul \
-  --setenv THEME "${THEME:-light}" --setenv AUTOHIDE "${AUTOHIDE:-false}" --setenv LANE "${LANE:-}" --setenv KEEP "${KEEP:-}" --setenv XDG_CURRENT_DESKTOP Hyprland \
+  --setenv THEME "${THEME:-light}" --setenv AUTOHIDE "${AUTOHIDE:-false}" --setenv LANE "${LANE:-}" --setenv EDGE "${EDGE:-}" --setenv KEEP "${KEEP:-}" --setenv XDG_CURRENT_DESKTOP Hyprland \
   --perms 0700 --dir /run/user/test --setenv XDG_RUNTIME_DIR /run/user/test \
   --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 "${binds[@]}" \
   --chdir "$HOME" dbus-run-session --config-file=/tmp/menus-e2e/bus.conf -- bash -c "$inner" bash "$scene"

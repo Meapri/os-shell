@@ -25,6 +25,9 @@ public:
         std::function<bool(PanelId)> isPanelOpen = {};
         // Reveals a hidden bar for this long
         std::function<void(std::chrono::milliseconds)> peekBar = {};
+        // The desktop comes up as the lock screen goes. With `prepare` it only gets ready, below the lock, so that
+        // everything is mapped and drawn when the lock opens.
+        std::function<void(bool prepare)> revealDesktop = {};
     };
 
     // The services and actions are read when a command runs, so they may be filled in later. Both have to

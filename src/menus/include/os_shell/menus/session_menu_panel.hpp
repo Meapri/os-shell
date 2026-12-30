@@ -6,7 +6,8 @@
 
 namespace os_shell {
 
-// Win+Alt+C: lock, suspend, log out, restart, power off. The last three ask for a second press.
+// Win+Alt+C: lock and suspend, and below a line log out, restart and power off, which end what is open and ask for a
+// second press. L, S, O, R and P or 1 to 5 choose them from the keyboard.
 class SessionMenuPanel final : public PanelInterface {
 public:
     // Created hidden. `context` and what it points to must outlive the panel.

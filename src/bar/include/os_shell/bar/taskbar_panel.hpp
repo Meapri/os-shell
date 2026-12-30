@@ -1,4 +1,4 @@
-// The taskbar: one glass bar docked to any edge of the screen, its reveal sensor and its menus.
+// The taskbar: cards of glass docked to any edge of the screen, its reveal sensor and its menus.
 #pragma once
 
 #include "os_shell/bar/bar_model.hpp"
@@ -32,6 +32,10 @@ class TaskbarPanel final : public PanelInterface {
     void setPanelOpen(PanelId panel, bool open);
     // Reveals the bar for a moment
     void peek(std::chrono::milliseconds duration = std::chrono::milliseconds(2000));
+    // The way from the lock screen to the desktop. `prepare` shows the bar with nothing on it yet, while the lock
+    // still covers it; `play` has it grow into place out of the middle of the screen.
+    void prepareUnlockReveal();
+    void playUnlockReveal();
 
     void openTrayMenu(const std::string &key);
     void closeMenus();

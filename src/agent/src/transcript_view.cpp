@@ -1,329 +1,176 @@
 #include "transcript_view.hpp"
 
-#include "widgets.hpp"
-
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace os_shell::agent {
-
 using namespace uiui;
+using Kind = TextBlock::Kind;
 
 namespace {
-constexpr double kOverscan = 240;
-constexpr double kScrollerGutter = 12;
-// A line is split here, so no label grows taller than a texture can be.
-constexpr size_t kLineBytes = 3000;
-// This close to the end counts as at the end.
-constexpr double kFollowSlack = 20;
-
-size_t splitPoint(std::string_view line) {
-    if (line.size() <= kLineBytes) {
-        return line.size();
-    }
-    if (const auto space = line.rfind(' ', kLineBytes); space != line.npos && space > kLineBytes / 2) {
-        return space + 1;
-    }
-    size_t end = kLineBytes;
-    while (end > 0 && (static_cast<unsigned char>(line[end]) & 0xC0) == 0x80) {
-        --end;
-    }
-    return end;
-}
+constexpr double kMaxWidth = 520;
+constexpr double kLine = 24, kCodeLine = 20;
+constexpr double kMarker = 20;
 } // namespace
 
-class TranscriptView::Delegate final : public ScrollViewDelegate {
-    public:
-    explicit Delegate(TranscriptView &owner) : owner_(owner) {}
-
-    void scrollViewDidScroll(ScrollView &scroll) override {
-        if (!owner_.moving_) {
-            owner_.follows_ = scroll.contentOffset().y >= scroll.maximumContentOffset().y - kFollowSlack;
-        }
-        owner_.showVisibleRows();
-    }
-
-    private:
-    TranscriptView &owner_;
-};
-
-std::shared_ptr<TranscriptView> TranscriptView::create(Style style) {
-    auto view = std::make_shared<TranscriptView>();
-    view->style_ = style;
-    view->scroll_ = std::make_shared<ScrollView>();
-    view->scroll_->setShowsHorizontalScrollIndicator(false);
-    view->scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
-    view->scroll_->setClipsToBounds(true);
-    view->delegate_ = std::make_shared<Delegate>(*view);
-    view->scroll_->setDelegate(view->delegate_);
-    view->ruler_ = std::make_shared<Label>();
-    view->ruler_->setNumberOfLines(0);
-    view->ruler_->setLineBreakMode(LineBreakMode::WordWrapping);
-    view->addSubview(view->scroll_);
-    return view;
+std::shared_ptr<TranscriptView> TranscriptView::create() {
+    auto document = std::make_shared<TranscriptView>();
+    document->scroll_ = std::make_shared<ScrollView>();
+    quiet(*document->scroll_);
+    document->scroll_->setDelegate(document);
+    document->ruler_ = makeLabel(font(15, FontWeight::Regular), ink::primary());
+    document->ruler_->setNumberOfLines(0);
+    return document;
 }
 
-void TranscriptView::show(const std::string &key, const std::string &text, bool live) {
-    // Trailing blank lines would scroll a short answer away.
-    std::string_view shown = text;
-    shown = shown.substr(0, shown.find_last_not_of(" \n\t\r") + 1);
-    const bool sameAnswer = key == stream_.key();
-    switch (stream_.sync(key, shown)) {
-        case StreamText::Change::None:
-            return;
-        case StreamText::Change::Appended:
-            truncateRows(rowsBeforeLastLine_);
-            rebuildFrom(lastLine_, inCodeBeforeLastLine_);
-            break;
-        case StreamText::Change::Replaced:
-            truncateRows(0);
-            rebuildFrom(0, false);
-            if (!sameAnswer) {
-                follows_ = live;
-                moving_ = true;
-                scroll_->setContentOffset({0, 0});
-                moving_ = false;
-            }
-            break;
-    }
-    contentDidChange();
-}
-
-void TranscriptView::setError(const std::string &error) {
-    if (error == error_) {
+void TranscriptView::measure(TextBlock block) {
+    if (block.kind == Kind::Space || block.kind == Kind::Rule) {
+        // Two blank lines are no wider a pause than one.
+        if (!rows_.empty()) bottom_ = std::max(bottom_, rows_.back().y + rows_.back().height + 12);
         return;
     }
-    error_ = error;
-    truncateRows(rowsBeforeLastLine_);
-    rebuildFrom(lastLine_, inCodeBeforeLastLine_);
-    contentDidChange();
-}
-
-void TranscriptView::scrollToEnd() {
-    follows_ = true;
-    contentDidChange();
-}
-
-void TranscriptView::clear() {
-    truncateRows(0);
-    stream_ = {};
-    error_.clear();
-    lastLine_ = rowsBeforeLastLine_ = 0;
-    inCodeBeforeLastLine_ = false;
-    contentDidChange();
-}
-
-size_t TranscriptView::liveLabels() const {
-    return size_t(std::ranges::count_if(rows_, [](const Row &row) { return row.label != nullptr; }));
-}
-
-void TranscriptView::layoutSubviews() {
-    View::layoutSubviews();
-    scroll_->setFrame(bounds());
-    if (width_ != bounds().size.width) {
-        width_ = bounds().size.width;
-        relayout();
-    }
-    contentDidChange();
-}
-
-void TranscriptView::rebuildFrom(size_t offset, bool inCode) {
-    const std::string_view text = stream_.text();
-    while (offset < text.size()) {
-        lastLine_ = offset;
-        rowsBeforeLastLine_ = rows_.size();
-        inCodeBeforeLastLine_ = inCode;
-        const auto newline = text.find('\n', offset);
-        const auto end = newline == text.npos ? text.size() : newline;
-        auto line = text.substr(offset, end - offset);
-        offset = end + 1;
-        do {
-            const auto length = splitPoint(line);
-            TextBlock block;
-            if (parseLine(line.substr(0, length), inCode, block)) {
-                appendRow(std::move(block));
-            }
-            line.remove_prefix(length);
-        } while (!line.empty());
-    }
-    if (!error_.empty()) {
-        TextBlock block;
-        block.spans.push_back({error_, false, false});
-        appendRow(std::move(block));
-        hasErrorRow_ = true;
-    }
-}
-
-void TranscriptView::appendRow(TextBlock block) {
+    const bool heading = block.kind == Kind::Heading;
+    const bool code = block.kind == Kind::Code;
     Row row;
-    row.block = std::move(block);
-    measure(row, contentHeight_);
-    contentHeight_ = row.y + row.height;
+    row.kind = block.kind;
+    if (heading && !rows_.empty()) bottom_ = std::max(bottom_, rows_.back().y + rows_.back().height + 20);
+    row.y = bottom_;
+    row.marker = std::move(block.marker);
+    if (code) row.inset = kMarker;
+    if (block.kind == Kind::Bullet) row.inset = kMarker * (block.level + 1);
+    const bool group = heading && block.level < 3;
+    const double size = group ? 18 : heading ? 16 : 15;
+    const double leading = group ? 26 : code ? kCodeLine : kLine;
+    for (const auto &span : block.spans) {
+        TextAttributes attributes;
+        attributes.font = span.code ? mono(code ? 13 : size - 1)
+                          : font(size, heading || span.bold ? FontWeight::Semibold : FontWeight::Regular);
+        attributes.foregroundColor = ink::primary();
+        ParagraphStyle style;
+        style.minimumLineHeight = leading;
+        style.lineBreakMode = code ? LineBreakMode::CharWrapping : LineBreakMode::WordWrapping;
+        attributes.paragraphStyle = style;
+        row.text.append(span.text, attributes);
+    }
+    ruler_->setAttributedText(row.text);
+    row.height = std::max(leading, std::ceil(ruler_->sizeThatFits({width_ - row.inset, 0}).height));
+    bottom_ += row.height + (heading ? 4 : 0);
     rows_.push_back(std::move(row));
 }
 
-Font TranscriptView::bodyFont(const TextBlock &block) const {
-    if (style_ == Style::Log) {
-        return font(12);
+void TranscriptView::parse() {
+    auto it = visible_.lower_bound(stableRows_);
+    while (it != visible_.end()) {
+        it->second->removeFromSuperview();
+        it = visible_.erase(it);
     }
-    switch (block.kind) {
-        case TextBlock::Kind::Heading:
-            return font(block.level <= 1 ? 18 : block.level == 2 ? 16.5 : 15, FontWeight::Semibold);
-        case TextBlock::Kind::Code:
-            return monospacedFont(12.5);
-        default:
-            return font(14.5);
-    }
-}
-
-double TranscriptView::indent(const TextBlock &block) const {
-    switch (block.kind) {
-        case TextBlock::Kind::Bullet:
-            return 18 + 16 * block.level;
-        case TextBlock::Kind::Code:
-            return 12;
-        default:
-            return 0;
-    }
-}
-
-AttributedString TranscriptView::attributed(const TextBlock &block) const {
-    AttributedString result;
-    const auto base = bodyFont(block);
-    for (const auto &span : block.spans) {
-        TextAttributes attributes;
-        attributes.font = span.code && block.kind != TextBlock::Kind::Code ? monospacedFont(base.pointSize() - 1.5)
-                          : span.bold                                      ? base.withWeight(FontWeight::Semibold)
-                                                                           : base;
-        attributes.foregroundColor = style_ == Style::Log ? ink::secondary() : ink::primary();
-        ParagraphStyle paragraph;
-        paragraph.lineBreakMode = LineBreakMode::WordWrapping;
-        paragraph.lineSpacing = style_ == Style::Log || block.kind == TextBlock::Kind::Code ? 1 : 4;
-        attributes.paragraphStyle = paragraph;
-        result.append(span.text, attributes);
-    }
-    return result;
-}
-
-void TranscriptView::measure(Row &row, double y) const {
-    const auto kind = row.block.kind;
-    const bool first = y == 0;
-    row.before = first                                                             ? 0
-                 : kind == TextBlock::Kind::Heading                                ? 8
-                 : style_ == Style::Answer && kind != TextBlock::Kind::Code        ? 3
-                                                                                   : 0;
-    row.y = y + row.before;
-    if (kind == TextBlock::Kind::Space) {
-        row.height = 7;
-        return;
-    }
-    if (kind == TextBlock::Kind::Rule) {
-        row.height = 13;
-        return;
-    }
-    const double width = std::max(40.0, width_ - kScrollerGutter - indent(row.block));
-    ruler_->setAttributedText(attributed(row.block));
-    row.height = std::ceil(ruler_->sizeThatFits({width, 1e6}).height) + (kind == TextBlock::Kind::Code ? 2 : 0);
-}
-
-void TranscriptView::relayout() {
-    contentHeight_ = 0;
-    for (auto &row : rows_) {
-        removeViews(row);
-        measure(row, contentHeight_);
-        contentHeight_ = row.y + row.height;
-    }
-}
-
-void TranscriptView::contentDidChange() {
-    const auto size = bounds().size;
-    if (size.width <= 0 || size.height <= 0) {
-        return;
-    }
-    moving_ = true;
-    scroll_->setContentSize({size.width, contentHeight_});
-    if (follows_ && !scroll_->isTracking()) {
-        scroll_->setContentOffset({0, std::max(0.0, std::ceil(contentHeight_ - size.height))});
-    }
-    moving_ = false;
-    showVisibleRows();
-}
-
-void TranscriptView::showVisibleRows() {
-    const double top = scroll_->contentOffset().y - kOverscan;
-    const double bottom = scroll_->contentOffset().y + bounds().size.height + kOverscan;
-    const double width = width_ - kScrollerGutter;
-    for (size_t index = 0; index < rows_.size(); ++index) {
-        auto &row = rows_[index];
-        const bool visible = row.y + row.height >= top && row.y <= bottom;
-        const auto kind = row.block.kind;
-        if (!visible) {
-            removeViews(row);
-            continue;
+    rows_.resize(stableRows_);
+    bottom_ = stableHeight_;
+    const std::string_view text = stream_.text();
+    bool inFence = stableFence_;
+    TextBlock code;
+    code.kind = Kind::Code;
+    const auto flush = [&] {
+        if (code.spans.empty()) return;
+        measure(std::move(code));
+        code = {};
+        code.kind = Kind::Code;
+    };
+    for (size_t start = stableBytes_; start < text.size();) {
+        const size_t end = text.find('\n', start);
+        TextBlock block;
+        if (parseLine(text.substr(start, end - start), inFence, block)) {
+            if (block.kind == Kind::Code) {
+                if (!code.spans.empty()) block.spans[0].text.insert(0, "\n");
+                code.spans.push_back(std::move(block.spans[0]));
+                // Bound the size of individual glyph textures for large listings.
+                if (code.spans.size() == 48) flush();
+            } else {
+                measure(std::move(block));
+            }
+        } else {
+            flush();
         }
-        if (row.label || row.decoration || kind == TextBlock::Kind::Space) {
-            continue;
-        }
-        if (kind == TextBlock::Kind::Rule) {
-            row.decoration = makeFill(ink::hairline());
-            place(*row.decoration, {0, row.y + 6, width, 1});
-            scroll_->addSubview(row.decoration);
-            continue;
-        }
-        if (kind == TextBlock::Kind::Code) {
-            // Neighbors join to one plate.
-            row.decoration = makeFill(ink::subtle());
-            place(*row.decoration, {0, row.y, width, row.height});
-            scroll_->addSubview(row.decoration);
-        }
-        const double x = indent(row.block);
-        row.label = std::make_shared<Label>();
-        row.label->setUserInteractionEnabled(false);
-        row.label->setNumberOfLines(0);
-        row.label->setLineBreakMode(LineBreakMode::WordWrapping);
-        row.label->setAttributedText(attributed(row.block));
-        if (hasErrorRow_ && index + 1 == rows_.size()) {
-            auto text = row.block.spans.front().text;
-            row.label->setFont(font(13.5, FontWeight::Medium));
-            row.label->setTextColor(ink::red());
-            row.label->setText(std::move(text));
-        }
-        place(*row.label, {x, row.y, width - x, row.height});
-        scroll_->addSubview(row.label);
-        if (!row.block.marker.empty()) {
-            row.marker = makeLabel(bodyFont(row.block), ink::muted(), row.block.marker);
-            const double line = std::ceil(row.marker->intrinsicContentSize().height);
-            place(*row.marker, {x - 18, row.y, 18, std::min(line, row.height)});
-            scroll_->addSubview(row.marker);
+        if (end == text.npos) break;
+        start = end + 1;
+        if (code.spans.empty()) {
+            stableBytes_ = start;
+            stableHeight_ = bottom_;
+            stableRows_ = rows_.size();
+            stableFence_ = inFence;
         }
     }
+    flush();
 }
 
-void TranscriptView::removeViews(Row &row) {
-    for (const auto &view : {std::static_pointer_cast<View>(row.label), row.decoration,
-                             std::static_pointer_cast<View>(row.marker)}) {
-        if (view) {
-            view->removeFromSuperview();
+ViewPtr TranscriptView::materialize(const Row &row) const {
+    auto group = place(scroll_, std::make_shared<View>(), {0, row.y, width_, row.height});
+    group->setUserInteractionEnabled(false);
+    if (!row.marker.empty()) {
+        auto marker = InkText::create(font(15), ink::primary(), row.marker);
+        place(group, marker, {row.inset - kMarker, 0, kMarker, kLine});
+    }
+    auto text = InkText::create(font(15, FontWeight::Regular), ink::primary());
+    text->setNumberOfLines(0);
+    text->setAttributedText(row.text);
+    place(group, text, {row.inset, 0, width_ - row.inset, row.height});
+    return group;
+}
+
+void TranscriptView::tile() {
+    const double top = scroll_->contentOffset().y - 48;
+    const double end = scroll_->contentOffset().y + scroll_->bounds().size.height + 48;
+    auto first = std::lower_bound(rows_.begin(), rows_.end(), top, [](const Row &row, double y) {
+        return row.y + row.height < y;
+    });
+    for (auto it = visible_.begin(); it != visible_.end();) {
+        const auto &row = rows_[it->first];
+        if (row.y + row.height < top || row.y > end) {
+            it->second->removeFromSuperview();
+            it = visible_.erase(it);
+        } else {
+            ++it;
         }
     }
-    row.label.reset();
-    row.decoration.reset();
-    row.marker.reset();
+    for (auto it = first; it != rows_.end() && it->y <= end; ++it) {
+        const auto index = size_t(it - rows_.begin());
+        if (!visible_.contains(index)) visible_.emplace(index, materialize(*it));
+    }
 }
 
-void TranscriptView::truncateRows(size_t count) {
-    hasErrorRow_ = false;
-    for (size_t index = count; index < rows_.size(); ++index) {
-        removeViews(rows_[index]);
+void TranscriptView::present(const std::string &id, std::string_view text, ipr::Rect frame) {
+    const auto change = stream_.sync(id, text);
+    const bool reset = change == StreamText::Change::Replaced || width_ != std::min(kMaxWidth, frame.size.width);
+    const auto bottom = scroll_->maximumContentOffset().y;
+    const auto y = scroll_->contentOffset().y;
+    const bool follow = !scroll_->isDragging() && bottom - y < 8;
+    layingOut_ = true;
+    scroll_->setFrame(frame);
+    if (reset) {
+        stableBytes_ = stableRows_ = 0;
+        stableHeight_ = 0;
+        stableFence_ = false;
     }
-    if (rows_.size() > count) {
-        rows_.resize(count);
-    }
-    contentHeight_ = rows_.empty() ? 0 : rows_.back().y + rows_.back().height;
-    if (count == 0) {
-        lastLine_ = rowsBeforeLastLine_ = 0;
-        inCodeBeforeLastLine_ = false;
-    }
+    width_ = std::min(kMaxWidth, frame.size.width);
+    if (reset || change != StreamText::Change::None) parse();
+    scroll_->setContentSize({frame.size.width, height()});
+    if (reset) scroll_->setContentOffset(scroll_->minimumContentOffset());
+    else if (follow && change == StreamText::Change::Appended)
+        scroll_->setContentOffset(scroll_->maximumContentOffset());
+    layingOut_ = false;
+    tile();
+}
+
+void TranscriptView::page(int direction) {
+    const double step = std::max(20., scroll_->bounds().size.height - 36);
+    const double y = std::clamp(scroll_->contentOffset().y + direction * step,
+                                scroll_->minimumContentOffset().y, scroll_->maximumContentOffset().y);
+    scroll_->setContentOffset({0, y}, true);
+}
+
+void TranscriptView::scrollViewDidScroll(ScrollView &) {
+    if (!layingOut_) tile();
 }
 
 } // namespace os_shell::agent

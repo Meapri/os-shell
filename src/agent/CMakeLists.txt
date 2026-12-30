@@ -16,6 +16,8 @@ add_library(os_shell_agent STATIC
     src/panel_surface.cpp
     src/quick_agent_panel.cpp
     src/rgba_image.cpp
+    src/task_rail.cpp
+    src/tool_list.cpp
     src/transcript_view.cpp
     src/widgets.cpp
 )

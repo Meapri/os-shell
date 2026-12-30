@@ -34,13 +34,12 @@ struct PointD {
 enum class BarEdge { Bottom, Top, Left, Right };
 BarEdge parseEdge(std::string_view name); // anything unknown is the bottom
 
-inline constexpr int kBarHeight = 48;     // docked to the top or bottom
-inline constexpr int kRailWidth = 56;     // docked to a side
-inline constexpr int kEdgeMargin = 8;     // to the edge it is docked to
+inline constexpr int kBarHeight = 40;     // docked to the top or bottom
+inline constexpr int kRailWidth = 44;     // docked to a side
+inline constexpr int kEdgeMargin = 6;     // to the edge it is docked to
 inline constexpr int kEndMargin = 12;     // to the screen's other two edges
 // How far a shown bar reaches into the screen, which is also what one that stays reserves. The menus use it too.
 constexpr int barDepth(bool vertical) { return kEdgeMargin + (vertical ? kRailWidth : kBarHeight); }
-inline constexpr int kBarCornerRadius = 18;
 inline constexpr int kSensorThickness = 4;
 
 struct BarGeometry {
@@ -84,7 +83,7 @@ bool barShouldShow(const VisibilityInputs &inputs);
 // To the next full minute. Never zero.
 std::chrono::nanoseconds untilNextMinute(const std::tm &local, long nanoseconds);
 std::string clockTime(const std::tm &local); // "오후 3:07"
-std::string clockDate(const std::tm &local); // "2026-12-30"
+std::string clockDate(const std::tm &local); // "12월 30일 (수)"
 
 // ---- Apps ----
 
@@ -167,7 +166,7 @@ PointD popupOrigin(BarEdge edge, const RectD &anchor, SizeD size, SizeD output);
 enum class RingAction { SnapLeft, SnapRight, Maximize, ToggleFloating, Park, AskAgent, Close, Cancel };
 inline constexpr int kRingSectors = 8;
 inline constexpr double kRingRadius = 156;      // of the glass
-inline constexpr double kRingHub = 38;          // of the hub, which cancels
+inline constexpr double kRingHub = 40;          // of the hub, which cancels
 inline constexpr double kRingItemRadius = 104;  // where a sector's label sits
 inline constexpr double kRingScreenMargin = 12;
 
