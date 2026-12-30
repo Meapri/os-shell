@@ -1,0 +1,406 @@
+// What needs neither a compositor nor a GPU: the bar's decisions and the image bridge.
+#include "check.hpp"
+#include "os_shell/bar/bar_model.hpp"
+#include "ui.hpp"
+
+#include <cmath>
+#include <set>
+
+using namespace os_shell::bar;
+using os_services::HyprWindow;
+using os_services::MenuItem;
+
+namespace {
+std::tm at(int hour, int minute, int second) {
+    std::tm t{};
+    t.tm_year = 126;
+    t.tm_mon = 11;
+    t.tm_mday = 30;
+    t.tm_hour = hour;
+    t.tm_min = minute;
+    t.tm_sec = second;
+    return t;
+}
+HyprWindow window(std::string address, std::string appClass, int workspace = 1, int history = 5) {
+    HyprWindow w;
+    w.address = std::move(address);
+    w.appClass = std::move(appClass);
+    w.title = w.appClass + " title";
+    w.workspaceId = workspace;
+    w.workspaceName = std::to_string(workspace);
+    w.focusHistoryId = history;
+    return w;
+}
+HyprWindow parked(std::string address, std::string appClass) {
+    HyprWindow w = window(std::move(address), std::move(appClass), -98, 0);
+    w.workspaceName = "special:bubble";
+    return w;
+}
+MenuItem item(int id, std::string label) {
+    MenuItem i;
+    i.id = id;
+    i.label = std::move(label);
+    return i;
+}
+MenuItem separator() {
+    MenuItem i;
+    i.separator = true;
+    return i;
+}
+std::optional<AppRef> lookup(std::string_view name) {
+    if (name == "firefox" || name == "Navigator") {
+        return AppRef{"firefox", "Firefox"};
+    }
+    if (name == "kitty") {
+        return AppRef{"kitty", "kitty"};
+    }
+    return std::nullopt;
+}
+constexpr SizeD kScreen{1280, 800};
+} // namespace
+
+TEST(clock_wakes_on_the_minute) {
+    using namespace std::chrono_literals;
+    CHECK(untilNextMinute(at(9, 0, 0), 0) == 60s);
+    CHECK(untilNextMinute(at(9, 0, 59), 0) == 1s);
+    CHECK(untilNextMinute(at(9, 0, 30), 250'000'000) == 29'750ms);
+    CHECK(untilNextMinute(at(9, 0, 59), 999'999'999) >= 1ns);
+    CHECK(untilNextMinute(at(9, 0, 60), 0) > 0ns); // a leap second
+    // From anywhere within a minute, the timer lands on the next one
+    for (int second = 0; second < 60; ++second) {
+        CHECK(untilNextMinute(at(1, 2, second), 500'000'000) + std::chrono::seconds(second) + 500ms == 60s);
+    }
+}
+
+TEST(clock_text) {
+    CHECK_EQ(clockTime(at(0, 5, 0)), "오전 12:05");
+    CHECK_EQ(clockTime(at(9, 41, 0)), "오전 9:41");
+    CHECK_EQ(clockTime(at(12, 0, 0)), "오후 12:00");
+    CHECK_EQ(clockTime(at(23, 59, 0)), "오후 11:59");
+    CHECK_EQ(clockDate(at(0, 0, 0)), "2026-12-30");
+}
+
+TEST(geometry_of_all_edges) {
+    for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
+        const auto g = barGeometry(edge, true, kScreen);
+        CHECK_EQ(g.vertical, edge == BarEdge::Left || edge == BarEdge::Right);
+        CHECK_EQ(g.thickness, g.vertical ? 56 : 48);
+        CHECK_EQ(g.length(), g.vertical ? 800 - 24.0 : 1280 - 24.0);
+        // Where the bar is on the screen
+        const RectD bar{g.surfaceOrigin.x + g.bar.x, g.surfaceOrigin.y + g.bar.y, g.bar.width, g.bar.height};
+        CHECK_EQ(edge == BarEdge::Bottom  ? 800 - bar.bottom()
+                 : edge == BarEdge::Top   ? bar.y
+                 : edge == BarEdge::Left  ? bar.x
+                                          : 1280 - bar.right(), 8.0);
+        CHECK_EQ(g.vertical ? bar.y : bar.x, 12.0);
+        // A pointer thrown at the edge is on the bar
+        const RectD input{g.surfaceOrigin.x + g.input.x, g.surfaceOrigin.y + g.input.y, g.input.width, g.input.height};
+        CHECK_EQ(edge == BarEdge::Bottom  ? 800 - input.bottom()
+                 : edge == BarEdge::Top   ? input.y
+                 : edge == BarEdge::Left  ? input.x
+                                          : 1280 - input.right(), 0.0);
+        // Hidden, nothing of it is left on the screen
+        const auto away = g.hiddenOffset();
+        const RectD gone{bar.x + away.x, bar.y + away.y, bar.width, bar.height};
+        CHECK(gone.y >= 800 || gone.bottom() <= 0 || gone.right() <= 0 || gone.x >= 1280);
+    }
+    CHECK(parseEdge("top") == BarEdge::Top);
+    CHECK(parseEdge("left") == BarEdge::Left);
+    CHECK(parseEdge("right") == BarEdge::Right);
+    CHECK(parseEdge("bottom") == BarEdge::Bottom);
+    CHECK(parseEdge("nonsense") == BarEdge::Bottom);
+}
+
+TEST(reserved_insets) {
+    for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
+        const auto hides = barGeometry(edge, true, kScreen);
+        CHECK_EQ(hides.reserved.left + hides.reserved.top + hides.reserved.right + hides.reserved.bottom, 0);
+        CHECK_EQ(hides.exclusiveZone, -1);
+        const auto stays = barGeometry(edge, false, kScreen);
+        const int depth = stays.vertical ? 64 : 56;
+        CHECK_EQ(stays.exclusiveZone, depth);
+        CHECK_EQ(stays.reserved.bottom, edge == BarEdge::Bottom ? depth : 0);
+        CHECK_EQ(stays.reserved.top, edge == BarEdge::Top ? depth : 0);
+        CHECK_EQ(stays.reserved.left, edge == BarEdge::Left ? depth : 0);
+        CHECK_EQ(stays.reserved.right, edge == BarEdge::Right ? depth : 0);
+    }
+    const auto bottom = sensorGeometry(BarEdge::Bottom, kScreen), left = sensorGeometry(BarEdge::Left, kScreen);
+    CHECK_EQ(bottom.height, 4);
+    CHECK_EQ(left.width, 4);
+    CHECK(bottom.width < 1280 && left.height < 800);
+}
+
+TEST(auto_hide) {
+    VisibilityInputs in;
+    CHECK(barShouldShow(in)); // an empty desktop
+    in.workspaceHasWindows = true;
+    CHECK(!barShouldShow(in));
+    for (bool VisibilityInputs::*keeps : {&VisibilityInputs::popupOpen, &VisibilityInputs::pointerOnBar, &VisibilityInputs::grace}) {
+        auto held = in;
+        held.*keeps = true;
+        CHECK(barShouldShow(held));
+        held.enabled = false;
+        CHECK(!barShouldShow(held));
+    }
+    in.autoHide = false;
+    CHECK(barShouldShow(in));
+}
+
+TEST(windows_group_by_app) {
+    const std::vector<AppRef> pins{{"firefox", "Firefox"}, {"nautilus", "Files"}, {"firefox", "Firefox"}};
+    const std::vector<HyprWindow> windows{
+        window("a", "firefox", 1, 3), window("b", "kitty", 2, 0), window("c", "Navigator", 3, 1),
+        window("d", "unknown", 1, 4), window("e", "unknown", 2, 2), window("f", "kitty", 91, 6),
+    };
+    const auto groups = groupApps(pins, windows, "b", lookup);
+    REQUIRE(groups.size() == 4);
+    CHECK_EQ(groups[0].key, "firefox"); // both classes, under the pin
+    CHECK_EQ(groups[0].windows.size(), 2u);
+    CHECK_EQ(groups[0].primaryWindow, "c"); // used last
+    CHECK(groups[0].pinned && !groups[0].focused());
+    CHECK(!groups[1].running());
+    CHECK_EQ(groups[2].key, "kitty"); // the one on the Agent Space does not count
+    CHECK_EQ(groups[2].windows.size(), 1u);
+    CHECK_EQ(groups[2].focusedWindow, "b");
+    CHECK_EQ(groups[3].key, "class:unknown");
+    CHECK_EQ(groups[3].windows.size(), 2u);
+    CHECK_EQ(groups[3].primaryWindow, "e");
+    std::set<std::string> keys;
+    for (const auto &group : groups) {
+        CHECK(keys.insert(group.key).second);
+    }
+    CHECK(groups == groupApps(pins, windows, "b", lookup));
+}
+
+TEST(parked_windows) {
+    const std::vector<HyprWindow> windows{parked("p", "firefox"), parked("q", "kitty"), window("a", "firefox", 1, 7)};
+    const auto groups = groupApps({{"firefox", "Firefox"}}, windows, "", lookup);
+    REQUIRE(groups.size() == 1); // kitty is a bubble only
+    CHECK_EQ(groups[0].windows.size(), 2u);
+    CHECK_EQ(groups[0].primaryWindow, "a"); // the parked one only without others
+}
+
+TEST(clicking_an_app) {
+    const std::vector<HyprWindow> windows{window("a", "firefox"), window("b", "firefox"), parked("p", "firefox")};
+    const auto click = [&](std::string_view active, std::vector<HyprWindow> all) {
+        return clickApp(groupApps({{"firefox", "Firefox"}}, all, active, lookup)[0], all);
+    };
+    CHECK(click("", {}) == (AppClick{AppClick::Kind::Launch, {}}));
+    CHECK(click("", {windows[0]}) == (AppClick{AppClick::Kind::Focus, "a"}));
+    CHECK(click("a", {windows[0]}) == (AppClick{AppClick::Kind::Park, "a"}));
+    CHECK(click("a", windows) == (AppClick{AppClick::Kind::Focus, "b"}));
+    CHECK(click("b", windows) == (AppClick{AppClick::Kind::Focus, "a"})); // around, past the parked one
+    CHECK(click("a", {windows[0], windows[2]}) == (AppClick{AppClick::Kind::Focus, "p"}));
+}
+
+TEST(tiles_share_the_room) {
+    auto fit = fitTiles(440, 8, 44, 34);
+    CHECK(fit.slot == 44 && fit.visible == 8 && !fit.overflow);
+    fit = fitTiles(300, 8, 44, 34);
+    CHECK(fit.slot == 37 && fit.visible == 8 && !fit.overflow);
+    fit = fitTiles(200, 8, 44, 34);
+    CHECK(fit.slot == 34 && fit.visible == 4 && fit.overflow);
+    CHECK(fitTiles(10, 3, 44, 34).visible == 0);
+    CHECK(fitTiles(100, 0, 44, 34).visible == 0);
+    for (int room = 0; room < 600; room += 7) {
+        const auto any = fitTiles(room, 9, 44, 34);
+        CHECK(double(any.visible + any.overflow) * any.slot <= room);
+    }
+}
+
+TEST(menu_tree) {
+    MenuItem root;
+    root.children = {separator(), item(1, "Open"), separator(), separator(), item(2, "Hidden"), item(3, "Sync"), item(4, "More"), separator()};
+    root.children[4].visible = false;
+    root.children[5].toggle = MenuItem::Toggle::Check;
+    root.children[5].checked = true;
+    root.children[6].children = {item(40, "Deep"), item(41, "Off")};
+    root.children[6].children[1].enabled = false;
+
+    const auto rows = menuRows(root);
+    REQUIRE(rows.size() == 4); // Open, one line, Sync, More
+    CHECK_EQ(rows[0].id, 1);
+    CHECK(rows[1].kind == MenuRow::Kind::Separator);
+    CHECK(rows[2].checked);
+    CHECK(rows[3].submenu && !rows[2].submenu);
+    CHECK_EQ(menuHeight(rows), 3 * 30 + 9.0);
+
+    const auto *level = menuLevel(root, {4});
+    REQUIRE(level != nullptr);
+    const auto deep = menuRows(*level, "More");
+    REQUIRE(deep.size() == 3);
+    CHECK(deep[0].kind == MenuRow::Kind::Back && deep[0].label == "More");
+    CHECK(!deep[2].selectable());
+    CHECK(menuLevel(root, {}) == &root);
+    CHECK(menuLevel(root, {99}) == nullptr);
+    CHECK(menuLevel(root, {4, 99}) == nullptr);
+
+    CHECK_EQ(stepMenuRow(rows, -1, 1), 0);
+    CHECK_EQ(stepMenuRow(rows, 0, 1), 2); // over the line
+    CHECK_EQ(stepMenuRow(rows, 3, 1), 0);
+    CHECK_EQ(stepMenuRow(rows, -1, -1), 3);
+    CHECK_EQ(stepMenuRow(deep, 1, 1), 0);
+    CHECK_EQ(stepMenuRow({}, -1, 1), -1);
+}
+
+TEST(popups_stay_on_screen) {
+    const SizeD size{200, 300};
+    CHECK(popupOrigin(BarEdge::Bottom, {600, 744, 40, 48}, size, kScreen) == (PointD{520, 436}));
+    CHECK(popupOrigin(BarEdge::Top, {600, 8, 40, 48}, size, kScreen) == (PointD{520, 64}));
+    CHECK(popupOrigin(BarEdge::Left, {8, 380, 56, 40}, size, kScreen) == (PointD{72, 250}));
+    CHECK(popupOrigin(BarEdge::Right, {1216, 380, 56, 40}, size, kScreen) == (PointD{1008, 250}));
+    for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
+        for (double x = 0; x < 1280; x += 160) {
+            for (double y = 0; y < 800; y += 100) {
+                const auto at = popupOrigin(edge, {x, y, 30, 30}, size, kScreen);
+                CHECK(at.x >= 12 && at.y >= 12 && at.x + 200 <= 1268 && at.y + 300 <= 788);
+            }
+        }
+    }
+}
+
+TEST(popups_stay_off_the_bar) {
+    for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
+        for (const bool autoHide : {true, false}) {
+            const auto g = barGeometry(edge, autoHide, kScreen);
+            const RectD bar{g.surfaceOrigin.x + g.bar.x, g.surfaceOrigin.y + g.bar.y, g.bar.width, g.bar.height};
+            // Tiles and tray icons are as deep as the bar. The tallest menu there is: MenuPopup::rebuild.
+            for (const double along : {0.0, 300.0, g.length() - 40}) {
+                for (const SizeD size : {SizeD{184, 90}, SizeD{340, 800 - 2 * kEdgeMargin - 80}}) {
+                    const RectD tile = g.vertical ? RectD{bar.x, bar.y + along, bar.width, 40} : RectD{bar.x + along, bar.y, 40, bar.height};
+                    const auto at = popupOrigin(edge, tile, size, kScreen);
+                    CHECK_EQ(edge == BarEdge::Bottom  ? bar.y - (at.y + size.height)
+                             : edge == BarEdge::Top   ? at.y - bar.bottom()
+                             : edge == BarEdge::Left  ? at.x - bar.right()
+                                                      : bar.x - (at.x + size.width), 8.0);
+                }
+            }
+        }
+    }
+}
+
+TEST(ring) {
+    CHECK(ringAction(ringSector(0, -100)) == RingAction::Maximize);
+    CHECK(ringAction(ringSector(100, 0)) == RingAction::SnapRight);
+    CHECK(ringAction(ringSector(0, 100)) == RingAction::AskAgent);
+    CHECK(ringAction(ringSector(-100, 0)) == RingAction::SnapLeft);
+    CHECK_EQ(ringSector(0, 10), -1);
+    CHECK_EQ(ringSector(0, 400), -1);
+    std::set<RingAction> all;
+    for (int sector = 0; sector < kRingSectors; ++sector) {
+        all.insert(ringAction(sector));
+        CHECK_EQ(ringSector(ringAction(sector)), sector);
+        const double turn = sector * 2 * 3.14159265358979 / kRingSectors;
+        CHECK_EQ(ringSector(std::sin(turn) * 100, -std::cos(turn) * 100), sector);
+    }
+    CHECK_EQ(all.size(), 8u);
+    CHECK(ringAction(turnRing(-1, Arrow::Left)) == RingAction::SnapLeft);
+    CHECK_EQ(turnRing(0, Arrow::Right), 1);
+    CHECK_EQ(turnRing(1, Arrow::Right), 2);
+    CHECK_EQ(turnRing(0, Arrow::Left), 7);
+    CHECK_EQ(turnRing(0, Arrow::Down), 4);
+    for (const PointD at : {PointD{0, 0}, PointD{1280, 800}, PointD{0, 800}, PointD{640, 400}}) {
+        const auto center = ringCenter(at, kScreen);
+        CHECK(center.x >= 168 && center.y >= 168 && center.x <= 1112 && center.y <= 632);
+    }
+    CHECK(ringCenter({}, kScreen) == (PointD{640, 400}));
+    CHECK(ringActionNeedsWindow(RingAction::Close) && !ringActionNeedsWindow(RingAction::AskAgent));
+}
+
+TEST(overview_grid) {
+    const SizeD room{1180, 560};
+    for (size_t count : {1, 2, 3, 5, 8, 12, 40}) {
+        const auto fit = fitGrid(count, room, 0.6, 44, 16);
+        CHECK(fit.columns >= 1 && size_t(fit.columns * fit.rows) >= count);
+        CHECK(fit.scrolls == (fit.height > room.height));
+        RectD last{};
+        for (size_t index = 0; index < count; ++index) {
+            const auto tile = gridTile(fit, index, count, room, 16);
+            CHECK(tile.x >= 0 && tile.right() <= room.width + 0.5);
+            CHECK(index == 0 || tile.x >= last.right() + 16 || tile.y >= last.bottom() + 16);
+            last = tile;
+        }
+    }
+    CHECK_EQ(fitGrid(0, room, 0.6, 44, 16).rows, 0);
+
+    const std::vector<HyprWindow> windows{parked("p", "x"), window("b", "x", 3), window("a", "x", 1), window("c", "x", 3)};
+    const auto all = overviewWindows(windows, true, 1);
+    REQUIRE(all.size() == 4);
+    CHECK_EQ(all[0]->address, "a");
+    CHECK_EQ(all[1]->address, "b");
+    CHECK_EQ(all[3]->address, "p");
+    CHECK_EQ(overviewWindows(windows, false, 3).size(), 2u);
+    CHECK_EQ(workspaceBadge(windows[0]), "버블");
+    CHECK_EQ(workspaceBadge(windows[1]), "공간 3");
+    CHECK_EQ(workspaceBadge(window("z", "x", 92)), "에이전트 3");
+}
+
+TEST(window_state) {
+    os_services::HyprMonitor monitor;
+    monitor.width = 1920;
+    monitor.height = 1200;
+    monitor.scale = 1.5;
+    auto w = window("a", "x");
+    CHECK_EQ(stateBadge(w, &monitor), "");
+    w.floating = true;
+    w.x = 200, w.y = 100, w.width = 700, w.height = 500;
+    CHECK_EQ(stateBadge(w, &monitor), "플로팅");
+    CHECK_EQ(stateBadge(w, nullptr), "플로팅");
+    w.x = 8, w.y = 8, w.width = 628, w.height = 784;
+    CHECK_EQ(stateBadge(w, &monitor), "반분할");
+    w.x = 644, w.y = 404, w.height = 388;
+    CHECK_EQ(stateBadge(w, &monitor), "4분할");
+    w.maximized = true;
+    CHECK_EQ(stateBadge(w, &monitor), "최대화");
+    w.fullscreen = true;
+    CHECK_EQ(stateBadge(w, &monitor), "전체 화면");
+}
+
+TEST(monograms) {
+    CHECK_EQ(monogram("firefox"), "F");
+    CHECK_EQ(monogram("한글"), "한");
+    CHECK_EQ(monogram(""), "?");
+}
+
+TEST(image_bridge) {
+    auto picture = std::make_shared<os_services::RgbaImage>();
+    picture->width = 2;
+    picture->height = 1;
+    picture->premultiplied = false;
+    picture->pixels = {255, 0, 0, 255, 0, 0, 255, 128};
+    const auto image = ui::toImage(picture, 2);
+    REQUIRE(image != nullptr);
+    CHECK_EQ(image->size().width, 1.0);
+    CHECK_EQ(image->size().height, 0.5);
+    std::vector<uint8_t> pixels;
+    // Into a larger texture, as the renderer does when it rounds up
+    REQUIRE(ui::rasterizeForTest(picture, 4, 2, {2, 1}, pixels));
+    REQUIRE(pixels.size() == 32);
+    CHECK(pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 255 && pixels[3] == 255);     // BGRA
+    CHECK(pixels[4] == 128 && pixels[5] == 0 && pixels[6] == 0 && pixels[7] == 128);     // premultiplied
+    CHECK(pixels[8] == 0 && pixels[11] == 0 && pixels[16] == 0 && pixels[19] == 0);      // nothing beyond
+    CHECK(ui::toImage(nullptr, 1) == nullptr);
+    picture->pixels.resize(3);
+    CHECK(ui::toImage(picture, 1) == nullptr);
+}
+
+TEST(gray_icons_take_the_tint) {
+    os_services::RgbaImage icon;
+    icon.width = 2;
+    icon.height = 1;
+    icon.premultiplied = true;
+    icon.pixels = {200, 200, 200, 200, 0, 0, 0, 0}; // white at 78%
+    CHECK(ui::isMonochrome(icon));
+    icon.pixels = {40, 40, 40, 255, 48, 46, 44, 255};
+    CHECK(ui::isMonochrome(icon));
+    icon.pixels = {40, 40, 40, 255, 240, 240, 240, 255}; // black and white
+    CHECK(!ui::isMonochrome(icon));
+    icon.pixels = {200, 40, 40, 255, 200, 40, 40, 255};
+    CHECK(!ui::isMonochrome(icon));
+    icon.pixels = {0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(!ui::isMonochrome(icon));
+}
+
+int main(int argc, char **argv) {
+    return check::runAll(argc, argv);
+}

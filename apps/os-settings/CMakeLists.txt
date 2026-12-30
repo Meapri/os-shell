@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.24)
+project(os-settings LANGUAGES C CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/OsShellSdk.cmake")
+
+# Without a window: configuration, IPC and command line
+add_library(os-settings-core STATIC
+    src/InputsConfig.cpp
+    src/Options.cpp
+    src/SingleInstance.cpp
+)
+target_include_directories(os-settings-core PUBLIC src)
+target_compile_options(os-settings-core PRIVATE -Wall -Wextra)
+target_link_libraries(os-settings-core PUBLIC OsShell::Services)
+
+add_executable(os-settings
+    src/Model.cpp
+    src/Pages.cpp
+    src/SettingsView.cpp
+    src/Widgets.cpp
+    src/main.cpp
+)
+target_compile_options(os-settings PRIVATE -Wall -Wextra)
+target_link_libraries(os-settings PRIVATE os-settings-core OsShell::UiUiSdk OsShell::Headers)
+if(NOT OS_SHELL_USE_PREBUILT_SDK)
+    # UiUi's own headers do not answer to these warnings.
+    target_include_directories(os-settings SYSTEM PRIVATE
+        $<TARGET_PROPERTY:UiUi,INTERFACE_INCLUDE_DIRECTORIES>
+        $<TARGET_PROPERTY:IPRCore,INTERFACE_INCLUDE_DIRECTORIES>
+        $<TARGET_PROPERTY:UiUiLinuxHost,INTERFACE_INCLUDE_DIRECTORIES>
+    )
+endif()
+target_link_options(os-settings PRIVATE -Wl,--gc-sections)
+install(TARGETS os-settings RUNTIME DESTINATION bin)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(os-settings-tests tests/unit_tests.cpp)
+    target_compile_options(os-settings-tests PRIVATE -Wall -Wextra)
+    target_link_libraries(os-settings-tests PRIVATE os-settings-core)
+    add_test(NAME os-settings-unit COMMAND os-settings-tests)
+
+    # Its own Hyprland in a sandbox (tests/e2e.sh). Needs a GPU, bubblewrap and grim.
+    option(OS_SETTINGS_COMPOSITOR_TESTS "Add the nested compositor test to ctest" OFF)
+    if(OS_SETTINGS_COMPOSITOR_TESTS)
+        add_test(NAME os-settings-e2e COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e.sh"
+            "$<TARGET_FILE:os-settings>" "${CMAKE_CURRENT_BINARY_DIR}/e2e-output")
+    endif()
+endif()

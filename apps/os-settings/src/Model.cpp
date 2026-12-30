@@ -1,0 +1,531 @@
+#include "Model.h"
+#include "os_services/paths.hpp"
+#include <sys/epoll.h>
+#include <sys/statvfs.h>
+#include <sys/sysinfo.h>
+#include <sys/utsname.h>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+using namespace os_services;
+
+namespace {
+constexpr const char *kImeUnit = "hanul-ime.service";
+// The radio lists nothing for a moment after it is switched on
+constexpr int kWifiWarmUpMs = 3000;
+constexpr auto kKeepLayout = std::chrono::seconds(6);
+constexpr int kAuditLines = 15;
+
+ProcessOptions plainLocale(int timeoutMs = 15000) {
+    ProcessOptions options;
+    options.env = {"LC_ALL=C.UTF-8", "LANGUAGE="};
+    options.timeoutMs = timeoutMs;
+    return options;
+}
+
+std::string reasonOf(const ProcessResult &result) {
+    if (!result.started) return "명령을 찾을 수 없어요";
+    if (result.timedOut) return "응답이 없어요";
+    const auto text = trim(result.err.empty() ? result.out : result.err);
+    return text.empty() ? "알 수 없는 오류" : std::string(text);
+}
+
+std::string lineOf(std::string_view text, std::string_view key) {
+    for (const auto &line : split(text, '\n')) {
+        if (line.starts_with(key)) return std::string(trim(std::string_view(line).substr(key.size())));
+    }
+    return {};
+}
+
+// {"a": 1, "b": "x"} -> a=1 b=x
+std::string argumentsOf(const Json &args) {
+    std::string out;
+    for (const auto &[key, value] : args.members()) {
+        out += (out.empty() ? "" : " ") + key + "=" + (value.isString() ? value.string() : value.dump());
+    }
+    std::replace(out.begin(), out.end(), '\n', ' ');
+    return out;
+}
+
+std::string gib(double bytes, int decimals) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, bytes / double(1 << 30));
+    return buffer;
+}
+} // namespace
+
+Model::Model(uiui::wayland::EventLoop &loop) : loop_(loop) {}
+
+Model::~Model() {
+    *alive_ = false;
+}
+
+void Model::refreshSoon() {
+    if (std::exchange(refreshPending_, true)) return;
+    loop_.post([this, alive = alive_] {
+        if (!*alive) return;
+        refreshPending_ = false;
+        if (changed) changed();
+    });
+}
+
+void Model::start() {
+    system.start();
+    hyprland.start();
+    agent.start();
+    dark_ = !system.lightMode();
+
+    const auto refresh = [this] { refreshSoon(); };
+    system.themeChanged.connect([this] { readTheme(); });
+    system.imeChanged.connect([this] {
+        if (system.ime().running && !imeModeToRestore_.empty()) {
+            // hanul-ime starts in English
+            const auto mode = std::exchange(imeModeToRestore_, {});
+            if (system.ime().mode != mode) system.setIme(mode);
+        }
+        if (section_ == Section::Input) readImeUnit();
+        refreshSoon();
+    });
+    system.networkChanged.connect([this] {
+        const bool on = system.network().wifiEnabled;
+        // Not for the first reading: the section has asked for the list itself
+        if (on && wifiWasOn_ == false && section_ == Section::Network) {
+            after(kWifiWarmUpMs, [this] {
+                if (section_ == Section::Network && system.network().wifiEnabled) scanWifi(true);
+            });
+        } else if (!on) {
+            networks.clear();
+        }
+        wifiWasOn_ = on;
+        refreshSoon();
+    });
+    for (auto *signal : {&system.audioChanged, &system.brightnessChanged, &system.batteryChanged,
+                         &system.bluetoothChanged, &system.powerProfileChanged, &system.prefsChanged}) {
+        signal->connect(refresh);
+    }
+    system.failed.connect([this](const std::string &what) {
+        failure = "적용하지 못했어요 · " + what;
+        refreshSoon();
+    });
+    hyprland.changed.connect(refresh);
+    hyprland.event.connect([this](const std::string &name, const std::string &) {
+        if (name == "configreloaded") configReloaded();
+    });
+    hyprland.actionFailed.connect([this](const std::string &why) {
+        windowsStatus = "적용하지 못했어요: " + std::string(trim(why));
+        refreshSoon();
+    });
+    agent.changed.connect([this] {
+        if (agent.online() && !agentWasOnline_ && section_ == Section::Agent) loadAudit();
+        agentWasOnline_ = agent.online();
+        refreshSoon();
+    });
+
+    const std::filesystem::path inputsPath(inputsConfigPath());
+    files_.add(inputsPath.parent_path(), [this, name = inputsPath.filename().string()](const std::string &file) {
+        if (file == name && section_ == Section::Input) readInputs();
+    });
+
+    const auto attach = [this](auto &source) {
+        watches_.push_back(loop_.watch(source.fd(), EPOLLIN, [&source](uint32_t) { source.dispatch(); }));
+    };
+    attach(system);
+    attach(hyprland);
+    attach(agent);
+    attach(local_);
+}
+
+void Model::enter(Section section) {
+    section_ = section;
+    failure.clear();
+    wifiStatus.clear();
+    bluetoothStatus.clear();
+    imeStatus.clear();
+    inputsStatus.clear();
+    windowsStatus.clear();
+    switch (section) {
+        case Section::Appearance:
+            if (fontName.empty()) {
+                processes_.run({"gsettings", "get", "org.gnome.desktop.interface", "font-name"}, [this](const ProcessResult &r) {
+                    std::string name(trim(r.out));
+                    std::erase(name, '\'');
+                    if (r.ok()) fontName = name;
+                    refreshSoon();
+                });
+            }
+            break;
+        case Section::Network: scanWifi(false); break;
+        case Section::Sound: break;
+        case Section::Input:
+            readInputs();
+            readImeUnit();
+            break;
+        case Section::Windows:
+            readWindowOptions();
+            hyprland.update();
+            break;
+        case Section::Agent:
+            askBridge();
+            loadAudit();
+            break;
+        case Section::Power: readMachine(); break;
+    }
+    refreshSoon();
+}
+
+// ---- Appearance ----
+
+void Model::readTheme() {
+    dark_ = !system.lightMode();
+    refreshSoon();
+}
+
+void Model::setDark(bool dark) {
+    dark_ = dark;
+    if (dark == system.lightMode()) {
+        // system-theme reloads Hyprland
+        keepLayoutOverReload([this, dark] { system.setLightMode(!dark); });
+    }
+    refreshSoon();
+}
+
+void Model::setBarEdge(const std::string &edge) {
+    auto prefs = system.barPrefs();
+    prefs.edge = edge;
+    system.setBarPrefs(prefs);
+}
+
+void Model::setBarAutoHide(bool on) {
+    auto prefs = system.barPrefs();
+    prefs.autoHide = on;
+    system.setBarPrefs(prefs);
+}
+
+void Model::setWindowControlsCorner(const std::string &corner) {
+    auto prefs = system.barPrefs();
+    prefs.windowControlsCorner = corner;
+    system.setBarPrefs(prefs);
+    // The native shell reads its own file
+    system.setPref("windowControlsCorner", corner);
+}
+
+std::string Model::displaySummary() const {
+    const auto &monitors = hyprland.monitors();
+    if (monitors.empty()) return {};
+    const auto focused = std::ranges::find_if(monitors, [](const HyprMonitor &m) { return m.focused; });
+    const auto &monitor = focused == monitors.end() ? monitors.front() : *focused;
+    char text[64];
+    std::snprintf(text, sizeof(text), "%d×%d @ %.4g×", monitor.width, monitor.height, monitor.scale);
+    return text;
+}
+
+// ---- Network ----
+
+void Model::scanWifi(bool rescan) {
+    if (scanning) return;
+    if (rescan) wifiStatus.clear();
+    scanning = true;
+    rescanning = rescan;
+    refreshSoon();
+    // Which networks have a profile: nmcli lists access points without saying so
+    static constexpr const char *saved =
+        "nmcli -t -f UUID,TYPE connection show | sed -n 's/:802-11-wireless$//p' | "
+        "while read -r id; do nmcli -g 802-11-wireless.ssid -e no connection show \"$id\"; done";
+    processes_.run({"sh", "-c", saved}, [this, rescan](const ProcessResult &result) {
+        const auto lines = split(result.out, '\n');
+        const std::set<std::string> known(lines.begin(), lines.end());
+        system.listWifi(rescan, [this, known](bool ok, std::vector<WifiNetwork> found) {
+            scanning = rescanning = false;
+            networksKnown = true;
+            if (!ok) {
+                wifiStatus = "네트워크 목록을 가져오지 못했어요";
+            } else {
+                networks.clear();
+                for (const auto &n : found) {
+                    networks.push_back({n.ssid, n.signal, !n.security.empty() && n.security != "--", known.contains(n.ssid),
+                                        n.connected});
+                }
+                std::ranges::stable_sort(networks, [](const Wifi &a, const Wifi &b) {
+                    return std::pair(a.connected, a.saved) > std::pair(b.connected, b.saved);
+                });
+            }
+            refreshSoon();
+        });
+    }, plainLocale());
+}
+
+void Model::connectWifi(const Wifi &network) {
+    if (!wifiTarget.empty()) return;
+    refreshSoon();
+    if (network.connected) {
+        wifiStatus = "이미 '" + network.ssid + "'에 연결되어 있어요";
+        return;
+    }
+    // Without a password nmcli would only fail, and could leave a broken profile behind
+    if (network.secured && !network.saved) {
+        wifiStatus = "'" + network.ssid + "'은(는) 비밀번호가 필요한 새 네트워크예요. 터미널에서 nmtui로 한 번 등록하면 "
+                     "여기서 바로 연결할 수 있어요";
+        return;
+    }
+    wifiTarget = network.ssid;
+    wifiStatus = "'" + network.ssid + "'에 연결하는 중…";
+    system.connectWifi(network.ssid, [this, ssid = network.ssid](bool ok, const std::string &message) {
+        wifiStatus = ok ? "'" + ssid + "'에 연결했어요" : "'" + ssid + "'에 연결하지 못했어요: " + message;
+        wifiTarget.clear();
+        scanWifi(false);
+        refreshSoon();
+    });
+}
+
+void Model::toggleBluetoothDevice(const BluetoothDevice &device) {
+    if (!bluetoothBusy.insert(device.address).second) return;
+    bluetoothStatus.clear();
+    refreshSoon();
+    const bool connect = !device.connected;
+    system.connectBluetooth(device.address, connect, [this, device, connect](bool ok) {
+        bluetoothBusy.erase(device.address);
+        const auto name = device.name.empty() ? device.address : device.name;
+        if (!ok) bluetoothStatus = "'" + name + "'" + (connect ? "에 연결하지 못했어요" : "의 연결을 끊지 못했어요");
+        refreshSoon();
+    });
+}
+
+// ---- Input ----
+
+void Model::readImeUnit() {
+    processes_.run({"systemctl", "--user", "show", "-p", "ActiveState,UnitFileState", kImeUnit}, [this](const ProcessResult &r) {
+        if (!r.ok() || imeBusy_) return; // a change on its way reads it again
+        imeKnown = true;
+        imeActive = lineOf(r.out, "ActiveState=") == "active";
+        imeEnabled = lineOf(r.out, "UnitFileState=") == "enabled";
+        refreshSoon();
+    }, plainLocale(5000));
+}
+
+void Model::setImeEnabled(bool enabled) {
+    imeEnabled = enabled; // corrected below when systemctl refuses
+    imeBusy_ = true;
+    imeStatus.clear();
+    refreshSoon();
+    processes_.run({"systemctl", "--user", enabled ? "enable" : "disable", kImeUnit}, [this](const ProcessResult &r) {
+        imeBusy_ = false;
+        if (!r.ok()) imeStatus = "자동 실행을 바꾸지 못했어요: " + reasonOf(r);
+        readImeUnit();
+        refreshSoon();
+    }, plainLocale());
+}
+
+void Model::restartIme() {
+    if (imeRestarting) return;
+    imeRestarting = true;
+    imeStatus.clear();
+    imeModeToRestore_ = system.ime().running ? system.ime().mode : "";
+    refreshSoon();
+    processes_.run({"systemctl", "--user", "restart", kImeUnit}, [this](const ProcessResult &r) {
+        imeRestarting = false;
+        if (!r.ok()) imeModeToRestore_.clear();
+        imeStatus = r.ok() ? "한글 입력기를 다시 시작했어요" : "다시 시작하지 못했어요: " + reasonOf(r);
+        readImeUnit();
+        refreshSoon();
+    }, plainLocale());
+}
+
+void Model::readInputs() {
+    const auto source = readFile(inputsConfigPath());
+    inputs = source ? std::optional(InputsConfig::parse(*source)) : std::nullopt;
+    if (!source) inputsStatus = "inputs.lua를 읽지 못했어요";
+    refreshSoon();
+}
+
+void Model::setInput(InputKey key, const std::string &value) {
+    // Hyprland may read the file as soon as it changes, so the layout is asked for before
+    keepLayoutOverReload([this, key, value] { saveInput(key, value); });
+}
+
+void Model::saveInput(InputKey key, const std::string &value) {
+    const auto result = writeInput(inputsConfigPath(), key, value);
+    switch (result) {
+        case InputsWrite::Unchanged: break;
+        case InputsWrite::NoFile: inputsStatus = "inputs.lua를 읽지 못했어요"; break;
+        case InputsWrite::KeyNotFound: inputsStatus = "inputs.lua에서 이 설정을 찾지 못해서 바꾸지 않았어요"; break;
+        case InputsWrite::WriteFailed: inputsStatus = "inputs.lua에 저장하지 못했어요"; break;
+        case InputsWrite::Written:
+            inputsStatus = "저장하는 중…";
+            hyprland.request("reload", [this](bool ok, const std::string &reply) {
+                if (!ok || trim(reply) != "ok") {
+                    inputsStatus = "저장했지만 Hyprland가 다시 읽지 못했어요";
+                    refreshSoon();
+                    return;
+                }
+                hyprland.request("configerrors", [this](bool, const std::string &errors) {
+                    const auto problem = trim(errors);
+                    inputsStatus = problem.empty() ? "저장하고 바로 적용했어요"
+                                                   : "저장했지만 Hyprland가 오류를 알렸어요: " + std::string(problem);
+                    refreshSoon();
+                });
+            });
+            break;
+    }
+    readInputs();
+}
+
+// ---- Windows ----
+
+void Model::readWindowOptions() {
+    const auto read = [this](const char *name, std::optional<bool> Model::*value) {
+        hyprland.request(std::string("j/getoption ") + name, [this, value](bool ok, const std::string &reply) {
+            const auto json = ok ? Json::parse(reply) : std::nullopt;
+            if (!json) return;
+            if ((*json)["bool"].isBool()) {
+                this->*value = (*json)["bool"].boolean();
+            } else if ((*json)["int"].isNumber()) {
+                this->*value = (*json)["int"].integer() != 0;
+            }
+            refreshSoon();
+        });
+    };
+    read("general:snap:enabled", &Model::snap);
+    read("general:resize_on_border", &Model::resizeOnBorder);
+}
+
+void Model::setLayout(const std::string &layout) {
+    windowsStatus.clear();
+    hyprland.setLayout(layout);
+    refreshSoon();
+}
+
+void Model::setSnap(bool on) {
+    chosenOptions_.insert("snap");
+    setWindowOption("windowSnap", snap, on);
+}
+
+void Model::setResizeOnBorder(bool on) {
+    chosenOptions_.insert("resize");
+    setWindowOption("resizeOnBorder", resizeOnBorder, on);
+}
+
+void Model::setWindowOption(const char *pref, std::optional<bool> &value, bool on) {
+    value = on;
+    windowsStatus.clear();
+    system.setPref(pref, on);
+    applyLua(windowOptionsLua({}));
+    refreshSoon();
+}
+
+std::string Model::windowOptionsLua(const std::string &layout) const {
+    std::string fields;
+    const auto add = [&fields](const std::string &field) { fields += (fields.empty() ? "" : ", ") + field; };
+    const auto word = [](bool on) { return std::string(on ? "true" : "false"); };
+    if (chosenOptions_.contains("snap") && snap) add("snap = { enabled = " + word(*snap) + " }");
+    if (chosenOptions_.contains("resize") && resizeOnBorder) add("resize_on_border = " + word(*resizeOnBorder));
+    if (!layout.empty()) add("layout = \"" + layout + "\"");
+    return fields.empty() ? "" : "hl.config({ general = { " + fields + " } })";
+}
+
+void Model::applyLua(const std::string &lua) {
+    if (lua.empty()) return;
+    hyprland.request("eval " + lua, [this](bool ok, const std::string &reply) {
+        if (!ok || trim(reply) != "ok") windowsStatus = "적용하지 못했어요: " + std::string(trim(reply));
+        readWindowOptions();
+        hyprland.update();
+    });
+}
+
+// Asks Hyprland itself: it does not announce a layout that something else has set.
+void Model::keepLayoutOverReload(std::function<void()> then) {
+    hyprland.request("j/getoption general:layout", [this, then = std::move(then)](bool ok, const std::string &reply) {
+        const auto option = ok ? Json::parse(reply) : std::nullopt;
+        layoutToKeep_ = option ? (*option)["str"].string() : "";
+        keepLayoutUntil_ = std::chrono::steady_clock::now() + kKeepLayout;
+        then();
+    });
+}
+
+void Model::configReloaded() {
+    const bool keeps = std::chrono::steady_clock::now() < keepLayoutUntil_;
+    applyLua(windowOptionsLua(keeps ? layoutToKeep_ : ""));
+}
+
+// ---- Agent ----
+
+void Model::loadAudit() {
+    if (auditLoading) return;
+    auditLoading = true;
+    refreshSoon();
+    agent.auditTail(kAuditLines, [this](bool ok, const Json &reply) {
+        auditLoading = false;
+        auditStatus = ok ? "" : "감사 로그를 읽지 못했어요: " + reply["error"].string("알 수 없는 오류");
+        if (ok) {
+            audit.clear();
+            for (const auto &e : reply["entries"].items()) {
+                AuditEntry entry;
+                const auto time = e["ts"].string(); // 2026-12-29T22:15:09.441+09:00
+                entry.time = time.size() >= 19 ? time.substr(11, 8) : "";
+                entry.action = e["action"].string(e["raw"].string());
+                entry.detail = e["error"].isString() ? e["error"].string() : argumentsOf(e["args"]);
+                if (e["ok"].isBool()) entry.ok = e["ok"].boolean();
+                audit.insert(audit.begin(), std::move(entry));
+            }
+        }
+        refreshSoon();
+    });
+}
+
+// Asks the MCP server itself, the way an agent would when it starts
+void Model::askBridge() {
+    static constexpr const char *script = R"(
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"os-settings","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    | timeout 5 "$1/os-bridge-mcp" 2>/dev/null | grep -o '"inputSchema"' | wc -l
+)";
+    const auto bin = paths::localBin();
+    processes_.run({"sh", "-c", script, "sh", bin}, [this](const ProcessResult &r) {
+        bridgeTools = std::max(0, std::atoi(r.out.c_str()));
+        refreshSoon();
+    }, plainLocale(8000));
+    processes_.run({bin + "/os-ctl", "a11y", "status"}, [this](const ProcessResult &r) {
+        const auto json = Json::parse(r.out);
+        accessibilityWorks = json && (*json)["ok"].boolean() && (*json)["busReachable"].boolean();
+        accessibility = !accessibilityWorks                    ? "사용할 수 없음"
+                        : (*json)["appsEnabled"].boolean() ? "모든 앱에서 사용 가능"
+                                                           : "GTK 앱만 사용 가능";
+        refreshSoon();
+    }, plainLocale(8000));
+}
+
+// ---- System ----
+
+void Model::readMachine() {
+    std::string compositor;
+    for (const auto &[label, value] : machine) {
+        if (label == "컴포지터") compositor = value;
+    }
+    machine.clear();
+    machine.emplace_back("모델", trim(readFile("/sys/class/dmi/id/product_name").value_or("")));
+    std::string os = lineOf(readFile("/etc/os-release").value_or(""), "PRETTY_NAME=");
+    std::erase(os, '"');
+    machine.emplace_back("운영체제", os);
+    utsname kernel{};
+    machine.emplace_back("커널", uname(&kernel) == 0 ? kernel.release : "");
+    machine.emplace_back("컴포지터", compositor);
+    const auto meminfo = readFile("/proc/meminfo").value_or("");
+    const double total = std::atof(lineOf(meminfo, "MemTotal:").c_str()) * 1024;
+    const double available = std::atof(lineOf(meminfo, "MemAvailable:").c_str()) * 1024;
+    machine.emplace_back("메모리", gib(total - available, 1) + " / " + gib(total, 1) + " GiB 사용");
+    struct statvfs disk{};
+    if (statvfs("/", &disk) == 0) {
+        const double unit = double(disk.f_frsize), size = double(disk.f_blocks) * unit;
+        machine.emplace_back("디스크 (/)", gib(size - double(disk.f_bfree) * unit, 0) + " / " + gib(size, 0) + " GiB 사용");
+    }
+    if (!compositor.empty()) return;
+    hyprland.request("version", [this](bool ok, const std::string &reply) {
+        // "Hyprland 0.57.2 built from …"
+        const auto words = split(reply.substr(0, reply.find('\n')), ' ');
+        if (!ok || words.size() < 2) return;
+        for (auto &[label, value] : machine) {
+            if (label == "컴포지터") value = words[0] + " " + words[1];
+        }
+        refreshSoon();
+    });
+}

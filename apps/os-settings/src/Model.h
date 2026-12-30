@@ -1,0 +1,139 @@
+// Everything the pages show and do: the desktop's services, and the few things they do not cover
+// (hanul-ime's unit, inputs.lua, two Hyprland options, facts about the machine).
+//
+// `changed` follows every change, once per pass of the event loop however much happened.
+#pragma once
+
+#include "InputsConfig.h"
+#include "Options.h"
+#include "UiUiLinux/EventLoop.h"
+#include "os_services/agent_service.hpp"
+#include "os_services/hyprland_service.hpp"
+#include "os_services/process.hpp"
+#include "os_services/reactor.hpp"
+#include "os_services/system_control_service.hpp"
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+class Model {
+    public:
+    explicit Model(uiui::wayland::EventLoop &loop);
+    ~Model();
+
+    // Reads what is there at once and asks for the rest. Nothing waits.
+    void start();
+    std::function<void()> changed;
+
+    // Loads what only this section needs, and forgets the messages of the last one
+    void enter(Section section);
+
+    os_services::SystemControlService system;
+    os_services::HyprlandService hyprland;
+    os_services::AgentService agent;
+
+    // ---- Appearance ----
+    bool dark() const { return dark_; }
+    void forceAppearance(bool dark) { dark_ = dark; } // until the desktop's theme changes
+    void setDark(bool dark);
+    void setBarEdge(const std::string &edge);
+    void setBarAutoHide(bool on);
+    void setWindowControlsCorner(const std::string &corner);
+    std::string displaySummary() const;
+    std::string fontName; // the desktop's font
+
+    // ---- Network ----
+    struct Wifi {
+        std::string ssid;
+        int signal = 0;
+        bool secured = false, saved = false, connected = false;
+        bool operator==(const Wifi &) const = default;
+    };
+    std::vector<Wifi> networks;
+    bool scanning = false;     // the list is on its way
+    bool rescanning = false;   // and the radio looks around for it
+    bool networksKnown = false;
+    std::string wifiTarget;    // being connected
+    std::string wifiStatus;
+    void scanWifi(bool rescan);
+    void connectWifi(const Wifi &network);
+    std::set<std::string> bluetoothBusy; // addresses
+    std::string bluetoothStatus;
+    void toggleBluetoothDevice(const os_services::BluetoothDevice &device);
+
+    // ---- Input ----
+    bool imeKnown = false, imeActive = false, imeEnabled = false, imeRestarting = false;
+    std::string imeStatus;
+    void setImeEnabled(bool enabled);
+    void restartIme();
+    std::optional<InputsConfig> inputs; // nothing when there is no inputs.lua
+    std::string inputsStatus;
+    void setInput(InputKey key, const std::string &value);
+
+    // ---- Windows ----
+    std::optional<bool> snap, resizeOnBorder;
+    std::string windowsStatus;
+    void setLayout(const std::string &layout);
+    void setSnap(bool on);
+    void setResizeOnBorder(bool on);
+
+    // ---- Agent ----
+    struct AuditEntry {
+        std::string time, action, detail;
+        std::optional<bool> ok;
+        bool operator==(const AuditEntry &) const = default;
+    };
+    std::vector<AuditEntry> audit; // newest first
+    bool auditLoading = false;
+    std::string auditStatus;
+    void loadAudit();
+    int bridgeTools = -1;           // of os-bridge-mcp; -1 until it answered
+    std::string accessibility;      // "" until asked
+    bool accessibilityWorks = false;
+
+    // ---- System ----
+    std::vector<std::pair<std::string, std::string>> machine; // label, value
+
+    // The last thing that a service could not do
+    std::string failure;
+
+    void refreshSoon();
+    // Runs `task` once, later
+    void after(int milliseconds, std::function<void()> task) { local_.after(milliseconds, std::move(task)); }
+
+    private:
+    void readTheme();
+    void readInputs();
+    void readImeUnit();
+    void readWindowOptions();
+    void readMachine();
+    void askBridge();
+    void setWindowOption(const char *pref, std::optional<bool> &value, bool on);
+    void saveInput(InputKey key, const std::string &value);
+    // A reload of Hyprland's configuration undoes what is set live. `then` causes the reload.
+    void keepLayoutOverReload(std::function<void()> then);
+    void configReloaded();
+    std::string windowOptionsLua(const std::string &layout) const;
+    void applyLua(const std::string &lua);
+
+    uiui::wayland::EventLoop &loop_;
+    os_services::Reactor local_;
+    os_services::ProcessRunner processes_{local_};
+    os_services::DirWatcher files_{local_};
+    std::vector<std::unique_ptr<uiui::wayland::EventLoop::Watch>> watches_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+
+    Section section_ = Section::Appearance;
+    bool refreshPending_ = false, dark_ = false;
+    std::optional<bool> wifiWasOn_;
+    bool agentWasOnline_ = false, imeBusy_ = false;
+    std::string imeModeToRestore_;
+    std::set<std::string> chosenOptions_; // "snap", "resize": changed here, so kept over a reload
+    std::string layoutToKeep_;
+    std::chrono::steady_clock::time_point keepLayoutUntil_{};
+};

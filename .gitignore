@@ -1,0 +1,55 @@
+# Build output
+build/
+build-*/
+.build*/
+*.o
+*.a
+*.so
+*.so.*
+*.d
+*.log
+
+# CMake and Ninja
+compile_commands.json
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+Testing/
+.ninja_deps
+.ninja_log
+
+# Python
+__pycache__/
+*.pyc
+
+# Crash dumps. Not core.*, which would hide core.cpp and core.hpp.
+core
+core.[0-9]*
+vgcore.*
+!core/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Editor and local tools
+.cache/
+.vscode/
+.idea/
+.claude/
+*.swp
+*~
+.DS_Store
+
+# Captures and test pictures
+*.png
+*.ppm
+
+# Programs, should a build ever run in the source tree. Anchored: apps/os-settings/ and apps/os-lock/ are sources.
+/os-shell
+/os-shell-ctl
+/os-settings
+/os-lock
+/os-lock-preview

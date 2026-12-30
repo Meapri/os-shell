@@ -1,0 +1,49 @@
+// Shows where a dragged window will land. Hyprland's drag code drives it through `setSnapPreview`. It takes
+// no input, and has no surface buffers while there is nothing to show.
+#pragma once
+
+#include "os_shell/core/ui_helpers.hpp"
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace os_shell::core {
+
+// The box a window gets in a zone, relative to the output, as HyprlandService::snapWindow and hmp.lua place
+// it: edges are rounded, not sizes, so neighbours meet. Nothing for "none" and unknown zones.
+// "bubble" is the strip where the edge bubbles are, on the left with `bubbleLeft`.
+std::optional<uiui::wayland::Rect> snapZoneRect(
+    std::string_view zone, uiui::wayland::Size output, os_services::Insets reserved, bool bubbleLeft = false
+);
+bool isSnapPreviewZone(std::string_view zone); // also "none"
+
+class SnapPreviewPanel final : public PanelInterface {
+public:
+    explicit SnapPreviewPanel(ShellContext &context);
+    ~SnapPreviewPanel() override;
+
+    // "left", "right", "top-left", "top-right", "bottom-left", "bottom-right", "maximize" (or "top"),
+    // "center", "bubble" or "none". Anything else counts as "none". "none" unmaps at once.
+    void setZone(const std::string &zone);
+    const std::string &zone() const { return zone_; }
+    // What an always-visible bar takes from each edge: the same as HyprlandService::setReserved
+    void setReserved(os_services::Insets reserved);
+
+    void setAppearance(bool lightMode) override;
+    // False clears the zone
+    void setVisible(bool visible) override;
+    bool isVisible() const override;
+    void shutdown() override;
+
+    uiui::LinuxHost *host() const { return host_.get(); }
+
+private:
+    class RootView;
+    ShellContext &context_;
+    std::unique_ptr<uiui::LinuxHost> host_;
+    std::shared_ptr<RootView> root_;
+    std::string zone_ = "none";
+};
+
+} // namespace os_shell::core

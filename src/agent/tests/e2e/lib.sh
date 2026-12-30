@@ -1,0 +1,32 @@
+# Sourced after uiui-linux's own lib.sh (start, say, inject, saw, never, rest, …).
+INTO=agent
+daemon() { FAKE_ENGINE_LOG=$O/engine.log python3 -I /tmp/os-agentd > $O/agentd.log 2>&1 & daemon=$!; sleep .8; }
+backdrop() { # a window over the whole space, with a picture and some text to see through the glass
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent kitty -o background_image=/tmp/wallpaper.png -o background_image_layout=cscaled -o background_tint=0 -o cursor_blink_interval=0 \
+        -o allow_remote_control=no -o update_check_interval=0 -o font_size=13 --class backdrop --title "작업 창" \
+        sh -c 'printf "\n\n  os-shell / src / agent\n  빌드가 끝났어요. 경고 0개, 오류 0개\n"; printf "\033[?25l"; exec sleep 600' > $O/kitty.log 2>&1 &
+    sleep 1.5
+}
+theme() { # light | dark, for the compositor's glass and the panels
+    echo "$1" > ~/.local/state/system-theme; hyprctl eval 'require("config.lumenglass").sync()' > /dev/null; say agent "$1" .5
+}
+snap() { say agent snapshot "${1:-.2}"; }
+field() { recent agent | sed -n "s/.*$1=\[\([^]]*\)\].*/\1/p" | head -1; }
+until_saw() { # PATTERN SECONDS LABEL   takes snapshots until one matches
+    local n; for n in $(seq $(( $2 * 5 ))); do snap .2; recent agent | grep -qE -- "$1" && { ok "$3"; return; }; done
+    bad "$3" "wanted /$1/, got: $(recent agent | tr '\n' ';')"
+}
+shot() { grim -s 1.5 ${2:+-g "$2"} "$O/$1.png"; }
+layers() { hyprctl layers | grep -c "namespace: $1"; }
+fds() { ls -l /proc/$pid_agent/fd | grep -c socket; }
+address() { hyprctl clients -j | python3 -c 'import json,sys; print(next((c["address"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]), ""))' "$1"; }
+to_space() { hyprctl dispatch "hl.dsp.window.move({ workspace = $2, follow = false, window = \"address:$(address "$1")\" })" > /dev/null; sleep .5; }
+where() { hyprctl clients -j | python3 -c 'import json,sys; print(next((c["workspace"]["id"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]), 0))' "$1"; }
+ticker() { # a window that never stops changing
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent kitty -o update_check_interval=0 --class ticker --title "빌드 로그" \
+        sh -c 'n=0; while :; do n=$((n+1)); echo "[$n] c++ -O3 -c source_$n.cpp"; sleep .1; done' > $O/ticker.log 2>&1 & tick=$!; sleep 1.2; to_space ticker 91
+}
+engine() { if grep -qzE -- "$1" $O/engine.log; then ok "$2"; else bad "$2" "$(tail -c 400 $O/engine.log | tr '\n' ';')"; fi; }
+gpu() { # KiB of GPU memory the panels' process holds, each DRM client counted once
+    cat /proc/$pid_agent/fdinfo/* 2>/dev/null | awk '/^drm-client-id/ {id=$2; fresh=!(id in seen); seen[id]=1} /^drm-(total|resident)-(vram|system|gtt|memory|stolen)/ && fresh {k=$1; if (k ~ /total/) n+=$2*($3=="MiB"?1024:1)} END {print n+0}'
+}
