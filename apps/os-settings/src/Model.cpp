@@ -144,6 +144,11 @@ void Model::readInitialBattery() {
     initialBattery_ = std::move(next);
 }
 
+// inputs.lua has the settings of both
+static bool usesInputs(Section section) {
+    return section == Section::Keyboard || section == Section::Trackpad;
+}
+
 void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
                            const std::vector<uiui::wayland::OutputInfo> &outputs) {
     section_ = section;
@@ -154,13 +159,13 @@ void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
         dark_ = readSysWord(paths::stateDir() + "/system-theme") == "dark";
     }
     switch (section) {
-        case Section::Appearance: {
+        case Section::Display: {
             initialBarPrefs_ = BarPrefs::load(paths::stateDir());
             readInitialBrightness();
             for (const auto &out : outputs) {
                 if (out.pixelSize.width > 0 && out.pixelSize.height > 0) {
                     char text[64];
-                    std::snprintf(text, sizeof(text), "%d×%d @ %.4g×", out.pixelSize.width, out.pixelSize.height,
+                    std::snprintf(text, sizeof(text), "%d × %d · %.4g배", out.pixelSize.width, out.pixelSize.height,
                                   out.scale > 0 ? out.scale : 1.0);
                     initialDisplaySummary_ = text;
                     lastDisplaySummary_ = initialDisplaySummary_;
@@ -169,11 +174,10 @@ void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
             }
             break;
         }
-        case Section::Input: readInputs(); break;
-        case Section::Power:
-            readInitialBattery();
-            readMachine(false);
-            break;
+        case Section::Keyboard:
+        case Section::Trackpad: readInputs(); break;
+        case Section::Battery: readInitialBattery(); break;
+        case Section::About: readMachine(false); break;
         default: break;
     }
 }
@@ -194,7 +198,7 @@ void Model::startDeferred() {
             const auto mode = std::exchange(imeModeToRestore_, {});
             if (system.ime().mode != mode) system.setIme(mode);
         }
-        if (section_ == Section::Input) {
+        if (section_ == Section::Keyboard) {
             readImeUnit();
             refreshSoon();
         }
@@ -216,19 +220,19 @@ void Model::startDeferred() {
         if (section_ == Section::Sound) refreshSoon();
     });
     system.brightnessChanged.connect([this] {
-        if (section_ == Section::Appearance) refreshSoon();
+        if (section_ == Section::Display) refreshSoon();
     });
     system.prefsChanged.connect([this] {
-        if (section_ == Section::Appearance) refreshSoon();
+        if (section_ == Section::Display) refreshSoon();
     });
     system.bluetoothChanged.connect([this] {
-        if (section_ == Section::Network) refreshSoon();
+        if (section_ == Section::Bluetooth) refreshSoon();
     });
     system.batteryChanged.connect([this] {
-        if (section_ == Section::Power) refreshSoon();
+        if (section_ == Section::Battery) refreshSoon();
     });
     system.powerProfileChanged.connect([this] {
-        if (section_ == Section::Power) refreshSoon();
+        if (section_ == Section::Battery) refreshSoon();
     });
     system.failed.connect([this](const std::string &what) {
         failure = "적용하지 못했어요 · " + what;
@@ -237,7 +241,7 @@ void Model::startDeferred() {
     hyprland.changed.connect([this] {
         if (section_ == Section::Windows) {
             refreshSoon();
-        } else if (section_ == Section::Appearance) {
+        } else if (section_ == Section::Display) {
             const auto summary = displaySummary();
             if (summary != lastDisplaySummary_) {
                 lastDisplaySummary_ = summary;
@@ -263,9 +267,9 @@ void Model::startDeferred() {
     enterAsync(section_);
 
     bool needsRefresh = dark_ != prevDark;
-    if (section_ == Section::Appearance) {
+    if (section_ == Section::Display) {
         needsRefresh = needsRefresh || !(system.barPrefs() == initialBarPrefs_) || !(system.brightness() == initialBrightness_);
-    } else if (section_ == Section::Power) {
+    } else if (section_ == Section::Battery) {
         needsRefresh = needsRefresh || !(system.battery() == initialBattery_);
     }
     if (needsRefresh) refreshSoon();
@@ -288,30 +292,33 @@ void Model::ensureInputsWatched() {
     inputsWatched_ = true;
     const std::filesystem::path inputsPath(inputsConfigPath());
     files_.add(inputsPath.parent_path(), [this, name = inputsPath.filename().string()](const std::string &file) {
-        if (file == name && section_ == Section::Input) readInputs();
+        if (file == name && usesInputs(section_)) readInputs();
     });
 }
 
 void Model::enterAsync(Section section) {
     switch (section) {
-        case Section::Appearance:
+        case Section::Display:
             if (fontName.empty()) {
                 processes_.run({"gsettings", "get", "org.gnome.desktop.interface", "font-name"}, [this](const ProcessResult &r) {
                     std::string name(trim(r.out));
                     std::erase(name, '\'');
                     if (r.ok() && name != fontName) {
                         fontName = std::move(name);
-                        if (section_ == Section::Appearance) refreshSoon();
+                        if (section_ == Section::Display) refreshSoon();
                     }
                 });
             }
             break;
         case Section::Network: scanWifi(false); break;
         case Section::Sound: break;
-        case Section::Input:
+        case Section::Keyboard:
             ensureInputsWatched();
             readImeUnit();
             break;
+        case Section::Trackpad: ensureInputsWatched(); break;
+        case Section::Bluetooth:
+        case Section::Battery: break;
         case Section::Windows:
             readWindowOptions();
             hyprland.update();
@@ -321,7 +328,8 @@ void Model::enterAsync(Section section) {
             askBridge();
             loadAudit();
             break;
-        case Section::Power: readMachine(true); break;
+        case Section::LumenId: readLumenId(); break;
+        case Section::About: readMachine(true); break;
     }
 }
 
@@ -333,9 +341,12 @@ void Model::enter(Section section, bool initial) {
     imeStatus.clear();
     inputsStatus.clear();
     windowsStatus.clear();
+    lumenIdStatus.clear();
+    copyStatus.clear();
+    closeScan();
     if (initial) return;
     startDeferred();
-    if (section == Section::Input) readInputs();
+    if (usesInputs(section)) readInputs();
     enterAsync(section);
 }
 
@@ -392,7 +403,7 @@ std::string Model::displaySummary() const {
     const auto focused = std::ranges::find_if(monitors, [](const HyprMonitor &m) { return m.focused; });
     const auto &monitor = focused == monitors.end() ? monitors.front() : *focused;
     char text[64];
-    std::snprintf(text, sizeof(text), "%d×%d @ %.4g×", monitor.width, monitor.height, monitor.scale);
+    std::snprintf(text, sizeof(text), "%d × %d · %.4g배", monitor.width, monitor.height, monitor.scale);
     return text;
 }
 
@@ -670,7 +681,180 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
     }, plainLocale(8000));
 }
 
+// ---- Lumen ID ----
+
+namespace {
+
+constexpr const char *kLumenIdBin = "/usr/local/bin/lumen-id";
+
+std::optional<Json> lastJsonLine(std::string_view out) {
+    const auto lines = split(out, '\n');
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+        const auto trimmed = trim(*it);
+        if (trimmed.empty()) continue;
+        if (auto parsed = Json::parse(trimmed)) return parsed;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+void Model::readLumenId() {
+    processes_.run({kLumenIdBin, "status", "--json"}, [this](const ProcessResult &r) {
+        const auto json = lastJsonLine(r.out);
+        LumenIdState next;
+        next.known = true;
+        if (r.started && json && (*json)["ok"].boolean()) {
+            next.daemonOnline = true;
+            next.enabled = (*json)["enabled"].boolean();
+            next.autoDismiss = (*json)["autoDismiss"].isBool() ? (*json)["autoDismiss"].boolean() : true;
+            next.cameraAvailable = (*json)["cameraAvailable"].boolean();
+            next.modelsReady = (*json)["modelsReady"].boolean();
+            next.cameraName = (*json)["cameraName"].string();
+            for (const auto &p : (*json)["profiles"].items()) {
+                next.profiles.push_back({p["id"].string(), p["label"].string(), p["createdAt"].integer(), int(p["samples"].integer())});
+            }
+        }
+        lumenId = std::move(next);
+        if (section_ == Section::LumenId) refreshSoon();
+    }, plainLocale(5000));
+}
+
+void Model::setLumenIdEnabled(bool enabled) {
+    if (lumenIdBusy) return;
+    lumenId.enabled = enabled;
+    lumenIdBusy = true;
+    lumenIdStatus = "관리자 인증을 기다리는 중…";
+    refreshSoon();
+    processes_.run({"pkexec", kLumenIdBin, enabled ? "enable" : "disable", "--json"}, [this, enabled](const ProcessResult &r) {
+        lumenIdBusy = false;
+        const auto json = lastJsonLine(r.out);
+        if (r.ok() && json && (*json)["ok"].boolean()) {
+            lumenIdStatus = enabled ? "Lumen ID를 켰어요" : "Lumen ID를 껐어요";
+        } else if (r.exitCode == 126 || r.exitCode == 127) {
+            lumenIdStatus = "관리자 인증이 취소되었어요";
+        } else {
+            lumenIdStatus = "설정을 바꾸지 못했어요: " + reasonOf(r);
+        }
+        readLumenId();
+        refreshSoon();
+    }, plainLocale(30000));
+}
+
+void Model::setLumenIdAutoDismiss(bool autoDismiss) {
+    if (lumenIdBusy) return;
+    lumenId.autoDismiss = autoDismiss;
+    lumenIdBusy = true;
+    lumenIdStatus = "관리자 인증을 기다리는 중…";
+    refreshSoon();
+    processes_.run({"pkexec", kLumenIdBin, "auto-dismiss", autoDismiss ? "on" : "off", "--json"},
+                   [this, autoDismiss](const ProcessResult &r) {
+                       lumenIdBusy = false;
+                       const auto json = lastJsonLine(r.out);
+                       if (r.ok() && json && (*json)["ok"].boolean()) {
+                           lumenIdStatus = autoDismiss ? "얼굴을 알아보면 바로 잠금이 풀려요"
+                                                       : "얼굴을 알아본 뒤 키를 눌러 잠금을 풀어요";
+                       } else if (r.exitCode == 126 || r.exitCode == 127) {
+                           lumenIdStatus = "관리자 인증이 취소되었어요";
+                       } else {
+                           lumenIdStatus = "설정을 바꾸지 못했어요: " + reasonOf(r);
+                       }
+                       readLumenId();
+                       refreshSoon();
+                   }, plainLocale(30000));
+}
+
+void Model::deleteLumenId(const std::string &id) {
+    // A choice that got lost must never turn into "all of them"
+    if (!id.empty()) deleteFaces({"--id", id}, "얼굴을 삭제했어요");
+}
+
+void Model::deleteEveryLumenId() { deleteFaces({"--all"}, "등록된 얼굴을 모두 삭제했어요"); }
+
+void Model::deleteFaces(std::vector<std::string> which, std::string done) {
+    if (lumenIdBusy) return;
+    lumenIdBusy = true;
+    lumenIdStatus = "관리자 인증을 기다리는 중…";
+    refreshSoon();
+    std::vector<std::string> command{"pkexec", kLumenIdBin, "delete"};
+    command.insert(command.end(), which.begin(), which.end());
+    command.push_back("--json");
+    processes_.run(command, [this, done = std::move(done)](const ProcessResult &r) {
+        lumenIdBusy = false;
+        const auto json = lastJsonLine(r.out);
+        if (r.ok() && json && (*json)["ok"].boolean()) {
+            lumenIdStatus = done;
+        } else if (r.exitCode == 126 || r.exitCode == 127) {
+            lumenIdStatus = "관리자 인증이 취소되었어요";
+        } else {
+            lumenIdStatus = "삭제하지 못했어요: " + reasonOf(r);
+        }
+        readLumenId();
+        refreshSoon();
+    }, plainLocale(30000));
+}
+
+void Model::startScan(LumenIdScan::Kind kind, std::string labelOverride) {
+    if (lumenIdBusy || scan.running()) return;
+    hangUpScan();
+    lumenIdStatus.clear();
+    scan = LumenIdScan::begin(kind);
+    std::vector<std::string> command;
+    if (kind == LumenIdScan::Kind::Enroll) {
+        const std::string label = labelOverride.empty() ? nextLumenIdLabel(lumenId.profiles) : std::move(labelOverride);
+        if (label.starts_with("안경 쓴 모습")) {
+            scan.detail = "인증이 끝나면 안경을 쓴 상태로 카메라를 바라봐 주세요";
+        }
+        command = {"pkexec", kLumenIdBin, "enroll", "--label", label, "--json"};
+    } else {
+        command = {kLumenIdBin, "test", "--json"};
+    }
+    scanProcess_ = std::make_unique<LineProcess>(
+        loop_, command,
+        [this](std::string_view line) {
+            if (!scan.take(line)) return;
+            if (scan.phase == LumenIdScan::Phase::Done && scan.kind == LumenIdScan::Kind::Enroll) readLumenId();
+            tellScan();
+        },
+        [this](int code, const std::string &errors) {
+            scan.ended(code, errors);
+            tellScan();
+        }
+    );
+    tellScan();
+    refreshSoon();
+}
+
+void Model::hangUpScan() {
+    std::erase_if(hungUp_, [](const auto &process) { return process->exited(); });
+    if (scanProcess_ && !scanProcess_->exited()) {
+        scanProcess_->hangUp();
+        hungUp_.push_back(std::move(scanProcess_)); // until it has ended
+    }
+    scanProcess_.reset();
+}
+
+void Model::closeScan() {
+    hangUpScan();
+    if (!scan.open()) return;
+    scan = {};
+    tellScan();
+    refreshSoon();
+}
+
+void Model::tellScan() {
+    if (scanChanged) scanChanged();
+}
+
 // ---- System ----
+
+void Model::copy(const std::string &text) {
+    // wl-copy stays behind to serve the clipboard, so it must not hold on to our pipes
+    processes_.run({"sh", "-c", "exec wl-copy -- \"$1\" >/dev/null 2>&1", "sh", text}, [this](const ProcessResult &r) {
+        copyStatus = r.ok() ? "기기 정보를 복사했어요" : "복사하지 못했어요";
+        if (section_ == Section::About) refreshSoon();
+    });
+}
 
 void Model::readMachine(bool queryCompositor) {
     std::string compositor;
@@ -702,6 +886,6 @@ void Model::readMachine(bool queryCompositor) {
         for (auto &[label, value] : machine) {
             if (label == "컴포지터") value = words[0] + " " + words[1];
         }
-        if (section_ == Section::Power) refreshSoon();
+        if (section_ == Section::About) refreshSoon();
     });
 }

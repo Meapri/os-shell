@@ -1,9 +1,9 @@
-# Sourced by the scenes. The window is 920x620 points at 180,90, unless a scene moves it.
-X=180 Y=90
+# Sourced by the scenes. The window is 880x600 points at 200,100, unless a scene moves it.
+X=200 Y=100
 # Nothing is timed here: a check waits until it holds, since the machine may be busy with other things.
 until_() { local i; for i in $(seq "${TRIES:-50}"); do eval "$1" && return 0; sleep .1; done; return 1; }
-settings() { rm -f /tmp/probe.in; start probe os-settings --stats "$@"; until_ 'grep -q "^presented" $O/probe.log'; sleep "${SETTLE:-.6}"; }
-shot() { grim -g "$X,$Y 920x620" "$O/$1.png"; }
+settings() { rm -f /tmp/probe.in; start probe os-settings --stats "$@"; TRIES=150 until_ 'grep -q "^presented" $O/probe.log' || bad "the window appears" "$(tail -2 $O/probe.log)"; sleep "${SETTLE:-.6}"; }
+shot() { grim -g "$X,$Y 880x600" "$O/$1.png"; }
 away() { inject move 60 770 move 40 760; }
 # Where a control is, in the output's coordinates
 where() { say probe controls .15; recent probe | awk -F'|' -v n="$1" -v x=$X -v y=$Y '$1 == "control" && $2 == n {print $3 + x, $4 + y; exit}'; }
@@ -15,14 +15,15 @@ press() {
         until_ 'at=$(where "$name"); [ -n "$at" ] && [ "$at" = "$(where "$name")" ]' || at=
         [ -n "$at" ] || { bad "press $1" "no such control"; return; }
         y=${at#* }
-        if (( y > Y + 600 )); then inject move $((X + 560)) $((Y + 300)) move $((X + 561)) $((Y + 301)) wheel 2
-        elif (( y < Y + 80 && ${2:-0} == 0 )); then inject move $((X + 560)) $((Y + 300)) move $((X + 561)) $((Y + 301)) wheel -2
+        if (( y > Y + 580 )); then inject move $((X + 500)) $((Y + 300)) move $((X + 501)) $((Y + 301)) wheel 2
+        elif (( y < Y + 52 && ${2:-0} == 0 )); then inject move $((X + 500)) $((Y + 300)) move $((X + 501)) $((Y + 301)) wheel -2
         else break; fi
         sleep .5
     done
     inject move $(( ${at% *} - 1 )) $((y - 1)) move $at click; sleep "${AFTER:-.45}"
 }
-quit() { say probe quit .4; }
+# The next one must not find the last one on its way out
+quit() { say probe quit .4; TRIES=100 until_ "! running"; }
 running() { kill -0 "$pid_probe" 2>/dev/null; }
 yes_() { if until_ "$2"; then ok "$1"; else bad "$1" "$2"; fi; }
 called() { local call=$1; if until_ 'grep -qxF -- "$call" /tmp/fake/calls'; then ok "${2:-$1}"; else bad "${2:-$1}" "calls: $(tail -4 /tmp/fake/calls | tr '\n' ';')"; fi; }

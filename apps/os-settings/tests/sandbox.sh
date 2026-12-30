@@ -17,9 +17,14 @@ for pair in type=Battery present=1 capacity=78 status=Discharging cycle_count=12
 cd "$out"
 binds=(); for tool in os-agentd os-ctl os-bridge-mcp hanul-ime hanul-ctl; do
     [ -x "$HOME/.local/bin/$tool" ] && binds+=(--ro-bind "$HOME/.local/bin/$tool" "/tmp/installed/$tool"); done
+# Lumen ID is called by its full path. Where it is installed, a stand-in without a camera lies over it.
+lumen=/usr/local/bin/lumen-id; [ -e $lumen ] && binds+=(--ro-bind "$here/fake_lumen_id.py" $lumen)
+# Optional extra coverage on machines with the matching compositor plugin.
+if [ -n "${LUMEN_GLASS:-}" ]; then binds+=(--ro-bind "$LUMEN_GLASS" /tmp/lumen-glass.so); fi
 inner='
 mkdir -p "$XDG_RUNTIME_DIR" ~/.local/state ~/.local/bin ~/.config/hypr/config /tmp/fake /tmp/fakebin; touch /tmp/fake/{events,calls}
 for t in wpctl pactl nmcli brightnessctl systemctl gsettings bluetoothctl powerprofilesctl hyprlock uwsm; do ln -s /tmp/tests/fake_tool.sh /tmp/fakebin/$t; done
+cmp -s /tmp/tests/fake_lumen_id.py /usr/local/bin/lumen-id && ln -s /tmp/tests/fake_tool.sh /tmp/fakebin/pkexec
 ln -s /tmp/tests/fake_tool.sh ~/.local/bin/system-theme; ln -s /tmp/installed/* ~/.local/bin/
 export PATH=/tmp/fakebin:$PATH
 cp /tmp/tests/hyprland.lua ~/.config/hypr/; cp /tmp/inputs.lua ~/.config/hypr/config/; echo light > ~/.local/state/system-theme
@@ -32,9 +37,20 @@ for _ in $(seq 100); do sock=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name "waylan
 export WAYLAND_DISPLAY=$(basename "$sock") HYPRLAND_INSTANCE_SIGNATURE=$(ls "$XDG_RUNTIME_DIR/hypr" | head -1)
 for _ in $(seq 20); do hyprctl monitors | grep -q Monitor && break; hyprctl output create headless >/dev/null; sleep .3; done; sleep .7
 hyprctl dismissnotify >/dev/null
+if [ -e /tmp/lumen-glass.so ]; then
+    hyprctl plugin load /tmp/lumen-glass.so || exit 1
+    hyprctl eval "hl.plugin.lumen_glass.configure({enabled = true})" || exit 1
+fi
 ~/.local/bin/hanul-ime > /tmp/out/ime.log 2>&1 &
 sleep .5
-. /tmp/lib.sh; . "/tmp/tests/$1"; finish
+. /tmp/lib.sh; . "/tmp/tests/$1"
+if [ -e /tmp/lumen-glass.so ]; then
+    for metric in gl_errors rejected plates fill_failures; do
+        result=$(hyprctl repl "return hl.plugin.lumen_glass.stats().$metric" | tail -1 | tr -d "\"")
+        if [ "$result" = 0 ]; then ok "lumen-glass $metric=0"; else bad "lumen-glass $metric" "$result"; fi
+    done
+fi
+finish
 '
 exec timeout "${LIMIT:-150}" bwrap --ro-bind / / --dev /dev --dev-bind /dev/dri/renderD128 /dev/dri/renderD128 --proc /proc \
   --tmpfs /run --tmpfs /tmp --tmpfs /home --dir /home/test --bind "$out" /tmp/out \

@@ -13,6 +13,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/OsShellSdk.cmake")
 # Without a window: configuration, IPC and command line
 add_library(os-settings-core STATIC
     src/InputsConfig.cpp
+    src/LumenIdScan.cpp
     src/Options.cpp
     src/SingleInstance.cpp
 )
@@ -21,10 +22,13 @@ target_compile_options(os-settings-core PRIVATE -Wall -Wextra)
 target_link_libraries(os-settings-core PUBLIC OsShell::Services)
 
 add_executable(os-settings
+    src/Controls.cpp
+    src/LineProcess.cpp
     src/Model.cpp
     src/Pages.cpp
     src/SettingsView.cpp
-    src/Widgets.cpp
+    src/Sheets.cpp
+    src/Style.cpp
     src/main.cpp
 )
 target_compile_options(os-settings PRIVATE -Wall -Wextra)

@@ -38,6 +38,7 @@ case $name in
             "--user disable hanul-ime.service") echo "$name $*" >> $S/calls; set_ ime.enabled disabled ;;
             *) echo "$name $*" >> $S/calls ;;
         esac ;;
+    pkexec) exec "$@" ;;
     gsettings) echo "'Pretendard Medium 11'" ;;
     system-theme) sleep .2; set_ theme "$1"; echo "$1" > ~/.local/state/system-theme.new; mv ~/.local/state/system-theme.new ~/.local/state/system-theme; hyprctl reload > /dev/null ;;
 esac

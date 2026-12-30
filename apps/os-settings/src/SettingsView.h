@@ -1,52 +1,56 @@
+// The window: paper, one pane of glass with the sections, and the section that is open.
 #pragma once
-
+#include "Controls.h"
 #include "Model.h"
-#include "Pages.h"
-#include "UiUi/Views/ScrollView/ScrollView.h"
-#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
-#include "Widgets.h"
+#include "UiUi/Controllers/AlertController/AlertController.h"
+#include "UiUi/Controllers/SplitViewController/SplitViewController.h"
+#include "UiUiLinux/UiUiLinuxHost.h"
 #include <array>
-#include <functional>
-#include <memory>
 
-// The window's content: sections on the left, the page of the chosen one on the right.
-class SettingsView final : public uiui::View {
+namespace settings {
+class Page;
+class Sidebar;
+class Sheet;
+class LumenIdStudio;
+
+class SettingsView final : public uiui::SplitViewController {
     public:
-    struct Actions {
-        std::function<void()> close;
-        std::function<void()> move; // the window follows the pointer from here on
-    };
-
-    static std::shared_ptr<SettingsView> create(Model &model, Section section, Actions actions);
-
-    Section section() const { return section_; }
+    static std::shared_ptr<SettingsView> create(Model &model, Section section);
+    explicit SettingsView(Model &model) : model_(model) {}
+    void attach(uiui::LinuxHost &host, Action close);
     void show(Section section);
-    // Something in the model changed
+    Section current() const { return current_; }
     void refresh();
-    void scrollBy(double points);
-    // Everything that can be clicked, in window coordinates
-    std::vector<Row::Target> targets();
-
-    protected:
-    void layoutSubviews() override;
+    void updateScan();
+    void printTargets() const;
+    bool handleKey(const uiui::wayland::KeyInput &event);
 
     private:
-    class SidebarItem;
-    class DragArea;
-    class ScrollObserver;
+    std::shared_ptr<Page> makePage(Section section);
+    std::shared_ptr<SettingsView> self() { return std::static_pointer_cast<SettingsView>(shared_from_this()); }
+    void viewDidLoad() override;
+    void viewWillLayoutSubviews() override;
+    void layoutWindowButtons();
+    void startScan(LumenIdScan::Kind kind, std::string label);
+    void ask(std::string question, std::string verb, Action apply);
+    void pickBrightness();
+    void closeOverlays();
+    void toggleMaximize();
 
-    void updateScrollEdge();
-
-    Model *model_ = nullptr;
-    Section section_ = Section::Appearance;
-    std::shared_ptr<uiui::VisualEffectView> sidebar_;
-    std::shared_ptr<uiui::Label> name_, title_, subtitle_, hint_;
-    std::array<std::shared_ptr<SidebarItem>, kSections.size()> items_;
-    std::shared_ptr<DragArea> dragArea_, sidebarDragArea_;
-    std::shared_ptr<uiui::Button> close_;
-    std::shared_ptr<HoverTracker> closeHover_;
-    std::shared_ptr<uiui::View> edge_;
-    std::shared_ptr<uiui::ScrollView> scroll_;
-    std::shared_ptr<ScrollObserver> observer_;
+    Model &model_;
+    uiui::LinuxHost *host_ = nullptr;
+    Section current_ = Section::Display;
+    std::shared_ptr<Sidebar> rail_;
     std::shared_ptr<Page> page_;
+    std::shared_ptr<LumenIdStudio> studio_;
+    std::shared_ptr<Sheet> brightness_;
+    std::shared_ptr<uiui::AlertController> question_;
+    std::string scanLabel_;
+    Action close_;
+    std::shared_ptr<uiui::ImageView> paper_;
+    ipr::Size paperSize_;
+    bool paperDark_ = false;
+    std::array<std::shared_ptr<PressButton>, 3> windowButtons_; // minimize, maximize, close
+    Node drag_;
 };
+} // namespace settings

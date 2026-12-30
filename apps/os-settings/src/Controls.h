@@ -1,0 +1,146 @@
+// The form a page is filled in with. It keeps the identity of every native control while the services report,
+// so nothing that is being touched is ever replaced.
+#pragma once
+
+#include "Style.h"
+#include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
+#include "UiUi/Views/Button/Button.h"
+#include "UiUi/Views/Label/Label.h"
+#include "UiUi/Views/ProgressView/ProgressView.h"
+#include "UiUi/Views/SegmentedControl/SegmentedControl.h"
+#include "UiUi/Views/Slider/Slider.h"
+#include "UiUi/Views/Stepper/Stepper.h"
+#include "UiUi/Views/Switch/Switch.h"
+#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace settings {
+using uiui::Label;
+using uiui::TextAlignment;
+using Action = std::function<void()>;
+
+// Where the controls are, for tests.
+struct Targets {
+    void add(std::string name, const Node &view, std::optional<ipr::Point> point = {});
+    void print(const Node &window) const;
+    void clear() { items.clear(); }
+
+    struct Target {
+        std::string name;
+        std::weak_ptr<View> view;
+        std::optional<ipr::Point> point;
+    };
+    std::vector<Target> items;
+};
+
+// A native button that answers the pointer in its own area only: no lift, no shadow, no scaling of the text.
+class PressButton final : public uiui::Button {
+    public:
+    void setFills(Color rest, Color hover, Color press);
+    // Text and symbol as given in every state; the reason why something cannot be pressed stands beside it.
+    void setContent(const std::string &title, const Type &type, Color ink, Picture image = {}, double padding = 0,
+                    double gap = 8, bool leading = false);
+
+    private:
+    std::optional<uiui::PointerStyle> pointerInteractionStyleForRegion(
+        uiui::PointerInteraction &, const std::shared_ptr<uiui::PointerRegion> &) override;
+    void pointerInteractionWillEnterRegion(uiui::PointerInteraction &, const std::shared_ptr<uiui::PointerRegion> &,
+                                           uiui::PointerInteractionAnimator &) override;
+    void pointerInteractionWillExitRegion(uiui::PointerInteraction &, const std::shared_ptr<uiui::PointerRegion> &,
+                                          uiui::PointerInteractionAnimator &) override;
+    void stateDidChange() override;
+    void fill(double seconds);
+    Color rest_ = Color::clear(), hover_ = Color::clear(), press_ = Color::clear();
+    bool hovered_ = false;
+};
+
+// Glass of this window's own scene, over the paper it draws itself. Never handed to the compositor.
+void makeGlass(const std::shared_ptr<uiui::VisualEffectView> &view, uiui::GlassEffectStyle style, double radius,
+               bool dark);
+
+double textWidth(const std::string &value, const Type &type);
+
+struct Choice {
+    std::string label, value;
+    const char *image = nullptr; // instead of the label, whose words then stand next to the control
+};
+
+class Form {
+    public:
+    ~Form();
+    void begin(const Theme &theme);
+    void finish();
+    void stopIndicators();
+
+    // Layout calls are in reading order. If a row changes type, rebuild just the affected tail.
+    template <class T = View> std::shared_ptr<T> place(const Node &parent, ipr::Rect frame) {
+        std::shared_ptr<T> view;
+        if (cursor_ < nodes_.size()) {
+            auto &old = *nodes_[cursor_];
+            if (typeid(old) == typeid(T) && old.superview() == parent)
+                view = std::static_pointer_cast<T>(nodes_[cursor_]);
+            else
+                trim();
+        }
+        if (!view) {
+            view = std::make_shared<T>();
+            parent->addSubview(view);
+            nodes_.push_back(view);
+        }
+        ++cursor_;
+        view->setFrame(frame);
+        return view;
+    }
+
+    std::shared_ptr<Label> text(const Node &parent, ipr::Point at, double width, const std::string &value,
+                                const Type &type, Color color, TextAlignment alignment = TextAlignment::Left);
+    // As many lines as it takes. Returns the height.
+    double paragraph(const Node &parent, ipr::Point at, double width, const std::string &value, const Type &type,
+                     Color color);
+    std::shared_ptr<uiui::ImageView> icon(const Node &parent, ipr::Point at, const Picture &picture, Color tint,
+                                          double box = 20);
+    void line(const Node &parent, double x, double y, double width);
+
+    // Words in the point color, set flush with `right`; the area that answers is 44 high.
+    std::shared_ptr<PressButton> link(const Node &parent, double right, double centerY, std::string name,
+                                      const std::string &title, Action action, std::optional<Color> ink = {},
+                                      Picture image = {});
+    std::shared_ptr<PressButton> filled(const Node &parent, ipr::Rect frame, std::string name,
+                                        const std::string &title, Action action, Picture image = {});
+    std::shared_ptr<PressButton> glassy(const Node &parent, ipr::Rect frame, std::string name,
+                                        const std::string &title, Action action, Picture image = {},
+                                        std::optional<Color> ink = {});
+    void toggle(const Node &parent, double right, double centerY, const std::string &name, bool on,
+                std::function<void(bool)> change, bool enabled = true);
+    void segments(const Node &parent, ipr::Rect frame, const std::string &name, const std::vector<Choice> &choices,
+                  const std::string &value, std::function<void(const std::string &)> change, bool enabled = true);
+    void slider(const Node &parent, ipr::Rect frame, const std::string &name, double fraction,
+                std::function<void(double)> change, bool enabled = true, bool continuous = true);
+    void stepper(const Node &parent, double right, double centerY, const std::string &name, double value,
+                 std::function<void(double)> change, bool enabled = true);
+    void progress(const Node &parent, ipr::Rect frame, double fraction, Color tint);
+    void busy(const Node &parent, ipr::Point center, bool active, bool large = false);
+
+    // The keyboard's way through the controls, in reading order. `step` 0 lets go of them.
+    // Returns the frame to bring into view, in the parent of the control.
+    std::optional<ipr::Rect> moveFocus(int step);
+    // Space and Return press it, Left and Right change its value. False when nothing has the focus.
+    enum class Key { Press, Less, More };
+    bool useFocus(Key key);
+
+    Theme colors{false};
+    Targets targets;
+
+    private:
+    void trim();
+    void drawFocus();
+    std::vector<std::shared_ptr<uiui::Control>> stops() const;
+    std::weak_ptr<uiui::Control> focus_;
+    std::shared_ptr<uiui::ImageView> ring_;
+    std::vector<Node> nodes_;
+    size_t cursor_ = 0;
+};
+} // namespace settings

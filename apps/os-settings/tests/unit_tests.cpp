@@ -1,5 +1,6 @@
 // The parts without a window: the inputs.lua patcher, the command line, the single-instance socket.
 #include "InputsConfig.h"
+#include "LumenIdScan.h"
 #include "Options.h"
 #include "SingleInstance.h"
 #include "os_services/paths.hpp"
@@ -13,7 +14,9 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <thread>
+#include <utility>
 
 namespace {
 int failures = 0, checks = 0;
@@ -135,14 +138,30 @@ void writesInputs() {
 void routesSections() {
     for (size_t index = 0; index < kSections.size(); ++index) {
         CHECK(size_t(kSections[index].section) == index);
-        CHECK(parseSection(std::to_string(index)) == kSections[index].section);
+        CHECK(parseSection(std::to_string(index)) == (index < 7 ? std::optional(kSections[index].section) : std::nullopt));
         CHECK(parseSection(kSections[index].id) == kSections[index].section);
     }
-    CHECK(parseSection("display") == Section::Appearance);
+    // The ids and numbers that others call it with
+    static constexpr const char *ids[]{"appearance", "network", "sound", "input", "windows", "agent", "power"};
+    for (size_t index = 0; index < 7; ++index) CHECK(parseSection(ids[index]) == parseSection(std::to_string(index)));
+    CHECK(parseSection("display") == Section::Display);
     for (const char *bad : {"", "7", "-1", "00", "Agent", "agents", " 1"}) CHECK(!parseSection(bad));
-    CHECK(sectionAfter(Section::Appearance, -1) == Section::Power);
-    CHECK(sectionAfter(Section::Power, 1) == Section::Appearance);
-    CHECK(sectionAfter(Section::Sound, 1) == Section::Input);
+    // The arrow keys follow the list, and reach every section once
+    CHECK(sectionAfter(Section::Display, -1) == Section::About);
+    CHECK(sectionAfter(Section::About, 1) == Section::Display);
+    CHECK(sectionAfter(Section::Sound, 1) == Section::Trackpad);
+    CHECK(sectionAfter(Section::Trackpad, -1) == Section::Sound);
+    std::set<Section> seen;
+    Section at = Section::Display;
+    for (size_t index = 0; index < kSections.size(); ++index) seen.insert(std::exchange(at, sectionAfter(at, 1)));
+    CHECK(seen.size() == kSections.size() && at == Section::Display);
+}
+
+void namesTheMachine() {
+    CHECK(shortModelName("HP OmniBook 5 Laptop 14-mh0xxx\n") == "OmniBook 5");
+    CHECK(shortModelName("  XPS 13 9340 ") == "XPS 13 9340");
+    CHECK(shortModelName("Laptop") == "Laptop");
+    CHECK(shortModelName("").empty() && shortModelName(" \n").empty());
 }
 
 void parsesOptions() {
@@ -165,7 +184,7 @@ void parsesOptions() {
 
 void parsesCommands() {
     using Kind = InstanceCommand::Kind;
-    for (const auto &command : {InstanceCommand{Kind::Show, {}}, InstanceCommand{Kind::Show, Section::Input},
+    for (const auto &command : {InstanceCommand{Kind::Show, {}}, InstanceCommand{Kind::Show, Section::Keyboard},
                                 InstanceCommand{Kind::Quit, {}}, InstanceCommand{Kind::Ping, {}}}) {
         CHECK(InstanceCommand::parse(command.line()) == command);
     }
@@ -244,6 +263,61 @@ void sharesOneInstance() {
     CHECK(primaries == 1);
     CHECK(delivered == 5);
 }
+
+void readsLumenId() {
+    using Phase = LumenIdScan::Phase;
+    using Kind = LumenIdScan::Kind;
+    CHECK(decodeBase64("Zm9vYg==") == std::vector<uint8_t>{'f', 'o', 'o', 'b'});
+    CHECK(decodeBase64("//79") == std::vector<uint8_t>{255, 254, 253});
+    CHECK(decodeBase64("") == std::vector<uint8_t>{});
+    CHECK(!decodeBase64("abc") && !decodeBase64("ab*=") && !decodeBase64("===="));
+
+    CHECK(nextLumenIdLabel({}) == "기본 얼굴");
+    CHECK(nextLumenIdLabel({{"a", "기본 얼굴"}}) == "추가 얼굴 1");
+    CHECK(nextLumenIdLabel({{"a", "기본 얼굴"}, {"b", "추가 얼굴 1"}, {"c", "추가 얼굴 3"}}) == "추가 얼굴 2");
+    CHECK(nextLumenIdLabel({{"b", "추가 얼굴 1"}}) == "기본 얼굴");
+    CHECK(LumenIdProfile{"a", "", 0, 5}.summary() == "얼굴 샘플 5개");
+    CHECK(LumenIdProfile{"a", "", 1798600000, 5}.summary().find("2026년 12월 30일 등록") == 0);
+
+    auto scan = LumenIdScan::begin(Kind::Enroll);
+    CHECK(scan.phase == Phase::Authorizing && scan.running());
+    CHECK(!scan.take("not json") && !scan.take("[1]") && !scan.take(R"({"event":"later"})"));
+    CHECK(scan.take(R"({"event":"progress","step":1,"total":5,"message":"왼쪽"})"));
+    CHECK(scan.phase == Phase::Scanning && scan.step == 1 && scan.message == "왼쪽");
+    const std::string pixels(344, 'A'); // 256 zeros take 344 characters
+    const auto frame = [](const std::string &rest) { return R"({"event":"frame","step":2,"total":5,"message":"오른쪽",)" + rest + "}"; };
+    CHECK(scan.take(frame(R"("detected":true,"cx":0.4,"cy":0.6,"size":0.5,"state":"turn","previewSide":16,"preview":")" +
+                          pixels.substr(0, 342) + "==\"")));
+    CHECK(scan.step == 2 && scan.face && scan.face->cx == 0.4 && scan.good && scan.preview.size() == 256 && scan.previewSide == 16);
+    // A picture that is not as large as it says is left out, and the last one stays
+    CHECK(scan.take(frame(R"("detected":false,"state":"no_face","previewSide":96,"preview":"AAAA")")));
+    CHECK(!scan.face && !scan.good && scan.previewSide == 16);
+    CHECK(scan.take(frame(R"("detected":true,"cx":9,"cy":-3,"size":0.5,"state":"too_far")")));
+    CHECK(scan.face->cx == 1 && scan.face->cy == 0 && !scan.good);
+    CHECK(scan.take(R"({"event":"frame","step":99,"total":99})") && scan.step == 12 && scan.total == 12);
+
+    auto done = scan;
+    CHECK(done.take(R"({"event":"enrolled","samples":5})"));
+    CHECK(done.phase == Phase::Done && done.step == done.total && done.preview.empty() && !done.running());
+    done.ended(0, ""); // what comes after the end changes nothing
+    CHECK(done.phase == Phase::Done && !done.take(R"({"event":"error"})"));
+
+    auto lost = scan;
+    CHECK(lost.take(R"({"event":"error","reason":"timeout","detail":"incomplete"})"));
+    CHECK(lost.phase == Phase::Failed && lost.message == "끝까지 등록하지 못했어요");
+    scan.ended(1, "gone\n");
+    CHECK(scan.phase == Phase::Failed && scan.detail == "gone" && scan.preview.empty());
+    auto refused = LumenIdScan::begin(Kind::Enroll);
+    refused.ended(126, "Error executing command as another user: Request dismissed");
+    CHECK(refused.phase == Phase::Failed && refused.message == "관리자 인증을 하지 않았어요");
+    auto offline = LumenIdScan::begin(Kind::Enroll);
+    CHECK(offline.take(R"({"ok":false,"error":"daemon_unavailable"})") && offline.phase == Phase::Failed);
+
+    auto test = LumenIdScan::begin(Kind::Test);
+    CHECK(test.phase == Phase::Scanning && test.take(R"({"event":"scanning"})") && test.take(R"({"event":"face_detected"})"));
+    CHECK(test.take(R"({"event":"matched","score":0.8349,"elapsedMs":412})"));
+    CHECK(test.phase == Phase::Done && test.detail == "일치도 83% · 412 ms");
+}
 } // namespace
 
 int main() {
@@ -251,9 +325,11 @@ int main() {
     patchesInputs();
     writesInputs();
     routesSections();
+    namesTheMachine();
     parsesOptions();
     parsesCommands();
     sharesOneInstance();
+    readsLumenId();
     std::cout << checks - failures << " of " << checks << " checks passed\n";
     return failures > 0;
 }

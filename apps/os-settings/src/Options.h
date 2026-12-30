@@ -6,33 +6,52 @@
 #include <string>
 #include <string_view>
 
-enum class Section { Appearance, Network, Sound, Input, Windows, Agent, Power };
+// The first seven have a number on the command line. What came later has only a name.
+enum class Section { Display, Network, Sound, Keyboard, Windows, Agent, Battery, Bluetooth, Trackpad, LumenId, About };
 
 struct SectionInfo {
     Section section;
     const char *id;
     const char *symbol;
     const char *title;
-    const char *subtitle;
 };
 
-inline constexpr std::array<SectionInfo, 7> kSections{{
-    {Section::Appearance, "appearance", "sun.max", "외관 · 화면", "테마, 화면 밝기, 작업 표시줄, 창 버튼을 조절해요"},
-    {Section::Network, "network", "wifi", "네트워크 · 블루투스", "Wi-Fi와 블루투스 기기를 연결해요"},
-    {Section::Sound, "sound", "speaker.wave.2", "소리", "출력 음량과 마이크를 조절해요"},
-    {Section::Input, "input", "keyboard", "입력 · 한글 · 트랙패드", "한글 입력기, 트랙패드, 키보드 감각을 맞춰요"},
-    // UiUi's Linux symbols have no rectangle.grid.2x2
-    {Section::Windows, "windows", "square.grid.2x2", "창 · 멀티태스킹", "창 배치 방식을 고르고 조작법을 확인해요"},
-    {Section::Agent, "agent", "sparkles", "에이전트", "엔진을 고르고, 에이전트가 한 일을 확인해요"},
-    {Section::Power, "power", "bolt", "전원 · 시스템", "전원, 배터리, 시스템 정보를 확인해요"},
+inline constexpr std::array<SectionInfo, 11> kSections{{
+    {Section::Display, "appearance", "display", "화면"},
+    {Section::Network, "network", "wifi", "Wi-Fi"},
+    {Section::Sound, "sound", "speaker.wave.2", "소리"},
+    {Section::Keyboard, "input", "keyboard", "키보드"},
+    {Section::Windows, "windows", "macwindow", "창"},
+    {Section::Agent, "agent", "message", "에이전트"},
+    {Section::Battery, "power", "battery.100", "배터리"},
+    {Section::Bluetooth, "bluetooth", "bluetooth", "블루투스"},
+    {Section::Trackpad, "trackpad", "hand.tap", "트랙패드"},
+    {Section::LumenId, "lumen", "viewfinder", "Lumen ID"},
+    {Section::About, "about", "laptopcomputer", "이 컴퓨터"},
 }};
+inline constexpr size_t kNumberedSections = 7;
 
 inline const SectionInfo &infoOf(Section section) { return kSections[size_t(section)]; }
 
-// "0" to "6", or an id. "display", the name in the Quickshell settings, is the first one.
+// As they are listed: what is on the screen, what it is connected to, what it is worked with, and the machine
+struct ListedSection {
+    Section section;
+    bool startsGroup = false;
+};
+inline constexpr std::array<ListedSection, kSections.size()> kList{{
+    {Section::Display}, {Section::Windows},
+    {Section::Network, true}, {Section::Bluetooth}, {Section::Sound},
+    {Section::Trackpad, true}, {Section::Keyboard},
+    {Section::LumenId, true}, {Section::Battery}, {Section::Agent}, {Section::About},
+}};
+
+// "0" to "6", or an id. "display" is the first one, too.
 std::optional<Section> parseSection(std::string_view text);
-// Wraps around at both ends
+// The next one in the list. Wraps around at both ends.
 Section sectionAfter(Section section, int step);
+
+// What a machine is called in short: "HP OmniBook 5 Laptop 14-mh0xxx" is an "OmniBook 5"
+std::string shortModelName(std::string_view productName);
 
 struct Options {
     std::optional<bool> dark; // --dark or --light; otherwise the desktop's theme

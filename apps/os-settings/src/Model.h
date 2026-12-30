@@ -5,6 +5,8 @@
 #pragma once
 
 #include "InputsConfig.h"
+#include "LineProcess.h"
+#include "LumenIdScan.h"
 #include "Options.h"
 #include "UiUiLinux/EventLoop.h"
 #include "UiUiLinux/WaylandApp.h"
@@ -104,8 +106,38 @@ class Model {
     std::string accessibility;      // "" until asked
     bool accessibilityWorks = false;
 
+    // ---- Lumen ID ----
+    struct LumenIdState {
+        bool known = false;
+        bool daemonOnline = false;
+        bool enabled = false;
+        bool autoDismiss = true;
+        bool cameraAvailable = false;
+        bool modelsReady = false;
+        std::string cameraName;
+        std::vector<LumenIdProfile> profiles;
+        bool ready() const { return daemonOnline && cameraAvailable && modelsReady; }
+    };
+    LumenIdState lumenId;
+    bool lumenIdBusy = false;
+    std::string lumenIdStatus;
+    void readLumenId();
+    void setLumenIdEnabled(bool enabled);
+    void setLumenIdAutoDismiss(bool autoDismiss);
+    void deleteLumenId(const std::string &id); // one face; does nothing without an id
+    void deleteEveryLumenId();
+    // The sheet over the window. It changes with every picture of the camera, too often for `changed`.
+    LumenIdScan scan;
+    std::function<void()> scanChanged;
+    void startScan(LumenIdScan::Kind kind, std::string labelOverride = {});
+    // Closes the sheet, and the camera with it when it is on
+    void closeScan();
+
     // ---- System ----
     std::vector<std::pair<std::string, std::string>> machine; // label, value
+
+    void copy(const std::string &text); // to the clipboard
+    std::string copyStatus;
 
     // The last thing that a service could not do
     std::string failure;
@@ -126,6 +158,9 @@ class Model {
     void readWindowOptions();
     void readMachine(bool queryCompositor = true);
     void askBridge();
+    void hangUpScan();
+    void deleteFaces(std::vector<std::string> which, std::string done);
+    void tellScan();
     void setWindowOption(const char *pref, std::optional<bool> &value, bool on);
     void saveInput(InputKey key, const std::string &value);
     // A reload of Hyprland's configuration undoes what is set live. `then` causes the reload.
@@ -138,10 +173,12 @@ class Model {
     os_services::Reactor local_;
     os_services::ProcessRunner processes_{local_};
     os_services::DirWatcher files_{local_};
+    std::unique_ptr<LineProcess> scanProcess_;
+    std::vector<std::unique_ptr<LineProcess>> hungUp_; // on their way out
     std::vector<std::unique_ptr<uiui::wayland::EventLoop::Watch>> watches_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
-    Section section_ = Section::Appearance;
+    Section section_ = Section::Display;
     bool servicesStarted_ = false, agentStarted_ = false, inputsWatched_ = false;
     bool refreshPending_ = false, dark_ = false, forcedDark_ = false;
     os_services::BarPrefs initialBarPrefs_;
