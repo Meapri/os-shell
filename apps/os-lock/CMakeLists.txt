@@ -34,13 +34,18 @@ pkg_check_modules(OS_LOCK_PKGS REQUIRED IMPORTED_TARGET pam cairo-ft fontconfig 
 
 add_library(os_lock_ui STATIC
     src/clock_view.cpp
+    src/face_id_painter.cpp
     src/greetd_auth.cpp
     src/lock_screen_controller.cpp
+    src/lumen_id_client.cpp
+    src/lumen_id_pill.cpp
     src/media_card.cpp
     src/minute_clock.cpp
+    src/onjeom.cpp
     src/pam_auth.cpp
     src/password_field.cpp
     src/password_input.cpp
+    src/person_view.cpp
     src/power_bar.cpp
     src/secret.cpp
     src/silk_wallpaper_view.cpp
@@ -58,6 +63,13 @@ target_compile_options(os-lock PRIVATE -Wall -Wextra)
 target_link_libraries(os-lock PRIVATE os_lock_ui)
 target_link_options(os-lock PRIVATE -Wl,--gc-sections)
 install(TARGETS os-lock RUNTIME DESTINATION bin)
+
+# Locks before the machine sleeps; systemd/os-lock-sleep.service runs it
+pkg_check_modules(OS_LOCK_SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
+add_executable(os-lock-sleep src/sleep_main.cpp)
+target_compile_options(os-lock-sleep PRIVATE -Wall -Wextra)
+target_link_libraries(os-lock-sleep PRIVATE PkgConfig::OS_LOCK_SYSTEMD)
+install(TARGETS os-lock-sleep RUNTIME DESTINATION bin)
 
 add_executable(os-lock-preview src/preview_main.cpp)
 target_compile_options(os-lock-preview PRIVATE -Wall -Wextra)

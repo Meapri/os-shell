@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# greetd [initial_session]: signs in without a password at boot, into a session that Hyprland starts locked.
+set -eu
+export OS_BOOT_LOCK=1
+exec /usr/local/bin/os-user-session

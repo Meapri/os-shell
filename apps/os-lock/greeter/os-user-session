@@ -1,0 +1,39 @@
+#!/usr/bin/env sh
+# Silent user session launcher started by greetd: by os-boot-session at boot, or after os-lock --greeter unlocks.
+# Routes uwsm/Hyprland stdout/stderr to a state log
+# instead of tty1 so the login-to-desktop handoff has zero console text flash.
+set -eu
+
+# Skip writing to VT1 by default so kernel deferred fbcon takeover preserves Plymouth's --retain-splash
+# HP logo seamlessly until Hyprland + os-lock paints frame #1. Set OS_SESSION_CLEAR_VT=1 to force clear.
+if [ "${OS_SESSION_CLEAR_VT:-0}" = "1" ] && [ -t 1 ]; then
+    printf '\033[2J\033[H\033[?25l' 2>/dev/null || true
+fi
+
+LOG_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}"
+mkdir -p "${LOG_DIR}" 2>/dev/null || true
+if [ -d "${LOG_DIR}" ] && [ -w "${LOG_DIR}" ]; then
+    exec >"${LOG_DIR}/os-session.log" 2>&1
+else
+    exec >/dev/null 2>&1
+fi
+
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ]; then
+    : > "${XDG_RUNTIME_DIR}/os-shell-reveal-on-start" 2>/dev/null || true
+fi
+
+# At boot (os-boot-session) nobody has given a password yet. Hyprland itself starts locked, before it takes any input,
+# and stays so if the lock screen fails; after a crash its watchdog starts it with the same arguments.
+if [ "${OS_BOOT_LOCK:-0}" = "1" ]; then
+    unset OS_BOOT_LOCK
+    set -- -- --locked-cmd /usr/local/bin/os-lock-boot
+    if [ -x /usr/bin/uwsm ]; then
+        exec /usr/bin/uwsm start -e -D Hyprland -- /usr/bin/start-hyprland "$@"
+    fi
+    exec /usr/bin/start-hyprland "$@"
+fi
+
+if [ -x /usr/bin/uwsm ]; then
+    exec /usr/bin/uwsm start -e -D Hyprland hyprland.desktop
+fi
+exec /usr/bin/start-hyprland

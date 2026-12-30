@@ -1,42 +1,43 @@
-// The glass capsule: placeholder, dots, submit button, spinner and the shake. It is told how many characters
-// there are and never sees them.
 #pragma once
 
 #include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
+#include "UiUiLinux/EventLoop.h"
 #include "view_helpers.hpp"
-
-#include <array>
 
 namespace os_lock {
 
+// The row under the name. A drop of clear glass takes the password; once a face was recognized the glass is gone, and
+// the same place says how to go on. It is told a count only: Secret and PasswordInput stay in the controller.
 class PasswordField final : public uiui::View {
 public:
-    static constexpr double kWidth = 296, kHeight = 48;
+    static constexpr double kWidth = 312, kHeight = 52;
     static constexpr size_t kVisibleDots = 18;
+    enum class Mode { Entry, WaitForKey, Hidden };
 
-    explicit PasswordField(std::function<void()> submit);
+    PasswordField(uiui::wayland::EventLoop &loop, std::function<void()> submit, std::function<void()> dismiss);
     void assemble();
-
+    void setMode(Mode mode);
     void setCharacters(size_t count);
     void setChecking(bool checking);
-    void shake();
-    size_t shownDots() const { return std::min(count_, kVisibleDots); }
-    const std::shared_ptr<PressableView> &submitButton() const { return submit_; }
+    size_t shownDots() const { return count_; }
+    Mode mode() const { return mode_; }
+    const auto &submitButton() const { return submit_; }
+    const auto &dismissButton() const { return dismiss_; }
 
 protected:
     void layoutSubviews() override;
 
 private:
-    void updateState();
-    void slide(double from);
+    void refresh();
 
-    std::shared_ptr<uiui::VisualEffectView> glass_ = makeGlass(kHeight / 2);
-    std::shared_ptr<uiui::Label> placeholder_;
-    std::shared_ptr<uiui::View> window_ = std::make_shared<uiui::View>(), strip_ = std::make_shared<uiui::View>();
-    std::array<std::shared_ptr<uiui::View>, kVisibleDots> dots_;
-    std::shared_ptr<PressableView> submit_;
-    std::shared_ptr<SymbolView> arrow_;
-    std::shared_ptr<uiui::ActivityIndicatorView> spinner_;
+    std::shared_ptr<Glass> glass_ = makeView<Glass>(uiui::GlassEffectStyle::Clear, kHeight / 2);
+    std::shared_ptr<Caption> hint_ = makeView<Caption>(type::control, onjeom::sub, true);
+    std::shared_ptr<Caption> dots_ = makeView<Caption>(Type{19, 24, uiui::FontWeight::Medium}, onjeom::ink, true);
+    std::shared_ptr<uiui::View> caret_ = std::make_shared<uiui::View>();
+    std::shared_ptr<LensButton> submit_, dismiss_;
+    std::shared_ptr<uiui::ActivityIndicatorView> spinner_ = std::make_shared<uiui::ActivityIndicatorView>();
+    uiui::wayland::Timer progressDelay_;
+    Mode mode_ = Mode::Entry;
     size_t count_ = 0;
     bool checking_ = false;
 };

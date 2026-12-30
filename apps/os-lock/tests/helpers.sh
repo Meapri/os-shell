@@ -12,7 +12,9 @@ press() { # CONTROL
     [ -n "$at" ] || { bad "press $1" "no such control"; return; }
     inject move $(( ${at% *} - 1 )) ${at#* } move $at click
 }
-away() { inject move 60 400 move 40 420; }
+# The power buttons lie behind one
+open_power() { press power/menu; sleep .4; }
+away() { inject move 620 330 move 640 340; }
 play() { python3 /tmp/tests/fake_player.py /tmp/cover.png > "$O/player.log" 2>&1 & PLAYER=$!; }
 [ -e /tmp/cover.png ] || rsvg-convert /tmp/tests/cover.svg -o /tmp/cover.png
 # Not across a minute, when the clock is meant to draw
@@ -21,18 +23,21 @@ still() { # LABEL   no frame, wakeup or CPU time for three seconds
     settle_minute 53; local a b; a=$(stat probe presents); rest probe "$1" 3; b=$(stat probe presents)
     expect "$1: 0 frames in 3 s (presents $a, then $b)" "$a == $b && $a > 0"
 }
-shakes() { # LABEL   types a wrong password, and follows where the text in the field begins, in pixels of the output
-    /tmp/bin/uiui-record 440 640 200 32 1.8 $O/shake > /dev/null & sleep .3; inject type 'nope<Enter>'; wait $!
-    python3 - $O/shake.raw > $O/shake-edges.txt <<'P'
+refuses() { # LABEL   types a wrong password, and follows where the entry begins, in pixels of the output
+    /tmp/bin/uiui-record 96 522 200 32 1.8 $O/refuse > /dev/null & sleep .3; inject type 'nope<Enter>'; wait $!
+    python3 - $O/refuse.raw > $O/refuse-edges.txt <<'P'
 import sys
 W, H = 300, 48
 data = open(sys.argv[1], "rb").read()
 frames = [data[i:i + W * H * 4] for i in range(0, len(data), W * H * 4)]
-print(*[next((x for x in range(80, W) if any(f[(y * W + x) * 4 + 1] > 125 for y in range(12, 36))), 0) if any(f) else 0 for f in frames])
+print(*[next((x for x in range(8, W) if any(f[(y * W + x) * 4 + 1] > 150 for y in range(12, 36))), 0) if any(f) else 0 for f in frames])
 P
-    local low high last
-    read -r low high last <<< "$(tr ' ' '\n' < $O/shake-edges.txt | awk 'NR == 1 {lo = hi = $1} {if ($1 < lo) lo = $1; if ($1 > hi) hi = $1; last = $1} END {print lo, hi, last}')"
-    echo "        the text rests at $last px, and swings from $low to $high"
-    expect "$1" "$last - $low >= 9 && $high - $last >= 6"
-    rm $O/shake.raw
+    local low last
+    read -r low last <<< "$(tr ' ' '\n' < $O/refuse-edges.txt | awk '$1 > 0 {if (!lo || $1 < lo) lo = $1; last = $1} END {print lo, last}')"
+    echo "        the entry begins at $last px, and never before $low"
+    expect "$1" "$low == $last && $last > 0"
+    rm $O/refuse.raw
+}
+contrast() { # NAME   the picture, and the same one without its writing
+    shot "$1"; say probe bare .3; grim "$O/$1-bare.png"; say probe inked .3
 }

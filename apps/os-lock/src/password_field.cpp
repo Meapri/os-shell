@@ -1,150 +1,109 @@
 #include "password_field.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 namespace os_lock {
 namespace {
-
-constexpr double kInset = 20, kDot = 8.5, kPitch = 12.4, kButton = 32;
-constexpr double kButtonInset = (PasswordField::kHeight - kButton) / 2;
-
-uiui::Color placeholderInk(bool light) {
-    return light ? uiui::Color(0, 0, 0, 0.56f) : uiui::Color(1, 1, 1, 0.64f);
-}
-
-const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
-
+constexpr double kInset = 20, kSubmit = 40, kSubmitInset = (PasswordField::kHeight - kSubmit) / 2;
+constexpr const char *kContinue = "계속하려면 아무 키나 누르세요";
 } // namespace
 
-PasswordField::PasswordField(std::function<void()> submit) {
-    const auto &content = glass_->contentView();
-    placeholder_ = makeLabel(15, uiui::FontWeight::Medium, placeholderInk);
-    content->addSubview(placeholder_);
-
-    window_->setClipsToBounds(true);
-    window_->setUserInteractionEnabled(false);
-    window_->addSubview(strip_);
-    content->addSubview(window_);
-    for (size_t index = 0; index < dots_.size(); ++index) {
-        auto dot = std::make_shared<uiui::View>();
-        dot->setBackgroundColor(ink(ShellPalette::inkPrimary));
-        dot->layer()->setCornerRadius(kDot / 2);
-        dot->setFrame({2 + double(index) * kPitch, (kHeight - kDot) / 2, kDot, kDot});
-        dot->setAlpha(0);
-        strip_->addSubview(dot);
-        dots_[index] = std::move(dot);
-    }
-
-    submit_ = PressableView::create(kButton / 2);
-    submit_->onPrimary = std::move(submit);
-    arrow_ = makeView<SymbolView>("arrow.right", 15, ink(placeholderInk), uiui::ImageSymbolWeight::Bold);
-    arrow_->setBox({0, 0, kButton, kButton});
-    submit_->addSubview(arrow_);
-    content->addSubview(submit_);
-    spinner_ = std::make_shared<uiui::ActivityIndicatorView>();
-    spinner_->setColor(ink(ShellPalette::inkSecondary));
-    spinner_->setUserInteractionEnabled(false);
-    content->addSubview(spinner_);
-    updateState();
+PasswordField::PasswordField(uiui::wayland::EventLoop &loop, std::function<void()> submit, std::function<void()> dismiss)
+    : progressDelay_(loop, [this] {
+          spinner_->startAnimating();
+          refresh();
+      }) {
+    submit_ = makeView<LensButton>(buttonStyle("arrow.right", 18, kSubmit / 2), std::move(submit));
+    dismiss_ = makeView<LensButton>(buttonStyle({}, 0, 0, kContinue, type::group), std::move(dismiss), LensButton::Feedback::None);
+    dismiss_->setContentHorizontalAlignment(uiui::ButtonHorizontalAlignment::Left);
 }
 
 void PasswordField::assemble() {
     addSubview(glass_);
-}
-
-void PasswordField::updateState() {
-    placeholder_->setText(checking_ ? "확인 중..." : "비밀번호 입력");
-    placeholder_->setHidden(count_ > 0 && !checking_);
-    submit_->setHidden(checking_);
-    const bool ready = count_ > 0;
-    submit_->setUserInteractionEnabled(ready);
-    using uiui::Color;
-    if (ready) {
-        // White on dark glass, the accent on light glass
-        submit_->setFill({
-            .rest = ink([](bool light) { return light ? ShellPalette::accent(true) : Color(1, 1, 1, 0.94f); }),
-            .hovered = ink([](bool light) { return light ? Color(0.08f, 0.54f, 1) : Color(1, 1, 1, 1); }),
-            .pressed = ink([](bool light) { return light ? Color(0, 0.40f, 0.88f) : Color(1, 1, 1, 0.74f); }),
-        });
-        arrow_->setTintColor(ink([](bool light) { return light ? Color(1, 1, 1) : Color(0.05f, 0.06f, 0.09f); }));
-    } else {
-        const auto quiet = ink([](bool light) { return light ? Color(0, 0, 0, 0.07f) : Color(1, 1, 1, 0.11f); });
-        submit_->setFill({.rest = quiet, .hovered = quiet, .pressed = quiet});
-        arrow_->setTintColor(ink(placeholderInk));
-    }
-}
-
-// The dots all look alike: a strip that is one pitch off and moves back reads as the text scrolling
-void PasswordField::slide(double from) {
-    uiui::View::performWithoutAnimation([&] { strip_->setTransform(ipr::Transform3D::translation(from, 0)); });
-    uiui::View::animateSpring(0.22, 0, 0, 0, kFromCurrent, [this] { strip_->setTransform({}); });
-}
-
-void PasswordField::setCharacters(size_t count) {
-    if (count == count_) return;
-    const size_t before = count_;
-    count_ = count;
-    const auto shrunk = ipr::Transform3D::scale(0.3, 0.3);
-    const auto pop = [&](const std::shared_ptr<uiui::View> &dot) {
-        uiui::View::performWithoutAnimation([&] {
-            dot->setTransform(shrunk);
-            dot->setAlpha(1);
-        });
-        uiui::View::animateSpring(0.28, 0.42, 0, 0, kFromCurrent, [&] { dot->setTransform({}); });
-    };
-    const size_t shown = shownDots(), shownBefore = std::min(before, kVisibleDots);
-    if (count == before + 1 && before >= kVisibleDots) {
-        slide(kPitch);
-        pop(dots_.back());
-    } else if (count + 1 == before && count >= kVisibleDots) {
-        slide(-kPitch);
-    } else {
-        for (size_t index = shownBefore; index < shown; ++index) pop(dots_[index]);
-        uiui::View::animate(0.14, 0, kFromCurrent, [&] {
-            for (size_t index = shown; index < shownBefore; ++index) {
-                dots_[index]->setAlpha(0);
-                dots_[index]->setTransform(shrunk);
-            }
-        });
-    }
-    if (shown > 0) {
-        // More text to the left
-        const double alpha = count > kVisibleDots ? 0.4 : 1;
-        uiui::View::performWithoutAnimation([&] { dots_[0]->setAlpha(alpha); });
-    }
-    if ((before == 0) != (count == 0)) updateState();
-}
-
-void PasswordField::setChecking(bool checking) {
-    if (checking == checking_) return;
-    checking_ = checking;
-    if (checking) spinner_->startAnimating();
-    else spinner_->stopAnimating();
-    updateState();
-}
-
-void PasswordField::shake() {
-    const uiui::AnimationOptions out(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
-    uiui::View::animate(0.06, 0, out, [this] { setTransform(ipr::Transform3D::translation(-14, 0)); },
-                        [weak = weak_from_this()](bool) {
-                            const auto view = weak.lock();
-                            if (!view) return;
-                            // Swings about four times before it rests
-                            uiui::View::animate(0.55, 0, 0.17, 0, kFromCurrent, [&] { view->setTransform({}); });
-                        });
+    const auto content = glass_->contentView();
+    content->addSubview(hint_);
+    content->addSubview(dots_);
+    caret_->setBackgroundColor(tone(onjeom::point));
+    caret_->setUserInteractionEnabled(false);
+    caret_->layer()->setCornerRadius(1);
+    content->addSubview(caret_);
+    content->addSubview(submit_);
+    spinner_->setHidesWhenStopped(true);
+    spinner_->setColor(tone(onjeom::ink));
+    spinner_->stopAnimating();
+    content->addSubview(spinner_);
+    addSubview(dismiss_);
+    refresh();
 }
 
 void PasswordField::layoutSubviews() {
-    glass_->setFrame({0, 0, kWidth, kHeight});
-    const double button = kWidth - kButtonInset - kButton;
-    placeholder_->setFrame(snapped({kInset, 0, button - kInset - 8, kHeight}, *this));
-    window_->setFrame(snapped({kInset - 2, 0, button - kInset - 4, kHeight}, *this));
-    // Its transform may be animating
-    strip_->setBounds({0, 0, window_->bounds().size.width, kHeight});
-    strip_->setCenter({window_->bounds().size.width / 2, kHeight / 2});
-    submit_->setFrame(snapped({button, kButtonInset, kButton, kButton}, *this));
-    const auto spinner = spinner_->sizeThatFits({});
-    spinner_->setFrame(snapped({button + (kButton - spinner.width) / 2, (kHeight - spinner.height) / 2, spinner.width, spinner.height}, *this));
+    const auto [w, h] = bounds().size;
+    glass_->setFrame(bounds());
+    const double end = w - kSubmitInset - kSubmit, room = end - kInset - 8;
+    dots_->setFrame(snapped({kInset, 0, room, h}, *this));
+    const double pen = count_ > 0 ? std::min(dots_->width(), room) + 2 : 0;
+    caret_->setFrame(snapped({kInset + pen, h / 2 - 10, 2, 20}, *this));
+    hint_->setFrame(snapped({kInset + 7, 0, room - 7, h}, *this));
+    submit_->setFrame(snapped({end, kSubmitInset, kSubmit, kSubmit}, *this));
+    spinner_->setFrame(snapped({end + kSubmit / 2 - 10, h / 2 - 10, 20, 20}, *this));
+    // Its ink begins where the name's does, and all of its line can be clicked
+    const double bearing = inkExtent(kContinue, type::group, std::max(1., traitCollection().displayScale)).left;
+    dismiss_->setFrame(snapped({-bearing, 0, w, h}, *this));
+}
+
+void PasswordField::setCharacters(size_t count) {
+    count = std::min(count, kVisibleDots);
+    if (count_ == count) return;
+    count_ = count;
+    std::string bullets;
+    for (size_t index = 0; index < count_; ++index) bullets += "•";
+    dots_->setText(std::move(bullets));
+    refresh();
+}
+
+void PasswordField::setMode(Mode mode) {
+    if (mode_ == mode) return;
+    mode_ = mode;
+    submit_->resetFeedback();
+    if (mode != Mode::Entry) setChecking(false);
+    setUserInteractionEnabled(mode != Mode::Hidden);
+    fade(glass_, mode == Mode::Entry ? 1 : 0, .16);
+    dismiss_->setAlpha(0);
+    if (mode == Mode::WaitForKey) fade(dismiss_, 1, .16);
+    refresh();
+}
+
+void PasswordField::setChecking(bool checking) {
+    if (checking_ == checking) return;
+    checking_ = checking;
+    if (checking_) {
+        submit_->resetFeedback();
+        // Most answers are there before anybody could see that they took time
+        progressDelay_.start(std::chrono::milliseconds(220));
+    } else {
+        progressDelay_.stop();
+        spinner_->stopAnimating();
+    }
+    refresh();
+}
+
+void PasswordField::refresh() {
+    const bool waiting = mode_ == Mode::WaitForKey, busy = spinner_->isAnimating();
+    dismiss_->setHidden(!waiting);
+    submit_->setHidden(busy);
+    submit_->setEnabled(!checking_ && mode_ == Mode::Entry);
+    // Filled once there is something to hand over
+    const bool ready = count_ > 0 && !checking_;
+    submit_->setFill(ready ? std::optional<Role>(onjeom::solid) : std::nullopt);
+    auto style = *submit_->configuration();
+    style.foregroundColor = tone(ready ? onjeom::onSolid : onjeom::ink);
+    submit_->setConfiguration(std::move(style));
+    hint_->setText(busy ? "확인하고 있습니다" : "비밀번호 입력");
+    hint_->setHidden(count_ > 0);
+    dots_->setHidden(count_ == 0);
+    caret_->setHidden(checking_);
+    setNeedsLayout();
 }
 
 } // namespace os_lock

@@ -1,0 +1,5 @@
+#%PAM-1.0
+# os-lock asks this after Lumen ID recognized a face: a locked account (pam_faillock) stays closed to faces, too.
+auth       required     pam_faillock.so preauth
+auth       required     pam_permit.so
+account    include      login

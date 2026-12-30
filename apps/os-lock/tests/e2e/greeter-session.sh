@@ -198,8 +198,11 @@ ok "os-lock --greeter launched via real hyprland.conf + os-greeter-run (pid $pid
 
 yes_ "presents frame 1" '(( $(stat probe presents 2>/dev/null || echo 0) > 0 ))'
 
+EXPECTED_DISPLAY=$(getent passwd naen | cut -d: -f5 | cut -d, -f1)
+[ -n "$EXPECTED_DISPLAY" ] || EXPECTED_DISPLAY="naen"
+
 if [ "$PHASE" = "light" ]; then
-    says 'light=1 .*media=0 .*user=\[Chanwoo Park\]' "light mode, no media, user=Chanwoo Park"
+    says "light=1 .*media=0 .*user=\[${EXPECTED_DISPLAY}\]" "light mode, no media, user=${EXPECTED_DISPLAY}"
     sleep 1; away; settle_minute 45; shot greeter-light
     # Verify SIGTERM cleanly exits greeter AND os-greeter-run exits Hyprland
     kill -TERM "$pid_probe"
@@ -211,16 +214,16 @@ else
     if grep -q '^greeter after' /tmp/out/probe.log; then
         echo "        $(grep '^greeter after' /tmp/out/probe.log)"
     fi
-    says 'light=0 .*checking=0 .*media=0 .*unlocked=0 failures=0 dots=0 .*user=\[Chanwoo Park\]' \
-        "dark mode, empty field, no media, user=Chanwoo Park"
+    says "light=0 .*checking=0 .*media=0 .*unlocked=0 failures=0 dots=0 .*user=\[${EXPECTED_DISPLAY}\]" \
+        "dark mode, empty field, no media, user=${EXPECTED_DISPLAY}"
     sleep 1; away; settle_minute 45; shot greeter-dark
     echo "        memory: $(awk '/^Rss|^Pss:|^Private_Dirty/ {printf "%s %.1f MB  ", $1, $2 / 1024}' /proc/$pid_probe/smaps_rollup)"
 
     # 3s idle check: 0 frames, 0 wakeups, 0 CPU ticks
     still "greeter idle"
 
-    # Wrong password: field shakes, error shown, cancel_session sent, greeter stays alive
-    shakes "wrong password shakes the field"
+    # Wrong password: nothing moves, error shown, cancel_session sent, greeter stays alive
+    refuses "a wrong password moves nothing"
     says 'checking=0 .*unlocked=0 failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "shows error after wrong password"
     yes_ "mock greetd received cancel_session" 'grep -q "\"cancel_session\"" /tmp/out/greetd-events.jsonl'
     expect "os-lock stays alive after wrong password" "$(kill -0 $pid_probe 2>/dev/null && echo 1 || echo 0) == 1"
@@ -252,7 +255,10 @@ assert reqs[0]["username"] == "naen", reqs[0]
 assert reqs[1]["response"] == "nope", reqs[1]
 assert reqs[3]["username"] == "naen", reqs[3]
 assert reqs[4]["response"] == "opensesame", reqs[4]
-assert reqs[5]["cmd"] == ["uwsm", "start", "-e", "-D", "Hyprland", "hyprland.desktop"], reqs[5]
+assert reqs[5]["cmd"] in (
+    ["/usr/local/bin/os-user-session"],
+    ["uwsm", "start", "-e", "-D", "Hyprland", "hyprland.desktop"],
+), reqs[5]
 assert reqs[5]["env"] == [
     "XDG_SESSION_TYPE=wayland",
     "XDG_SESSION_DESKTOP=Hyprland",

@@ -1,78 +1,163 @@
 #include "view_helpers.hpp"
 
+#include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
+#include "UiUi/VisualEffects/GlassEffect.h"
+
+#include <algorithm>
 #include <cmath>
 
 namespace os_lock {
 
-SymbolView::SymbolView(std::string name, double pointSize, uiui::Color color, uiui::ImageSymbolWeight weight)
-    : name_(std::move(name)), color_(std::move(color)), pointSize_(pointSize), weight_(weight) {}
-
-void SymbolView::assemble() {
-    setUserInteractionEnabled(false);
-    setTintColor(color_);
-    resolve();
+ipr::Rect snapped(ipr::Rect rect, const uiui::View &view) {
+    const double scale = std::max(1., view.traitCollection().displayScale);
+    const auto snap = [scale](double v) { return std::round(v * scale) / scale; };
+    const auto [x, y] = rect.origin;
+    return {snap(x), snap(y), snap(x + rect.size.width) - snap(x), snap(y + rect.size.height) - snap(y)};
 }
 
-void SymbolView::setSymbol(std::string name, double pointSize) {
-    if (name == name_ && pointSize == pointSize_) return;
-    name_ = std::move(name);
-    pointSize_ = pointSize;
-    resolve();
-}
-
-void SymbolView::resolve() {
-    scale_ = traitCollection().displayScale;
-    auto configuration = uiui::ImageSymbolConfiguration::withPointSize(pointSize_, weight_);
-    if (scale_ > 0) configuration.displayScale = scale_;
-    const auto image = name_.empty() ? nullptr : uiui::Image::systemNamed(name_, configuration);
-    setImage(image ? image->withRenderingMode(uiui::ImageRenderingMode::AlwaysTemplate) : nullptr);
-    place();
-}
-
-void SymbolView::setBox(ipr::Rect box) {
-    box_ = box;
-    place();
-}
-
-void SymbolView::place() {
-    if (!image()) return;
-    const auto size = image()->size();
-    const auto origin = snapped({box_.origin.x + (box_.size.width - size.width) / 2,
-                                 box_.origin.y + (box_.size.height - size.height) / 2, 0, 0}, *this).origin;
-    setFrame({origin.x, origin.y, size.width, size.height});
-}
-
-void SymbolView::traitCollectionDidChange(const uiui::TraitCollection &previous) {
-    ImageView::traitCollectionDidChange(previous);
-    if (traitCollection().displayScale != scale_) resolve();
-}
-
-std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius) {
-    auto glass = std::make_shared<uiui::VisualEffectView>(
-        uiui::GlassEffect::effectWithStyle(uiui::GlassEffectStyle::Regular)
-    );
-    glass->setContinuousCornerRadius(radius);
-    return glass;
-}
-
-void addSoftShadow(uiui::View &view, double radius, double offset, float opacity) {
-    const auto layer = view.layer();
-    layer->setShadowColor(ipr::Color{0, 0, 0, 1});
-    layer->setShadowRadius(radius);
-    layer->setShadowOffset({0, offset});
-    layer->setShadowOpacity(opacity);
+void place(uiui::View &view, ipr::Rect rect) {
+    const auto frame = snapped(rect, view);
+    const auto [w, h] = frame.size;
+    view.setBounds({0, 0, w, h});
+    view.setCenter({frame.origin.x + w / 2, frame.origin.y + h / 2});
 }
 
 void fade(const std::shared_ptr<uiui::View> &view, double alpha, double duration) {
-    const uiui::AnimationOptions options(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
-    uiui::View::animate(duration, 0, options, [&] { view->setAlpha(alpha); });
+    if (view->alpha() == alpha) return;
+    if (!view->window() || duration <= 0) {
+        view->setAlpha(alpha);
+        return;
+    }
+    uiui::View::animate(duration, 0, {uiui::AnimationCurve::EaseOut, 1, false, false, false, true},
+                        [view, alpha] { view->setAlpha(alpha); });
 }
 
-ipr::Rect snapped(ipr::Rect rect, const uiui::View &view) {
-    const double scale = view.traitCollection().displayScale > 0 ? view.traitCollection().displayScale : 1;
-    const auto snap = [scale](double value) { return std::round(value * scale) / scale; };
-    const double left = snap(rect.origin.x), top = snap(rect.origin.y);
-    return {left, top, snap(rect.origin.x + rect.size.width) - left, snap(rect.origin.y + rect.size.height) - top};
+// ---- Glass ----
+
+Glass::Glass(uiui::GlassEffectStyle style, double radius)
+    : VisualEffectView(uiui::GlassEffect::effectWithStyle(style)), style_(style), radius_(radius) {}
+
+void Glass::assemble() {
+    setContinuousCornerRadius(radius_);
+    contentView()->setShouldAdaptToMaterials(false);
+    updateTint();
+}
+
+// At the SDK's own amount, Regular fills its light face with 20 % white. The compositor's has 6 %, as this then has.
+void Glass::updateTint() {
+    if (style_ != uiui::GlassEffectStyle::Regular) return;
+    const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
+    setGlassTintAmountOverride(light ? std::optional(.15) : std::nullopt);
+}
+
+void Glass::traitCollectionDidChange(const uiui::TraitCollection &previous) {
+    VisualEffectView::traitCollectionDidChange(previous);
+    updateTint();
+}
+
+// ---- Buttons ----
+
+uiui::ButtonConfiguration buttonStyle(std::string_view glyph, double points, double radius, std::string_view text,
+                                      const Type &type, Role role) {
+    uiui::ButtonConfiguration style;
+    style.contentInsets = {};
+    style.cornerRadius = radius;
+    style.foregroundColor = tone(role);
+    style.image = symbol(glyph, points);
+    if (!text.empty()) {
+        style.title = std::string(text);
+        style.titleFont = typeface(type);
+        style.fontSize = type.size;
+        style.imagePadding = 8;
+    }
+    return style;
+}
+
+LensButton::LensButton(uiui::ButtonConfiguration config, std::function<void()> action, Feedback feedback)
+    : feedback_(feedback) {
+    setConfiguration(std::move(config));
+    setAutomaticallyUpdatesConfiguration(false); // the ink stays as strong as it is when pressed
+    setShouldAdaptToMaterials(false);
+    if (action) setAction([run = std::move(action)](auto) { run(); });
+}
+
+void LensButton::assemble() {
+    bed_->setUserInteractionEnabled(false);
+    insertSubview(bed_, 0);
+    setPointerStyleProvider([](uiui::Button &button, auto, auto shape) {
+        auto effect = uiui::PointerHoverEffect::effectWithPreview(uiui::TargetedPreview(button.shared_from_this()));
+        effect->setPreferredTintMode(uiui::PointerEffectTintMode::None);
+        effect->setPrefersScaledContent(false);
+        effect->setPrefersShadow(false);
+        return uiui::PointerStyle::styleWithEffect(std::move(effect), std::move(shape));
+    });
+}
+
+void LensButton::setFill(std::optional<Role> fill) {
+    if (fill_ == fill) return;
+    fill_ = fill;
+    updateBed();
+}
+
+void LensButton::updateBed() {
+    if (feedback_ == Feedback::None) return;
+    bed_->setBackgroundColor(fill_ ? tone(*fill_) : isHighlighted() ? tone(onjeom::press)
+                             : hovered_ && isEnabled() ? tone(onjeom::hover) : uiui::Color::clear());
+}
+
+void LensButton::layoutSubviews() {
+    Button::layoutSubviews();
+    bed_->setFrame(bounds());
+    const auto [w, h] = bounds().size;
+    bed_->layer()->setCornerRadius(std::min(w, h) / 2);
+    bed_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
+    if (lens_) {
+        lens_->setFrame(bounds());
+        lens_->setLensGeometry({w / 2, h / 2}, {w, h}, {w + 4, h + 4});
+    }
+}
+
+void LensButton::raiseLens() {
+    if (!lens_) {
+        lens_ = std::make_shared<uiui::LiquidLensView>(uiui::LiquidLensStyle::Small);
+        lens_->setRestingBackgroundColor(uiui::Color::clear());
+        lens_->setRestingShadow(uiui::LiquidLensRestingShadow{});
+        lens_->setWarpsContentBelow(true);
+        bed_->addSubview(lens_);
+        // Within the button, so that it leaves with it
+        lens_->setLiftedContainerView(bed_);
+        setNeedsLayout();
+        layoutIfNeeded();
+    }
+    lens_->setLifted(true);
+}
+
+void LensButton::pointerInteractionWillEnterRegion(uiui::PointerInteraction &,
+    const std::shared_ptr<uiui::PointerRegion> &, uiui::PointerInteractionAnimator &) {
+    hovered_ = true;
+    updateBed();
+}
+
+void LensButton::pointerInteractionWillExitRegion(uiui::PointerInteraction &,
+    const std::shared_ptr<uiui::PointerRegion> &, uiui::PointerInteractionAnimator &) {
+    hovered_ = false;
+    updateBed();
+}
+
+void LensButton::stateDidChange() {
+    Button::stateDidChange();
+    updateBed();
+    if (feedback_ == Feedback::None) return;
+    // Only while it is held: a raised lens is drawn again with every frame
+    if (isEnabled() && isHighlighted() && window()) raiseLens();
+    else if (lens_ && lens_->isLifted()) lens_->setLifted(false);
+}
+
+void LensButton::resetFeedback() {
+    cancelTouchTracking();
+    hovered_ = false;
+    if (lens_) lens_->forceUnliftWithoutAnimations();
+    updateBed();
 }
 
 } // namespace os_lock

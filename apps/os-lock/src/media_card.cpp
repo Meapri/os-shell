@@ -5,7 +5,7 @@
 namespace os_lock {
 namespace {
 
-constexpr double kInset = 16, kArt = 56, kButton = 34;
+constexpr double kInset = 20, kArt = 48, kText = kInset + kArt + 12, kControl = 40;
 
 int hexDigit(char c) {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
@@ -20,7 +20,7 @@ const os_services::MediaPlayer *playerToShow(const os_services::MediaPlayer *act
 std::string localArtPath(const std::string &url) {
     constexpr std::string_view kScheme = "file://";
     if (!url.starts_with(kScheme)) return {};
-    const size_t start = url.find('/', kScheme.size()); // skips a host name
+    const size_t start = url.find('/', kScheme.size());
     if (start == url.npos) return {};
     std::string path;
     for (size_t at = start; at < url.size(); ++at) {
@@ -37,80 +37,24 @@ std::string localArtPath(const std::string &url) {
 }
 
 MediaCard::MediaCard(Actions actions) {
-    title_ = makeLabel(14.5, uiui::FontWeight::Semibold, ShellPalette::inkPrimary);
-    artist_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::inkSecondary);
-    art_->setBackgroundColor(ink([](bool light) { return light ? uiui::Color(0, 0, 0, 0.08f) : uiui::Color(1, 1, 1, 0.12f); }));
-    art_->layer()->setCornerRadius(12);
-    art_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-    art_->setClipsToBounds(true);
-    art_->setUserInteractionEnabled(false);
-    note_ = makeView<SymbolView>("music.note", 24, ink(ShellPalette::inkSecondary));
+    setHidden(true);
+    cover_->setUserInteractionEnabled(false);
     cover_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
-    cover_->setHidden(true);
-    art_->addSubview(note_);
-    art_->addSubview(cover_);
-    const auto &content = glass_->contentView();
-    content->addSubview(art_);
-    content->addSubview(title_);
-    content->addSubview(artist_);
-    previous_ = makeButton("backward.fill", 16, std::move(actions.previous));
-    play_ = makeButton("play.fill", 21, std::move(actions.playPause));
-    next_ = makeButton("forward.fill", 16, std::move(actions.next));
+    cover_->layer()->setCornerRadius(kRadius - kInset);
+    cover_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
+    cover_->setClipsToBounds(true);
+    previous_ = makeView<LensButton>(buttonStyle("backward.end.fill", 16, kControl / 2), std::move(actions.previous));
+    play_ = makeView<LensButton>(buttonStyle("play.fill", 20, kControl / 2), std::move(actions.playPause));
+    next_ = makeView<LensButton>(buttonStyle("forward.end.fill", 16, kControl / 2), std::move(actions.next));
 }
 
 void MediaCard::assemble() {
     addSubview(glass_);
-    setAlpha(0);
-    setHidden(true);
-}
-
-MediaCard::Button MediaCard::makeButton(const char *symbol, double pointSize, std::function<void()> action) {
-    Button button{PressableView::create(kButton / 2), makeView<SymbolView>(symbol, pointSize, ink(ShellPalette::inkPrimary))};
-    button.view->setFill({
-        .rest = uiui::Color::clear(),
-        .hovered = ink(ShellPalette::surfaceHover),
-        .pressed = ink([](bool light) { return light ? uiui::Color(0, 0, 0, 0.16f) : uiui::Color(1, 1, 1, 0.26f); }),
-    });
-    button.view->onPrimary = std::move(action);
-    button.icon->setBox({0, 0, kButton, kButton});
-    button.view->addSubview(button.icon);
-    glass_->contentView()->addSubview(button.view);
-    return button;
-}
-
-void MediaCard::show(const os_services::MediaPlayer *player, bool animated) {
-    if (player) {
-        if (title_->text() != player->title) title_->setText(player->title.empty() ? player->identity : player->title);
-        const auto &detail = player->artist.empty() ? player->identity : player->artist;
-        if (artist_->text() != detail) artist_->setText(detail);
-        if (playing_ != player->playing()) {
-            playing_ = player->playing();
-            play_.icon->setSymbol(playing_ ? "pause.fill" : "play.fill", 21);
-        }
-        const auto enable = [](const Button &button, bool enabled) {
-            button.view->setUserInteractionEnabled(enabled);
-            button.view->setAlpha(enabled ? 1 : 0.35);
-        };
-        enable(previous_, player->canGoPrevious);
-        enable(next_, player->canGoNext);
-        showArt(player->artUrl);
+    const auto content = glass_->contentView();
+    for (const std::shared_ptr<uiui::View> &view : std::initializer_list<std::shared_ptr<uiui::View>>{
+             cover_, title_, artist_, previous_, play_, next_}) {
+        content->addSubview(view);
     }
-    const bool shown = player != nullptr;
-    if (shown == shown_) return;
-    shown_ = shown;
-    if (shown) setHidden(false);
-    if (!animated) {
-        setAlpha(shown ? 1 : 0);
-        setHidden(!shown);
-        return;
-    }
-    const uiui::AnimationOptions options(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
-    uiui::View::animate(0.25, 0, options, [this, shown] { setAlpha(shown ? 1 : 0); },
-                        [weak = weak_from_this()](bool) {
-                            // It may be back by now
-                            const auto card = std::static_pointer_cast<MediaCard>(weak.lock());
-                            if (card && !card->shown_) card->setHidden(true);
-                        });
 }
 
 void MediaCard::showArt(const std::string &url) {
@@ -118,30 +62,84 @@ void MediaCard::showArt(const std::string &url) {
     artUrl_ = url;
     const auto path = localArtPath(url);
     std::error_code error;
-    const auto image = !path.empty() && std::filesystem::is_regular_file(path, error) ? uiui::Image::fromFile(path) : nullptr;
-    cover_->setImage(image);
-    cover_->setHidden(!image);
-    note_->setHidden(image != nullptr);
+    cover_->setImage(std::filesystem::is_regular_file(path, error) ? uiui::Image::fromFile(path) : nullptr);
+    setNeedsLayout();
 }
 
-std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> MediaCard::controls() const {
-    return {{"media/previous", previous_.view}, {"media/play", play_.view}, {"media/next", next_.view}};
+void MediaCard::show(const os_services::MediaPlayer *player, bool animated) {
+    if (player) {
+        title_->setText(player->title.empty() ? player->identity : player->title);
+        artist_->setText(player->artist.empty() ? player->album : player->artist);
+        showArt(player->artUrl);
+        previous_->setEnabled(player->canGoPrevious);
+        next_->setEnabled(player->canGoNext);
+        play_->setEnabled(player->playing() ? player->canPause : player->canPlay);
+        play_->setConfiguration(buttonStyle(player->playing() ? "pause.fill" : "play.fill", 20, kControl / 2));
+        // What a player cannot do is not there
+        previous_->setHidden(!player->canGoPrevious);
+        next_->setHidden(!player->canGoNext);
+        setNeedsLayout();
+    }
+    const bool show = player != nullptr;
+    if (shown_ == show) return;
+    shown_ = show;
+    setUserInteractionEnabled(show);
+    if (!show) {
+        for (const auto &button : {previous_, play_, next_}) button->resetFeedback();
+    }
+    if (!animated || !window()) {
+        setHidden(!show);
+        setAlpha(show ? 1 : 0);
+        setTransform({});
+        return;
+    }
+    const auto away = ipr::Transform3D::translation(0, 8);
+    if (isHidden() && show) {
+        setAlpha(0);
+        setTransform(away);
+        setHidden(false);
+    }
+    View::animate(show ? .16 : .11, 0, {uiui::AnimationCurve::EaseOut, 1, false, false, false, true}, [this, show, away] {
+        setAlpha(show ? 1 : 0);
+        setTransform(show ? ipr::Transform3D() : away);
+    }, [weak = weak_from_this()](bool finished) {
+        auto self = std::static_pointer_cast<MediaCard>(weak.lock());
+        if (finished && self && !self->shown_) self->setHidden(true);
+    });
+}
+
+void MediaCard::setFits(bool fits) {
+    fits_ = fits;
+    glass_->setHidden(!fits);
 }
 
 void MediaCard::layoutSubviews() {
-    const auto size = bounds().size;
-    glass_->setFrame({0, 0, size.width, size.height});
-    art_->setFrame(snapped({kInset, (size.height - kArt) / 2, kArt, kArt}, *this));
-    note_->setBox({0, 0, kArt, kArt});
-    cover_->setFrame({0, 0, kArt, kArt});
-    const double buttons = size.width - 12 - 3 * kButton - 2 * 2, text = kInset + kArt + 12;
-    title_->setFrame(snapped({text, size.height / 2 - 20, buttons - text - 8, 20}, *this));
-    artist_->setFrame(snapped({text, size.height / 2 + 2, buttons - text - 8, 18}, *this));
-    double x = buttons;
-    for (const auto *button : {&previous_, &play_, &next_}) {
-        button->view->setFrame(snapped({x, (size.height - kButton) / 2, kButton, kButton}, *this));
-        x += kButton + 2;
+    const double w = bounds().size.width;
+    glass_->setFrame(bounds());
+    // No cover, no gap where it would be
+    const bool pictured = cover_->image() && w >= kWidth;
+    cover_->setHidden(!pictured);
+    cover_->setFrame({kInset, kInset, kArt, kArt});
+    const double x = pictured ? kText : kInset, room = w - x - kInset;
+    const bool credited = !artist_->text().empty();
+    title_->setFrame(snapped({x, credited ? kInset : kInset + 12, room, 24}, *this));
+    artist_->setFrame(snapped({x, kInset + 26, room, 20}, *this));
+    // The first symbol's ink stands under the first letter
+    double at = x - 11;
+    for (const auto &button : {previous_, play_, next_}) {
+        // Every one keeps its place, also while another is not there
+        button->setFrame(snapped({at, kInset + kArt + 8, kControl, kControl}, *this));
+        at += kControl + 8;
     }
+}
+
+std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> MediaCard::controls() const {
+    if (!shown_ || !fits_) return {};
+    std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> result;
+    for (const auto &[name, button] : {std::pair{"media/previous", previous_}, {"media/play", play_}, {"media/next", next_}}) {
+        if (!button->isHidden()) result.emplace_back(name, button);
+    }
+    return result;
 }
 
 } // namespace os_lock

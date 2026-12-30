@@ -6,7 +6,7 @@
 # the real account.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")"); lock=$(realpath "${1:-$HOME/.local/bin/os-lock}"); out=$(realpath -m "${2:-/tmp/os-lock-session}")
-shift $(( $# > 2 ? 2 : $# )); [ $# -gt 0 ] || set -- session pam ends
+shift $(( $# > 2 ? 2 : $# )); [ $# -gt 0 ] || set -- session pam ends lumen
 code=0; pids=()
 for s in "$@"; do
     rm -rf "${out:?}/$s"; mkdir -p "$out/$s/pam.d"

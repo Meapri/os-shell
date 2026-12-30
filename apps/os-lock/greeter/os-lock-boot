@@ -1,0 +1,26 @@
+#!/usr/bin/env sh
+# os-lock-boot [OS-LOCK ARGS...]   os-lock, started again when it fails or dies. The compositor keeps the session
+# locked meanwhile, but only a lock screen can open it (misc.allow_session_lock_restore must be on).
+# Run by Hyprland --locked-cmd at boot, by Super+L and the power button, and by os-lock-sleep.
+#
+# os-lock ends with 0 when the session was unlocked, and also when another os-lock already has it.
+set -u
+
+tries=0
+while [ "${tries}" -lt 10 ]; do
+    code=0
+    /usr/local/bin/os-lock "$@" || code=$?
+    [ "${code}" -eq 0 ] && exit 0
+    # Arguments that an older os-lock does not know
+    [ "${code}" -eq 2 ] && set --
+    tries=$((tries + 1))
+    echo "os-lock-boot: os-lock ended with ${code} (${tries}/10)" >&2
+    # Quickly at first: the screen has nothing to show until then
+    if [ "${tries}" -le 3 ]; then sleep 0.2; else sleep 1; fi
+done
+
+# Such as a library that an upgrade removed. Without this nobody could unlock.
+if command -v hyprlock >/dev/null 2>&1; then
+    pidof hyprlock >/dev/null || exec hyprlock
+fi
+exit 1

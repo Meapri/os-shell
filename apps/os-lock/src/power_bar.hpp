@@ -1,4 +1,3 @@
-// Sleep, restart and shut down. The first click only asks for a second one, within four seconds.
 #pragma once
 
 #include "UiUiLinux/EventLoop.h"
@@ -7,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <optional>
+#include <vector>
 
 namespace os_lock {
 
@@ -16,11 +16,8 @@ class PowerConfirmation {
 public:
     static constexpr std::chrono::milliseconds kTimeout{4000};
 
-    // `changed` runs when it is armed, disarmed or runs out
     PowerConfirmation(uiui::wayland::EventLoop &loop, std::function<void()> changed,
                       std::chrono::milliseconds timeout = kTimeout);
-
-    // True for the second click in time on the same action, which is then to be carried out
     bool click(PowerAction action);
     void cancel();
     std::optional<PowerAction> armed() const { return armed_; }
@@ -32,32 +29,42 @@ private:
     uiui::wayland::Timer timer_;
 };
 
+// One round button in the corner. Pressed, three drops part from it downwards: they are one body of glass until they
+// are farther from each other than the container's spacing. What ends the session asks once more where it was pressed.
 class PowerBar final : public uiui::View {
 public:
-    static constexpr double kButton = 38, kPitch = 74, kWidth = 3 * kPitch, kHeight = kButton + 22;
+    static constexpr double kButton = 44, kGap = 12;
+    static constexpr double kWidth = 224, kHeight = 4 * kButton + 3 * kGap;
 
     PowerBar(uiui::wayland::EventLoop &loop, std::function<void(PowerAction)> perform);
     void assemble();
 
     PowerConfirmation &confirmation() { return confirmation_; }
-    std::string hint() const { return confirmation_.armed() ? hint_->text() : ""; }
+    bool isOpen() const { return open_; }
+    void setOpen(bool open);
+    std::string hint() const;
     std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> controls() const;
 
 protected:
     void layoutSubviews() override;
 
 private:
-    struct Item {
-        std::shared_ptr<uiui::VisualEffectView> glass;
-        std::shared_ptr<PressableView> button;
-        std::shared_ptr<SymbolView> icon;
-        std::shared_ptr<uiui::Label> label;
+    struct Drop {
+        std::shared_ptr<Glass> glass;
+        std::shared_ptr<LensButton> button;
     };
     void update();
+    void press(PowerAction action);
+    void arrange(bool open);
+    ipr::Rect frameOf(size_t index, bool open) const;
 
+    std::function<void(PowerAction)> perform_;
     PowerConfirmation confirmation_;
-    std::array<Item, 3> items_;
-    std::shared_ptr<uiui::Label> hint_;
+    std::shared_ptr<uiui::VisualEffectView> container_;
+    std::array<Drop, 3> drops_;
+    Drop trigger_;
+    bool open_ = false;
+    int generation_ = 0;
 };
 
 } // namespace os_lock

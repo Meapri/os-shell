@@ -1,6 +1,5 @@
 #include "silk_wallpaper_view.hpp"
 
-#include "Scene/GradientLayer.h"
 #include "Scene/ImageContent.h"
 #include "os_shell/core/wallpaper_panel.hpp"
 
@@ -86,7 +85,21 @@ SilkWallpaperView::SilkWallpaperView() {
 }
 
 void SilkWallpaperView::assemble() {
+    setClipsToBounds(true);
     addSubview(picture_);
+}
+
+void SilkWallpaperView::setZoomed(bool zoomed) {
+    const double scale = zoomed ? os_shell::core::kLockZoom : 1;
+    picture_->setTransform(ipr::Transform3D::scale(scale, scale));
+}
+
+void SilkWallpaperView::zoomIn() {
+    uiui::View::animateSpring(os_shell::core::kLockZoomSettle, 0, 0, 0, {}, [this] { setZoomed(true); });
+}
+
+void SilkWallpaperView::zoomOut() {
+    uiui::View::animateSpring(os_shell::core::kLockZoomSettle, 0, 0, 0, {}, [this] { setZoomed(false); });
 }
 
 void SilkWallpaperView::layoutSubviews() {
@@ -95,7 +108,9 @@ void SilkWallpaperView::layoutSubviews() {
     const int width = int(std::lround(size.width * scale)), height = int(std::lround(size.height * scale));
     const bool light = isLight(*this);
     if (width <= 0 || height <= 0) return;
-    picture_->setFrame({0, 0, size.width, size.height});
+    // Not its frame: it may be zoomed
+    picture_->setBounds({0, 0, size.width, size.height});
+    picture_->setCenter({size.width / 2, size.height / 2});
     if (width == width_ && height == height_ && light == light_) return;
     width_ = width;
     height_ = height;
@@ -109,45 +124,6 @@ void SilkWallpaperView::layoutSubviews() {
 void SilkWallpaperView::traitCollectionDidChange(const uiui::TraitCollection &previous) {
     View::traitCollectionDidChange(previous);
     setNeedsLayout();
-}
-
-VignetteView::VignetteView()
-    : top_(std::make_shared<ipr::GradientLayer>()), bottom_(std::make_shared<ipr::GradientLayer>()) {
-    setUserInteractionEnabled(false);
-    for (const auto &gradient : {top_, bottom_}) {
-        gradient->setLocations(std::vector<double>{0, 0.45, 1});
-        gradient->setNoiseScale(1 / 255.0f); // no banding
-        layer()->addSublayer(gradient);
-    }
-    bottom_->setStartPoint({0.5, 1});
-    bottom_->setEndPoint({0.5, 0});
-    updateColors();
-}
-
-void VignetteView::updateColors() {
-    const bool light = isLight(*this);
-    // Dark ink wants a brighter top, white ink a darker one
-    const auto shades = [light](float edge) {
-        const ipr::Color base = light ? ipr::Color{0.98f, 0.985f, 1, 1} : ipr::Color{0.015f, 0.02f, 0.045f, 1};
-        std::vector<ipr::Color> colors(3, base);
-        colors[0].alpha = edge;
-        colors[1].alpha = edge * 0.55f;
-        colors[2].alpha = 0;
-        return colors;
-    };
-    top_->setColors(shades(light ? 0.42f : 0.40f));
-    bottom_->setColors(shades(light ? 0.34f : 0.46f));
-}
-
-void VignetteView::layoutSubviews() {
-    const auto size = bounds().size;
-    top_->setFrame({0, 0, size.width, size.height * 0.46});
-    bottom_->setFrame({0, size.height * 0.5, size.width, size.height * 0.5});
-}
-
-void VignetteView::traitCollectionDidChange(const uiui::TraitCollection &previous) {
-    View::traitCollectionDidChange(previous);
-    updateColors();
 }
 
 } // namespace os_lock

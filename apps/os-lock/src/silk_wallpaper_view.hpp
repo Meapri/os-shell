@@ -9,10 +9,6 @@
 #include <thread>
 #include <vector>
 
-namespace ipr {
-class GradientLayer;
-} // namespace ipr
-
 namespace os_lock {
 
 // Pre-renders the initial silk frame on a worker while Vulkan initializes, then moves the buffer out once
@@ -41,6 +37,10 @@ public:
     SilkWallpaperView();
     void assemble();
     void setPrefetch(std::shared_ptr<SilkPrefetch> prefetch) { prefetch_ = std::move(prefetch); }
+    // The desktop shows the picture as it is, the lock screen from a little closer
+    void setZoomed(bool zoomed);
+    void zoomIn();
+    void zoomOut();
     int rasterizations() const { return rasterizations_; }
 
 protected:
@@ -52,21 +52,6 @@ private:
     std::shared_ptr<SilkPrefetch> prefetch_;
     int width_ = 0, height_ = 0, rasterizations_ = 0;
     bool light_ = true;
-};
-
-// Quiets the wallpaper behind the clock and the controls. A view of its own, so that it can fade away and
-// leave exactly the desktop's picture.
-class VignetteView final : public uiui::View {
-public:
-    VignetteView();
-
-protected:
-    void layoutSubviews() override;
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
-
-private:
-    void updateColors();
-    std::shared_ptr<ipr::GradientLayer> top_, bottom_;
 };
 
 } // namespace os_lock

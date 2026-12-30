@@ -14,9 +14,9 @@ bool answerStats(std::string_view command, uiui::wayland::WaylandApp &app, uiui:
     } else if (command.starts_with("state")) {
         const auto s = controller.state();
         std::printf("state light=%d caps=%d checking=%d media=%d cooling=%d unlocked=%d failures=%d dots=%zu wallpapers=%d "
-                    "time=%s date=[%s] message=[%s] hint=[%s] user=[%s]\n",
+                    "lumenId=%s time=%s date=[%s] message=[%s] hint=[%s] user=[%s]\n",
                     s.light, s.capsLock, s.checking, s.media, s.coolingDown, s.unlocked, s.failures, s.dots, s.wallpapers,
-                    s.time.c_str(), s.date.c_str(), s.message.c_str(), s.powerHint.c_str(), s.userName.c_str());
+                    s.lumenId.c_str(), s.time.c_str(), s.date.c_str(), s.message.c_str(), s.powerHint.c_str(), s.userName.c_str());
     } else if (command.starts_with("controls")) {
         for (const auto &[name, point] : controller.controls()) std::printf("control|%s|%.0f|%.0f\n", name.c_str(), point.x, point.y);
     } else {

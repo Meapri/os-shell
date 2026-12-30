@@ -28,7 +28,7 @@ for s in TERM INT HUP QUIT USR1 USR2 PIPE; do kill -$s $pid_probe; done; sleep .
 expect "it stays, and so does the lock" "$(kill -0 $pid_probe && echo 1) == 1 && $(locked) == 1"
 
 echo "a wrong password"
-shakes "the field shakes"
+refuses "nothing moves"
 says 'checking=0 .*unlocked=0 failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "and says why"
 inject type 'wrong<Enter>'; says 'unlocked=0 failures=2' "again"; sleep .6; shot locked-real-error
 expect "still locked" "$(locked) == 1"

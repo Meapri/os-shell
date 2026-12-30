@@ -276,6 +276,9 @@ UniqueFd connectSocket(const std::string &path, std::chrono::seconds timeout, st
 } // namespace
 
 std::vector<std::string> GreetdAuthBackend::defaultSessionCmd() {
+    if (access("/usr/local/bin/os-user-session", X_OK) == 0) {
+        return {"/usr/local/bin/os-user-session"};
+    }
     if (access("/usr/bin/uwsm", X_OK) == 0) {
         return {"uwsm", "start", "-e", "-D", "Hyprland", "hyprland.desktop"};
     }
@@ -360,6 +363,92 @@ AuthResult GreetdAuthBackend::authenticate(Secret password) {
             }
         } else if (type == "success") {
             password.clear();
+            const std::string startReq = "{\"type\":\"start_session\",\"cmd\":" +
+                jsonStringArray(options_.sessionCmd) + ",\"env\":" + jsonStringArray(options_.sessionEnv) + "}";
+            if (!sendFrame(sock.fd, startReq)) {
+                cancelBestEffort(sock.fd);
+                return {Outcome::Unavailable, "failed to send start_session"};
+            }
+            std::string startRaw;
+            if (!recvFrame(sock.fd, startRaw)) {
+                cancelBestEffort(sock.fd);
+                return {Outcome::Unavailable, "greetd closed during start_session"};
+            }
+            const auto startJson = os_services::Json::parse(startRaw);
+            if (startJson && startJson->isObject() && (*startJson)["type"].string() == "success") {
+                return {Outcome::Success, {}};
+            }
+            std::string errMsg = "failed to start session";
+            if (startJson && startJson->isObject()) {
+                const std::string desc = (*startJson)["description"].string();
+                if (!desc.empty()) errMsg = desc;
+            }
+            cancelBestEffort(sock.fd);
+            return {Outcome::Unavailable, std::move(errMsg)};
+        } else if (type == "error") {
+            const std::string errType = (*json)["error_type"].string();
+            const std::string desc = (*json)["description"].string();
+            cancelBestEffort(sock.fd);
+            std::string message = !desc.empty() ? desc : lastError;
+            if (errType == "auth_error" || looksLikeAuthFailure(desc)) {
+                return {Outcome::Denied, std::move(message)};
+            }
+            return {Outcome::Unavailable, std::move(message)};
+        } else {
+            cancelBestEffort(sock.fd);
+            return {Outcome::Unavailable, "unexpected greetd response"};
+        }
+    }
+
+    cancelBestEffort(sock.fd);
+    return {Outcome::Unavailable, "too many greetd auth steps"};
+}
+
+AuthResult GreetdAuthBackend::authenticateBiometric() {
+    using Outcome = AuthResult::Outcome;
+
+    if (options_.user.empty()) return {Outcome::Unavailable, "no target user"};
+    std::string connectError;
+    UniqueFd sock = connectSocket(options_.socketPath, options_.timeout, connectError);
+    if (!sock.valid()) return {Outcome::Unavailable, std::move(connectError)};
+
+    const std::string createReq = "{\"type\":\"create_session\",\"username\":" + jsonQuote(options_.user) + "}";
+    if (!sendFrame(sock.fd, createReq)) {
+        return {Outcome::Unavailable, "failed to send create_session"};
+    }
+
+    std::string lastError;
+    for (int step = 0; step < kMaxProtocolSteps; ++step) {
+        std::string raw;
+        if (!recvFrame(sock.fd, raw)) {
+            cancelBestEffort(sock.fd);
+            return {Outcome::Unavailable, "greetd connection closed"};
+        }
+        const auto json = os_services::Json::parse(raw);
+        if (!json || !json->isObject()) {
+            cancelBestEffort(sock.fd);
+            return {Outcome::Unavailable, "invalid greetd response"};
+        }
+
+        const std::string type = (*json)["type"].string();
+        if (type == "auth_message") {
+            const std::string msgType = (*json)["auth_message_type"].string();
+            const std::string msg = (*json)["auth_message"].string();
+            if (msgType == "info" || msgType == "error") {
+                if (msgType == "error" && !msg.empty()) {
+                    if (!lastError.empty()) lastError += " ";
+                    lastError += msg;
+                }
+                if (!sendFrame(sock.fd, "{\"type\":\"post_auth_message_response\",\"response\":null}")) {
+                    cancelBestEffort(sock.fd);
+                    return {Outcome::Unavailable, "failed to acknowledge auth_message"};
+                }
+            } else {
+                // PAM fell through to a password prompt (approval expired or pam_lumen_id not approved).
+                cancelBestEffort(sock.fd);
+                return {Outcome::Denied, lastError};
+            }
+        } else if (type == "success") {
             const std::string startReq = "{\"type\":\"start_session\",\"cmd\":" +
                 jsonStringArray(options_.sessionCmd) + ",\"env\":" + jsonStringArray(options_.sessionEnv) + "}";
             if (!sendFrame(sock.fd, startReq)) {

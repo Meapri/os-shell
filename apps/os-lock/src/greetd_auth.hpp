@@ -26,6 +26,7 @@ public:
     explicit GreetdAuthBackend(Options options);
 
     AuthResult authenticate(Secret password) override;
+    AuthResult authenticateBiometric() override;
 
     const std::string &socketPath() const { return options_.socketPath; }
     const std::string &user() const { return options_.user; }

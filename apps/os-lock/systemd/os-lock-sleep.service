@@ -1,0 +1,16 @@
+[Unit]
+Description=Lock the session before sleep
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+ExecStart=%h/.local/bin/os-lock-sleep
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+# The lock it started stays
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

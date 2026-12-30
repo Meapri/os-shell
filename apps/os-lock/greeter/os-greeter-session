@@ -2,6 +2,12 @@
 # greetd default_session entrypoint: runs a locked-down Hyprland session hosting os-lock --greeter.
 set -eu
 
+# Skip writing to VT1 by default so kernel deferred fbcon takeover preserves Plymouth's --retain-splash
+# HP logo seamlessly until Hyprland paints os-lock --greeter. Set OS_GREETER_CLEAR_VT=1 to force clear.
+if [ "${OS_GREETER_CLEAR_VT:-0}" = "1" ] && [ -t 1 ]; then
+    printf '\033[2J\033[H\033[?25l' 2>/dev/null || true
+fi
+
 # Park stdout/stderr by default so VT1 stays clean; set OS_GREETER_LOG=/path or stderr for debugging.
 case "${OS_GREETER_LOG:-}" in
 "")
@@ -18,16 +24,17 @@ case "${OS_GREETER_LOG:-}" in
     ;;
 esac
 
-XDG_RUNTIME_DIR="/tmp/os-greeter-runtime-$(id -u)"
-mkdir -p "${XDG_RUNTIME_DIR}"
-chmod 700 "${XDG_RUNTIME_DIR}"
+# logind's, which only this user can write to. A fixed name in /tmp could be taken by anybody first.
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "${XDG_RUNTIME_DIR}" ] || [ ! -O "${XDG_RUNTIME_DIR}" ]; then
+    XDG_RUNTIME_DIR="$(mktemp -d /tmp/os-greeter.XXXXXXXXXX)"
+fi
 export XDG_RUNTIME_DIR
 
 XDG_CACHE_HOME="${OS_GREETER_CACHE_HOME:-/var/lib/os-greeter/.cache}"
 mkdir -p "${XDG_CACHE_HOME}" 2>/dev/null || true
 export XDG_CACHE_HOME
 
-export HYPRLAND_NO_SD_NOTIFY=1
+export HYPRLAND_NO_SD_NOTIFY=1 HYPRLAND_NO_SD_VARS=1
 export XCURSOR_SIZE=24
 
 unset WAYLAND_DISPLAY DISPLAY

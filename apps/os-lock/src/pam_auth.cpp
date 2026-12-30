@@ -152,6 +152,7 @@ PamAuthBackend::PamAuthBackend(Options options) : options_(std::move(options)) {
     service_ = own.empty() ? options_.fallbackService : options_.service;
     // Hyprlock's own file has only an auth line.
     accountService_ = !own.empty() && hasAccountRules(own) ? service_ : options_.fallbackService;
+    hasFaceService_ = !configurationOf(options_.faceService, directory).empty();
 }
 
 AuthResult PamAuthBackend::authenticate(Secret password) {
@@ -172,12 +173,31 @@ AuthResult PamAuthBackend::authenticate(Secret password) {
     return resultOf(account.status, std::move(conversation.messages));
 }
 
+AuthResult PamAuthBackend::authenticateBiometric() {
+    if (options_.user.empty()) return {AuthResult::Outcome::Unavailable, "no user"};
+    Secret empty;
+    Conversation conversation{&empty, &options_.user, {}};
+    if (hasFaceService_) {
+        Transaction policy(options_.faceService, options_.user, options_.configDirectory, conversation);
+        if (!policy.authenticate()) return resultOf(policy.status, std::move(conversation.messages));
+        conversation.messages.clear();
+    }
+    Transaction account(accountService_, options_.user, options_.configDirectory, conversation);
+    account.checkAccount();
+    return resultOf(account.status, std::move(conversation.messages));
+}
+
 AuthResult MockAuthBackend::authenticate(Secret password) {
     const bool right = ++attempts_ > options_.failures && password.view() == options_.password;
     password.clear();
     std::this_thread::sleep_for(options_.delay);
     if (right) return {AuthResult::Outcome::Success, {}};
     return {AuthResult::Outcome::Denied, options_.deniedMessage};
+}
+
+AuthResult MockAuthBackend::authenticateBiometric() {
+    std::this_thread::sleep_for(options_.delay);
+    return {AuthResult::Outcome::Success, {}};
 }
 
 // ---- Worker ----
@@ -194,6 +214,7 @@ struct PamAuthenticator::Shared {
     std::mutex mutex;
     std::condition_variable changed;
     std::optional<Secret> request;
+    bool biometricRequest = false;
     std::optional<AuthResult> result;
     bool stopping = false;
 };
@@ -209,6 +230,7 @@ PamAuthenticator::~PamAuthenticator() {
         const std::lock_guard lock(shared_->mutex);
         shared_->stopping = true;
         shared_->request.reset();
+        shared_->biometricRequest = false;
     }
     shared_->changed.notify_one();
     // A worker inside PAM keeps what it needs alive by itself.
@@ -223,6 +245,7 @@ bool PamAuthenticator::authenticate(Secret password, Completion done) {
     {
         const std::lock_guard lock(shared_->mutex);
         shared_->request = std::move(password);
+        shared_->biometricRequest = false;
     }
     if (worker_.joinable()) {
         shared_->changed.notify_one();
@@ -237,17 +260,43 @@ bool PamAuthenticator::authenticate(Secret password, Completion done) {
     return true;
 }
 
+bool PamAuthenticator::authenticateBiometric(Completion done) {
+    if (busy_) return false;
+    busy_ = true;
+    done_ = std::move(done);
+    {
+        const std::lock_guard lock(shared_->mutex);
+        shared_->request.reset();
+        shared_->biometricRequest = true;
+    }
+    if (worker_.joinable()) {
+        shared_->changed.notify_one();
+        return true;
+    }
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
+    worker_ = std::thread([shared = shared_] { work(shared); });
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    return true;
+}
+
 void PamAuthenticator::work(const std::shared_ptr<Shared> &shared) {
     std::unique_lock lock(shared->mutex);
     while (true) {
-        shared->changed.wait(lock, [&] { return shared->stopping || shared->request; });
+        shared->changed.wait(lock, [&] { return shared->stopping || shared->request || shared->biometricRequest; });
         if (shared->stopping) return;
-        Secret password = std::move(*shared->request);
-        shared->request.reset();
+        const bool biometric = std::exchange(shared->biometricRequest, false);
+        std::optional<Secret> password;
+        if (!biometric) {
+            password = std::move(*shared->request);
+            shared->request.reset();
+        }
         lock.unlock();
         AuthResult result;
         try {
-            result = shared->backend->authenticate(std::move(password));
+            result = biometric ? shared->backend->authenticateBiometric()
+                               : shared->backend->authenticate(std::move(*password));
         } catch (const std::exception &error) {
             result = {AuthResult::Outcome::Unavailable, error.what()};
         }

@@ -16,9 +16,11 @@
 #include "UiUiLinux/InputEvents.h"
 #include "os_services/mpris_service.hpp"
 #include "os_services/system_control_service.hpp"
+#include "lumen_id_client.hpp"
 #include "pam_auth.hpp"
 #include "power_bar.hpp"
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -58,6 +60,13 @@ struct LockScreenOptions {
     // After the right password, once the controls have faded away. The wallpaper stays. It may destroy the
     // controller, and is called even if the surface gets no more frames.
     std::function<void()> onUnlocked = {};
+    // Somebody types, or a face was recognized: the lock may open soon. Called more than once.
+    std::function<void()> onEngaged = {};
+    // The controls begin to fade: `leaveDuration` later comes onUnlocked.
+    std::function<void()> onLeaving = {};
+    std::chrono::milliseconds leaveDuration{300};
+    // The wallpaper starts as the desktop shows it, and `enter` moves closer to it
+    bool startsAtDesktop = false;
     // Default: SystemControlService
     std::function<void(PowerAction)> onPower = {};
     // Default: what the keyboard's LED says
@@ -72,6 +81,16 @@ struct LockScreenOptions {
     std::string user = {};
     // In greeter mode, MPRIS is disabled and hidden.
     bool greeterMode = false;
+    // Optional Lumen ID biometric client (may outlive / be shared across multi-monitor controllers).
+    BiometricClient *biometric = nullptr;
+    // True on the primary controller responsible for triggering authenticateBiometric() on Matched.
+    bool biometricPrimary = true;
+    // Start scanning immediately upon controller creation (set false when Locker starts after frame 1).
+    bool biometricAutoStart = true;
+    // A match that waits for a key says who was there then. Later, or after sleep, the face is looked at again.
+    std::chrono::milliseconds biometricMatchLifetime{10000};
+    // Default: how long the machine has slept since it started
+    std::function<double()> secondsAsleep = {};
     // Default: the user of this process (or `user` when set), and ~/.face
     std::string userName = {}, avatarPath = {};
 };
@@ -81,11 +100,16 @@ public:
     static std::shared_ptr<LockScreenController> create(uiui::wayland::EventLoop &loop, LockScreenOptions options);
     ~LockScreenController() override;
 
+    // The lock covers the desktop now
+    void enter();
+    // The controls fade away, on the screens where nobody typed. Nothing else happens.
+    void leave();
+
     // Every key of the surface, pressed and released. Always true: nothing else may see what is typed.
     bool handleKey(const uiui::wayland::KeyInput &key);
 
     struct State {
-        std::string date, time, message, powerHint, userName;
+        std::string date, time, message, powerHint, userName, lumenId;
         size_t dots = 0;
         bool light = false, capsLock = false, checking = false, media = false, coolingDown = false, unlocked = false;
         int failures = 0; // in a row

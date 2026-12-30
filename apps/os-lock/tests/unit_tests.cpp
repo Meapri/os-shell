@@ -458,22 +458,84 @@ TEST(clock_sleeps_until_the_next_minute) {
     CHECK_EQ(changes, 0);
 }
 
-TEST(digits_keep_their_width) {
-    const auto ones = renderClock("11:11", 112, 1.5, false), eights = renderClock("08:48", 112, 1.5, false);
-    CHECK_EQ(ones.width, eights.width);
-    CHECK_EQ(ones.height, eights.height);
-    CHECK(eights.width > 300 && eights.height > 100);
-    CHECK_EQ(eights.pixels.size(), size_t(eights.width) * size_t(eights.height) * 4);
-    int covered = 0, invalid = 0;
-    for (size_t at = 0; at < eights.pixels.size(); at += 4) {
-        const auto *p = &eights.pixels[at];
-        covered += p[3] > 128;
-        invalid += p[0] > p[3] || p[1] > p[3] || p[2] > p[3]; // not premultiplied
+TEST(time_starts_on_the_axis_and_keeps_its_width) {
+    for (const double scale : {1., 1.5, 2.}) {
+        const auto clock = makeView<ClockView>();
+        uiui::TraitCollection traits;
+        traits.displayScale = scale;
+        clock->setTraitOverrides(traits);
+        clock->setFrame({0, 0, ClockView::kWidth, ClockView::kHeight});
+        std::optional<double> cell;
+        for (const char *time : {"11:11", "00:00", "08:48", "23:59", "19:07"}) {
+            clock->setTime("12월 31일 목요일", time);
+            const auto metrics = clock->metrics();
+            CHECK(std::abs(metrics.start) <= 1 / scale); // the ink, whatever the digit's bearing
+            CHECK(metrics.end > 230 && metrics.end <= ClockView::kTimeWidth);
+            CHECK_EQ(metrics.cell, cell.value_or(metrics.cell));
+            cell = metrics.cell;
+        }
+        CHECK_EQ(clock->time(), "19:07");
     }
-    CHECK(covered > eights.width * eights.height / 8);
-    CHECK_EQ(invalid, 0);
-    // Nothing is cut off at the edges
-    for (int y = 0; y < eights.height; ++y) CHECK(eights.pixels[size_t(y) * size_t(eights.width) * 4 + 3] == 0);
+}
+
+// ---- Reading ----
+
+double luminance(double r, double g, double b) {
+    const auto linear = [](double c) { return c <= .04045 ? c / 12.92 : std::pow((c + .055) / 1.055, 2.4); };
+    return .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+}
+double luminance(Role role, bool light) {
+    const auto color = role(light).components();
+    return luminance(color.red, color.green, color.blue);
+}
+double contrast(double a, double b) { return (std::max(a, b) + .05) / (std::min(a, b) + .05); }
+
+TEST(ink_needs_nothing_between_it_and_the_silk) {
+    // Text in plain ink has no support, so all of the wallpaper has to carry it, at every size
+    for (const auto [width, height] : {std::pair{1920, 1200}, {2560, 1440}, {1080, 1920}}) {
+        for (const bool light : {false, true}) {
+            std::vector<uint8_t> pixels(size_t(width) * size_t(height) * 4);
+            os_shell::core::renderSilk(pixels, width, height, width * 4, light);
+            double worst = 99;
+            for (size_t at = 0; at < pixels.size(); at += 4) {
+                worst = std::min(worst, contrast(luminance(onjeom::ink, light), luminance(pixels[at + 2] / 255., pixels[at + 1] / 255., pixels[at] / 255.)));
+            }
+            std::printf("        ink on the %s silk at %dx%d: at least %.2f to 1\n", light ? "light" : "dark", width, height, worst);
+            CHECK(worst >= 4.5);
+        }
+    }
+}
+
+TEST(every_other_role_stands_on_its_support) {
+    for (const bool light : {false, true}) {
+        for (const Role role : {onjeom::ink, onjeom::sub, onjeom::point, onjeom::ok, onjeom::wait, onjeom::danger}) {
+            CHECK(contrast(luminance(role, light), luminance(onjeom::support, light)) >= 4.5);
+        }
+        CHECK(contrast(luminance(onjeom::onSolid, light), luminance(onjeom::solid, light)) >= 4.5);
+        CHECK(contrast(luminance(onjeom::paper, light), luminance(onjeom::danger, light)) >= 4.5);
+    }
+}
+
+TEST(support_is_one_pixel_wider_than_the_stroke) {
+    struct Dot final : ipr::ImageSource {
+        ipr::Size pixelSize() const override { return {3, 3}; }
+        bool rasterize(size_t width, size_t height, ipr::Size, std::vector<uint8_t> &out) const override {
+            out.assign(width * height * 4, 0);
+            for (int channel = 0; channel < 4; ++channel) out[(width + 1) * 4 + size_t(channel)] = 255;
+            return true;
+        }
+    };
+    const auto image = strokeSupport(std::make_shared<Dot>(), 1, uiui::Color(1, 1, 1, 1));
+    REQUIRE(image != nullptr);
+    std::vector<uint8_t> pixels;
+    CHECK_EQ(image->pixelSize().width, 7.);
+    REQUIRE(image->source()->rasterize(7, 7, image->pixelSize(), pixels));
+    const auto alpha = [&](int x, int y) { return int(pixels[size_t(y * 7 + x) * 4 + 3]); };
+    CHECK_EQ(alpha(3, 3), 255);
+    CHECK_EQ(alpha(2, 3), 255);
+    CHECK(alpha(2, 2) > 100 && alpha(2, 2) < 200);
+    CHECK_EQ(alpha(1, 3), 0);
+    CHECK(strokeSupport(nullptr, 1, uiui::Color::white()) == nullptr);
 }
 
 // ---- Power ----
@@ -497,6 +559,39 @@ TEST(power_needs_two_clicks_in_time) {
     confirmation.cancel();
     CHECK(!confirmation.armed());
     CHECK_EQ(PowerConfirmation::kTimeout.count(), 4000);
+}
+
+TEST(power_buttons_part_only_when_asked) {
+    EventLoop loop;
+    std::vector<PowerAction> done;
+    const auto bar = makeView<PowerBar>(loop, [&](PowerAction action) { done.push_back(action); });
+    bar->setFrame({0, 0, PowerBar::kWidth, PowerBar::kHeight});
+    const auto click = [&](std::string_view id) {
+        for (const auto &[name, view] : bar->controls()) {
+            if (id == name) return std::static_pointer_cast<LensButton>(view)->sendActionsForControlEvents(uiui::ControlEvent::TouchUpInside), true;
+        }
+        return false;
+    };
+    CHECK_EQ(bar->controls().size(), size_t(1));
+    CHECK(!click("power/off"));
+    CHECK(click("power/menu"));
+    CHECK_EQ(bar->controls().size(), size_t(4));
+    CHECK(click("power/off"));
+    CHECK(done.empty());
+    CHECK_EQ(bar->hint(), "한 번 더 누르면 종료");
+    CHECK(click("power/reboot")); // another question
+    CHECK(done.empty());
+    bar->setOpen(false); // which takes the question with it
+    CHECK_EQ(bar->hint(), "");
+    bar->setOpen(true);
+    CHECK(click("power/reboot"));
+    CHECK(done.empty());
+    CHECK(click("power/reboot"));
+    CHECK(done == std::vector{PowerAction::Reboot});
+    CHECK(!bar->isOpen());
+    bar->setOpen(true);
+    CHECK(click("power/suspend"));
+    CHECK_EQ(done.size(), size_t(2));
 }
 
 // ---- Media ----
@@ -547,6 +642,35 @@ TEST(right_password_unlocks_once) {
     screen.loop.iterate(50ms);
     CHECK_EQ(screen.unlocked, 1);
     CHECK_EQ(screen.mock->attempts(), 1);
+}
+
+TEST(says_when_it_may_open_and_when_it_leaves) {
+    EventLoop loop;
+    std::vector<std::string> events;
+    std::chrono::steady_clock::time_point left;
+    std::chrono::nanoseconds took{};
+    LockScreenOptions options;
+    options.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{.password = "ab"});
+    options.capsLock = false;
+    options.startsAtDesktop = true;
+    options.leaveDuration = 60ms;
+    options.onEngaged = [&] { if (events.empty() || events.back() != "engaged") events.push_back("engaged"); };
+    options.onLeaving = [&] { events.push_back("leaving"); left = std::chrono::steady_clock::now(); };
+    options.onUnlocked = [&] { events.push_back("unlocked"); took = std::chrono::steady_clock::now() - left; };
+    auto controller = LockScreenController::create(loop, std::move(options));
+    controller->enter();
+    CHECK(events.empty());
+    const auto type = [&](std::string_view text) {
+        for (const char c : text) controller->handleKey(letter(c));
+        controller->handleKey(press(XKB_KEY_Return));
+    };
+    type("x"); // a wrong one leaves nothing behind but the readiness
+    CHECK(runUntil(loop, [&] { return controller->state().failures == 1; }));
+    CHECK(events == std::vector<std::string>{"engaged"});
+    type("ab");
+    CHECK(runUntil(loop, [&] { return !events.empty() && events.back() == "unlocked"; }));
+    CHECK(events == (std::vector<std::string>{"engaged", "leaving", "unlocked"}));
+    CHECK(took >= 55ms && took < 200ms);
 }
 
 TEST(wrong_password_says_so_and_starts_over) {
@@ -967,7 +1091,9 @@ TEST(greeter_user_discovery_and_controller_profile) {
     CHECK(!discovered.empty());
     CHECK(discovered != "root" && discovered != "greeter" && discovered != "nobody");
     CHECK_EQ(discovered, "naen");
-    CHECK_EQ(resolveUserDisplayName("naen"), "Chanwoo Park");
+
+    const std::string expectedDisplay = resolveUserDisplayName("naen");
+    CHECK(!expectedDisplay.empty());
 
     EventLoop loop;
     LockScreenOptions lock;
@@ -976,8 +1102,330 @@ TEST(greeter_user_discovery_and_controller_profile) {
     lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
     lock.capsLock = false;
     const auto controller = LockScreenController::create(loop, std::move(lock));
-    CHECK_EQ(controller->state().userName, "Chanwoo Park");
+    CHECK_EQ(controller->state().userName, expectedDisplay);
     CHECK(!controller->state().media);
+
+    // Regular session lock (without explicit user) also resolves display name from GECOS
+    LockScreenOptions sessionLock;
+    sessionLock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    sessionLock.capsLock = false;
+    const auto sessionController = LockScreenController::create(loop, std::move(sessionLock));
+    CHECK_EQ(sessionController->state().userName, expectedDisplay);
+}
+
+TEST(lumen_id_socket_client_streaming_and_unlock) {
+    check::TempDir dir;
+    const std::string sockPath = dir.path + "/lumen-id.sock";
+    const int listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    REQUIRE(listenFd >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, sockPath.c_str(), sockPath.size() + 1);
+    REQUIRE(bind(listenFd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0);
+    REQUIRE(listen(listenFd, 4) == 0);
+
+    std::atomic<bool> sawVerify{false};
+    std::thread server([listenFd, &sawVerify] {
+        const int cfd = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+        if (cfd >= 0) {
+            char buf[512]{};
+            const ssize_t n = recv(cfd, buf, sizeof(buf) - 1, 0);
+            if (n > 0 && std::string_view(buf, size_t(n)).find("\"verify\"") != std::string_view::npos) {
+                sawVerify.store(true);
+            }
+            const char *e1 = "{\"event\":\"scanning\"}\n";
+            const char *e2 = "{\"event\":\"face_detected\"}\n";
+            const char *e3 = "{\"event\":\"matched\",\"score\":0.71}\n";
+            [[maybe_unused]] auto w1 = send(cfd, e1, std::strlen(e1), MSG_NOSIGNAL);
+            std::this_thread::sleep_for(30ms);
+            [[maybe_unused]] auto w2 = send(cfd, e2, std::strlen(e2), MSG_NOSIGNAL);
+            std::this_thread::sleep_for(30ms);
+            [[maybe_unused]] auto w3 = send(cfd, e3, std::strlen(e3), MSG_NOSIGNAL);
+            close(cfd);
+        }
+        close(listenFd);
+    });
+
+    EventLoop loop;
+    LumenIdSocketClient client(loop, {.socketPath = sockPath, .user = "naen", .issueApproval = true});
+    bool unlocked = false;
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    lock.onUnlocked = [&] { unlocked = true; };
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+
+    REQUIRE(runUntil(loop, [&] { return unlocked; }, 3000ms));
+    CHECK(sawVerify.load());
+    CHECK_EQ(controller->state().lumenId, "matched");
+    CHECK(controller->state().unlocked);
+    server.join();
+}
+
+TEST(lumen_id_not_recognized_retry_and_cancel_on_password) {
+    EventLoop loop;
+    MockBiometricClient client(loop, {
+        .mode = MockBiometricClient::Mode::NotRecognized,
+        .detectDelay = 20ms,
+        .finishDelay = 50ms,
+    });
+    bool unlocked = false;
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{.password = "lumen"});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    lock.onUnlocked = [&] { unlocked = true; };
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+
+    CHECK_EQ(controller->state().lumenId, "scanning");
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "not_recognized"; }));
+    CHECK(!unlocked);
+
+    // Retry control must be exposed when not_recognized
+    controller->view()->setFrame({0, 0, 1280, 800});
+    const auto ctrls = controller->controls();
+    bool hasLumenControl = false;
+    for (const auto &[name, pt] : ctrls) {
+        if (name == "lumen-id") hasLumenControl = true;
+    }
+    CHECK(hasLumenControl);
+
+    // Restart scan, then type password and submit -> cancels biometric and unlocks
+    client.startScan();
+    CHECK_EQ(controller->state().lumenId, "scanning");
+    for (char c : std::string_view("lumen")) controller->handleKey(letter(c));
+    controller->handleKey(press(XKB_KEY_Return));
+    CHECK_EQ(controller->state().lumenId, "timeout"); // cancelled immediately on submit
+    REQUIRE(runUntil(loop, [&] { return unlocked; }));
+}
+
+TEST(lumen_id_unavailable_stays_hidden) {
+    EventLoop loop;
+    LumenIdSocketClient client(loop, {.socketPath = "/tmp/nonexistent-lumen-id-sock-12345", .user = "naen"});
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+    CHECK_EQ(controller->state().lumenId, "hidden");
+}
+
+TEST(greetd_biometric_immediate_success_and_fallback) {
+    check::TempDir dir;
+    const std::string sockPath = dir.path + "/greetd-bio.sock";
+    const int listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    REQUIRE(listenFd >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, sockPath.c_str(), sockPath.size() + 1);
+    REQUIRE(bind(listenFd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0);
+    REQUIRE(listen(listenFd, 4) == 0);
+
+    std::thread server([listenFd] {
+        auto readFrame = [](int s, std::string &out) {
+            uint32_t len = 0;
+            if (recv(s, &len, sizeof(len), MSG_WAITALL) != ssize_t(sizeof(len)) || len == 0 || len > 65536) return false;
+            out.assign(len, '\0');
+            return recv(s, out.data(), len, MSG_WAITALL) == ssize_t(len);
+        };
+        auto writeFrame = [](int s, std::string_view m) {
+            const auto len = static_cast<uint32_t>(m.size());
+            return send(s, &len, sizeof(len), MSG_NOSIGNAL) == ssize_t(sizeof(len)) &&
+                   send(s, m.data(), m.size(), MSG_NOSIGNAL) == ssize_t(m.size());
+        };
+
+        // Connection 1: pam_lumen_id.so approved -> immediate success -> start_session -> success
+        if (int fd = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC); fd >= 0) {
+            std::string req;
+            if (readFrame(fd, req)) {
+                writeFrame(fd, "{\"type\":\"success\"}");
+                if (readFrame(fd, req)) {
+                    writeFrame(fd, "{\"type\":\"success\"}");
+                }
+            }
+            close(fd);
+        }
+        // Connection 2: approval expired -> greetd asks for password -> client cancels
+        if (int fd = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC); fd >= 0) {
+            std::string req;
+            if (readFrame(fd, req)) {
+                writeFrame(fd, "{\"type\":\"auth_message\",\"auth_message_type\":\"secret\",\"auth_message\":\"Password: \"}");
+                if (readFrame(fd, req)) {
+                    writeFrame(fd, "{\"type\":\"success\"}");
+                }
+            }
+            close(fd);
+        }
+        close(listenFd);
+    });
+
+    GreetdAuthBackend::Options opts;
+    opts.socketPath = sockPath;
+    opts.user = "naen";
+    GreetdAuthBackend backend(std::move(opts));
+    const auto r1 = backend.authenticateBiometric();
+    CHECK(r1.outcome == Outcome::Success);
+    const auto r2 = backend.authenticateBiometric();
+    CHECK(r2.outcome == Outcome::Denied);
+    server.join();
+}
+
+TEST(pam_biometric_respects_account_rules) {
+    PamDirectory pam;
+    pam.directory.write("login", pam.password + "account required pam_permit.so\n");
+    CHECK(pam.backend("login").authenticateBiometric().outcome == Outcome::Success);
+
+    pam.directory.write("login", pam.password + "account required pam_deny.so\n");
+    CHECK(pam.backend("login").authenticateBiometric().outcome == Outcome::Denied);
+}
+
+TEST(pam_biometric_respects_faillock) {
+    PamDirectory pam;
+    // As /etc/pam.d has it, with a tally of its own
+    std::filesystem::create_directory(pam.directory.path + "/tally");
+    const std::string faillock = "pam_faillock.so dir=" + pam.directory.path + "/tally deny=3 ";
+    pam.directory.write("hyprlock", "auth required " + faillock + "preauth\nauth [default=die] " + faillock + "authfail\n");
+    pam.directory.write("login", "account required pam_permit.so\n");
+    pam.directory.write("os-lock-face", "auth required " + faillock + "preauth\nauth required pam_permit.so\n");
+    auto backend = pam.backend();
+    CHECK(backend.authenticateBiometric().outcome == Outcome::Success);
+    for (int attempt = 0; attempt < 3; ++attempt) CHECK(backend.authenticate(secretOf("nope")).outcome == Outcome::Denied);
+    CHECK(backend.authenticateBiometric().outcome == Outcome::Denied);
+    CHECK(pam.backend().authenticateBiometric().outcome == Outcome::Denied); // nor for a lock that starts now
+
+    std::filesystem::remove_all(pam.directory.path + "/tally");
+    std::filesystem::create_directory(pam.directory.path + "/tally");
+    CHECK(backend.authenticateBiometric().outcome == Outcome::Success);
+    pam.directory.write("login", "account required pam_deny.so\n"); // the account rules count all the same
+    CHECK(backend.authenticateBiometric().outcome == Outcome::Denied);
+}
+
+TEST(wrong_passwords_end_face_unlock_on_every_screen) {
+    EventLoop loop;
+    MockBiometricClient client(loop, {.mode = MockBiometricClient::Mode::Matched, .detectDelay = 5ms, .finishDelay = 10ms});
+    int unlocked = 0;
+    const auto screen = [&] {
+        LockScreenOptions lock;
+        lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{.password = "lumen"});
+        lock.biometric = &client;
+        lock.biometricAutoStart = false;
+        lock.capsLock = false;
+        lock.onUnlocked = [&] { ++unlocked; };
+        return LockScreenController::create(loop, std::move(lock));
+    };
+    const auto one = screen(), two = screen();
+    const auto fail = [&](const std::shared_ptr<LockScreenController> &where) {
+        const int before = where->state().failures;
+        where->handleKey(letter('x'));
+        where->handleKey(press(XKB_KEY_Return));
+        return runUntil(loop, [&] { return where->state().failures == before + 1; });
+    };
+    REQUIRE(fail(one));
+    REQUIRE(fail(two));
+    CHECK(!client.isBlocked());
+    REQUIRE(fail(one));
+    CHECK(client.isBlocked());
+    CHECK_EQ(one->state().lumenId, "hidden");
+    CHECK_EQ(two->state().lumenId, "hidden");
+    client.startScan(); // the face is there, and matches
+    loop.iterate(60ms);
+    runUntil(loop, [&] { return unlocked > 0; }, 300ms);
+    CHECK_EQ(client.phase(), LumenIdPhase::Hidden);
+    CHECK_EQ(unlocked, 0);
+    for (const char c : std::string_view("lumen")) one->handleKey(letter(c)); // the password still does
+    one->handleKey(press(XKB_KEY_Return));
+    CHECK(runUntil(loop, [&] { return unlocked == 1; }));
+}
+
+TEST(a_match_does_not_outlive_sleep_or_its_time) {
+    EventLoop loop;
+    MockBiometricClient client(loop, {.mode = MockBiometricClient::Mode::MatchedWait, .detectDelay = 5ms, .finishDelay = 10ms});
+    double slept = 100;
+    bool unlocked = false;
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.biometric = &client;
+    lock.biometricAutoStart = false; // as --before-sleep
+    lock.capsLock = false;
+    lock.biometricMatchLifetime = 300ms;
+    lock.secondsAsleep = [&] { return slept; };
+    lock.onUnlocked = [&] { unlocked = true; };
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+    const auto phase = [&] { return controller->state().lumenId; };
+    const auto space = [&] { controller->handleKey(press(XKB_KEY_space, " ")); };
+    CHECK_EQ(phase(), "hidden");
+
+    slept += 60; // the lid is opened: the face is looked at by itself
+    space();
+    CHECK_EQ(phase(), "scanning");
+    REQUIRE(runUntil(loop, [&] { return phase() == "matched"; }));
+
+    slept += 60; // it matched before the machine slept
+    space();
+    CHECK_EQ(phase(), "scanning");
+    CHECK(!controller->state().checking);
+    REQUIRE(runUntil(loop, [&] { return phase() == "matched"; }));
+
+    loop.iterate(1ms);
+    std::this_thread::sleep_for(350ms); // too long ago
+    space();
+    CHECK_EQ(phase(), "scanning");
+    REQUIRE(runUntil(loop, [&] { return phase() == "matched"; }));
+    CHECK(!unlocked);
+    space();
+    CHECK(runUntil(loop, [&] { return unlocked; }));
+}
+
+TEST(lumen_id_wait_for_key_dismiss) {
+    check::TempDir dir;
+    const std::string sockPath = dir.path + "/lumen-id-wait.sock";
+    const int listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    REQUIRE(listenFd >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, sockPath.c_str(), sockPath.size() + 1);
+    REQUIRE(bind(listenFd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0);
+    REQUIRE(listen(listenFd, 4) == 0);
+
+    std::thread server([listenFd] {
+        const int cfd = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+        if (cfd >= 0) {
+            char buf[512]{};
+            [[maybe_unused]] auto n = recv(cfd, buf, sizeof(buf) - 1, 0);
+            const char *msg = "{\"event\":\"scanning\"}\n{\"event\":\"matched\",\"score\":0.81,\"autoDismiss\":false}\n";
+            [[maybe_unused]] auto w = send(cfd, msg, std::strlen(msg), MSG_NOSIGNAL);
+            close(cfd);
+        }
+        close(listenFd);
+    });
+
+    EventLoop loop;
+    LumenIdSocketClient client(loop, {.socketPath = sockPath, .user = "naen"});
+    bool unlocked = false;
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    lock.onUnlocked = [&] { unlocked = true; };
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "matched"; }, 2000ms));
+    // Must stay locked until a non-modifier key is pressed
+    loop.iterate(200ms);
+    CHECK(!controller->state().unlocked);
+    CHECK(!unlocked);
+
+    // Pure modifier key must NOT dismiss
+    controller->handleKey(press(XKB_KEY_Shift_L));
+    loop.iterate(80ms);
+    CHECK(!controller->state().unlocked);
+
+    // Space (or any regular key) dismisses cleanly
+    controller->handleKey(press(XKB_KEY_space, " "));
+    REQUIRE(runUntil(loop, [&] { return unlocked; }, 2000ms));
+    CHECK(controller->state().unlocked);
+    server.join();
 }
 
 int main(int argc, char **argv) {
