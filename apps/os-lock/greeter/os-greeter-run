@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# Launched via hyprland.start inside the greeter Hyprland session.
+set -u
+
+GREETER_BIN="${OS_GREETER_BIN:-/usr/local/bin/os-lock}"
+THEME_FILE="${OS_GREETER_THEME_FILE:-/var/lib/os-greeter/theme}"
+
+code=0
+"${GREETER_BIN}" --greeter --theme-file "${THEME_FILE}" "$@" || code=$?
+
+# Always exit greeter Hyprland as soon as os-lock exits (after start_session succeeds or fails).
+hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 || hyprctl dispatch exit >/dev/null 2>&1 || true
+exit "${code}"

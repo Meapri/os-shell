@@ -1,0 +1,40 @@
+#!/usr/bin/env sh
+# greetd default_session entrypoint: runs a locked-down Hyprland session hosting os-lock --greeter.
+set -eu
+
+# Park stdout/stderr by default so VT1 stays clean; set OS_GREETER_LOG=/path or stderr for debugging.
+case "${OS_GREETER_LOG:-}" in
+"")
+    exec >/dev/null 2>&1
+    ;;
+- | none | NONE | stderr | STDERR | stdout | STDOUT)
+    ;;
+*)
+    if touch "${OS_GREETER_LOG}" 2>/dev/null; then
+        exec >>"${OS_GREETER_LOG}" 2>&1
+    else
+        exec >/dev/null 2>&1
+    fi
+    ;;
+esac
+
+XDG_RUNTIME_DIR="/tmp/os-greeter-runtime-$(id -u)"
+mkdir -p "${XDG_RUNTIME_DIR}"
+chmod 700 "${XDG_RUNTIME_DIR}"
+export XDG_RUNTIME_DIR
+
+XDG_CACHE_HOME="${OS_GREETER_CACHE_HOME:-/var/lib/os-greeter/.cache}"
+mkdir -p "${XDG_CACHE_HOME}" 2>/dev/null || true
+export XDG_CACHE_HOME
+
+export HYPRLAND_NO_SD_NOTIFY=1
+export XCURSOR_SIZE=24
+
+unset WAYLAND_DISPLAY DISPLAY
+
+HYPR_CONF="${OS_GREETER_HYPR_CONF:-/etc/os-greeter/hyprland.conf}"
+
+if command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- /usr/bin/Hyprland -c "${HYPR_CONF}"
+fi
+exec /usr/bin/Hyprland -c "${HYPR_CONF}"

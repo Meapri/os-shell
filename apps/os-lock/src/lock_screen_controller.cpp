@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
+#include <string_view>
 
 namespace os_lock {
 namespace {
@@ -136,9 +138,43 @@ LockServices::LockServices(uiui::wayland::EventLoop &loop, os_services::SystemCo
     }
 }
 
-void LockServices::start() {
+void LockServices::start(bool withMpris) {
     system.start();
-    mpris.start();
+    if (withMpris) mpris.start();
+}
+
+std::string discoverDefaultUser() {
+    std::string bestUser;
+    uid_t bestUid = std::numeric_limits<uid_t>::max();
+    setpwent();
+    while (const passwd *pw = getpwent()) {
+        if (!pw->pw_name || !*pw->pw_name) continue;
+        if (pw->pw_uid < 1000 || pw->pw_uid >= 60000) continue;
+        if (!pw->pw_shell || !*pw->pw_shell) continue;
+        const std::string_view shell(pw->pw_shell);
+        if (shell.ends_with("nologin") || shell.ends_with("false")) continue;
+        if (pw->pw_uid < bestUid) {
+            bestUid = pw->pw_uid;
+            bestUser = pw->pw_name;
+        }
+    }
+    endpwent();
+    return bestUser;
+}
+
+std::string resolveUserDisplayName(const std::string &user) {
+    if (user.empty()) return {};
+    passwd entry{};
+    passwd *found = nullptr;
+    std::vector<char> buffer(16384);
+    if (getpwnam_r(user.c_str(), &entry, buffer.data(), buffer.size(), &found) != 0 || !found) return user;
+    if (found->pw_gecos && *found->pw_gecos) {
+        std::string_view gecos(found->pw_gecos);
+        if (const auto comma = gecos.find(','); comma != std::string_view::npos) gecos = gecos.substr(0, comma);
+        const std::string_view trimmed = os_services::trim(gecos);
+        if (!trimmed.empty()) return std::string(trimmed);
+    }
+    return found->pw_name ? std::string(found->pw_name) : user;
 }
 
 struct LockScreenController::Impl {
@@ -153,11 +189,11 @@ struct LockScreenController::Impl {
 
         view = std::make_shared<LockScreenView>();
         if (options.silkPrefetch) view->wallpaper->setPrefetch(std::move(options.silkPrefetch));
-        auto *mpris = options.mpris;
+        auto *mpris = options.greeterMode ? nullptr : options.mpris;
         view->media = makeView<MediaCard>(MediaCard::Actions{
-            .previous = [mpris] { mpris->previous(); },
-            .playPause = [mpris] { mpris->playPause(); },
-            .next = [mpris] { mpris->next(); },
+            .previous = [mpris] { if (mpris) mpris->previous(); },
+            .playPause = [mpris] { if (mpris) mpris->playPause(); },
+            .next = [mpris] { if (mpris) mpris->next(); },
         });
         view->profile = makeView<ProfileView>(options.userName, options.avatarPath);
         view->field = makeView<PasswordField>([this] { submit(); });
@@ -175,9 +211,20 @@ struct LockScreenController::Impl {
     }
 
     void completeOptions() {
-        const passwd *user = getpwuid(getuid());
-        if (options.userName.empty() && user) options.userName = user->pw_name;
-        if (options.avatarPath.empty()) options.avatarPath = os_services::paths::home() + "/.face";
+        if (!options.user.empty()) {
+            passwd entry{};
+            passwd *found = nullptr;
+            std::vector<char> buffer(16384);
+            getpwnam_r(options.user.c_str(), &entry, buffer.data(), buffer.size(), &found);
+            if (options.userName.empty()) options.userName = resolveUserDisplayName(options.user);
+            if (options.avatarPath.empty() && found && found->pw_dir && *found->pw_dir) {
+                options.avatarPath = std::string(found->pw_dir) + "/.face";
+            }
+        } else {
+            const passwd *user = getpwuid(getuid());
+            if (options.userName.empty() && user) options.userName = user->pw_name;
+            if (options.avatarPath.empty()) options.avatarPath = os_services::paths::home() + "/.face";
+        }
         if (options.onPower) return;
         options.onPower = [system = options.system](PowerAction action) {
             if (!system) return;
@@ -205,10 +252,12 @@ struct LockScreenController::Impl {
             }
         }
         if (options.light) setLight(*options.light);
-        if (auto *mpris = options.mpris) {
-            follow(mpris->changed, [this, mpris] {
-                view->media->show(playerToShow(mpris->active()), view->window() != nullptr);
-            });
+        if (!options.greeterMode) {
+            if (auto *mpris = options.mpris) {
+                follow(mpris->changed, [this, mpris] {
+                    view->media->show(playerToShow(mpris->active()), view->window() != nullptr);
+                });
+            }
         }
     }
 
@@ -316,6 +365,7 @@ LockScreenController::State LockScreenController::state() const {
         .time = view.clock->time(),
         .message = impl_->message,
         .powerHint = view.power->hint(),
+        .userName = impl_->options.userName,
         .dots = view.field->shownDots(),
         .light = view.traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark,
         .capsLock = impl_->input.capsLock(),

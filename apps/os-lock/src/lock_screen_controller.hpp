@@ -36,7 +36,7 @@ class LockServices {
 public:
     explicit LockServices(uiui::wayland::EventLoop &loop);
     LockServices(uiui::wayland::EventLoop &loop, os_services::SystemControlService::Options options);
-    void start();
+    void start(bool withMpris = true);
 
     os_services::SystemControlService system;
     os_services::MprisService mpris;
@@ -44,6 +44,11 @@ public:
 private:
     std::vector<std::unique_ptr<uiui::wayland::EventLoop::Watch>> watches_;
 };
+
+// Finds the lowest-UID human login account (1000 <= uid < 60000, login shell not ending in nologin/false).
+std::string discoverDefaultUser();
+// Resolves the display name (pw_gecos before first comma, falling back to pw_name) for a username.
+std::string resolveUserDisplayName(const std::string &user);
 
 struct LockScreenOptions {
     // Both may be null, and must outlive the controller
@@ -63,7 +68,11 @@ struct LockScreenOptions {
     std::optional<bool> initialLight = {};
     // Optional pre-rendered silk wallpaper for the first frame; consumed and freed on first upload.
     std::shared_ptr<SilkPrefetch> silkPrefetch = {};
-    // Default: the user of this process, and ~/.face
+    // Target UNIX username to resolve display name/avatar via getpwnam() instead of getuid() (e.g. under greetd).
+    std::string user = {};
+    // In greeter mode, MPRIS is disabled and hidden.
+    bool greeterMode = false;
+    // Default: the user of this process (or `user` when set), and ~/.face
     std::string userName = {}, avatarPath = {};
 };
 
@@ -76,7 +85,7 @@ public:
     bool handleKey(const uiui::wayland::KeyInput &key);
 
     struct State {
-        std::string date, time, message, powerHint;
+        std::string date, time, message, powerHint, userName;
         size_t dots = 0;
         bool light = false, capsLock = false, checking = false, media = false, coolingDown = false, unlocked = false;
         int failures = 0; // in a row

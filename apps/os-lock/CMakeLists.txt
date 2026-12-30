@@ -34,6 +34,7 @@ pkg_check_modules(OS_LOCK_PKGS REQUIRED IMPORTED_TARGET pam cairo-ft fontconfig 
 
 add_library(os_lock_ui STATIC
     src/clock_view.cpp
+    src/greetd_auth.cpp
     src/lock_screen_controller.cpp
     src/media_card.cpp
     src/minute_clock.cpp

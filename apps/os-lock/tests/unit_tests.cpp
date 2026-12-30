@@ -3,23 +3,32 @@
 #include "../../../services/tests/check.hpp"
 
 #include "clock_view.hpp"
+#include "greetd_auth.hpp"
 #include "lock_screen_controller.hpp"
 #include "media_card.hpp"
 #include "minute_clock.hpp"
+#include "os_services/json.hpp"
 #include "os_shell/core/wallpaper_panel.hpp"
 #include "password_input.hpp"
 #include "silk_wallpaper_view.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 using namespace os_lock;
 using namespace std::chrono_literals;
@@ -628,6 +637,347 @@ TEST(theme_and_battery_come_from_the_system) {
     CHECK(runUntil(loop, [&] { return !controller->state().light; }));
     fake.write("state/system-theme", "light\n");
     CHECK(runUntil(loop, [&] { return controller->state().light; }));
+}
+
+// ---- Mock greetd UNIX socket server ----
+
+class MockGreetdServer {
+public:
+    struct Config {
+        std::string expectedUser = "naen";
+        std::string expectedPassword = "opensesame";
+        std::vector<std::pair<std::string, std::string>> preMessages = {}; // (auth_message_type, auth_message) before secret
+        std::string errorMessage = "authentication failed";
+    };
+
+    explicit MockGreetdServer(Config config) : config_(std::move(config)) {
+        socketPath_ = dir_.path + "/greetd.sock";
+        listenFd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (listenFd_ < 0) throw std::runtime_error("socket failed");
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, socketPath_.c_str(), socketPath_.size() + 1);
+        if (bind(listenFd_, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0 || listen(listenFd_, 8) != 0) {
+            close(listenFd_);
+            throw std::runtime_error("bind/listen failed");
+        }
+        thread_ = std::thread([this] { serve(); });
+    }
+
+    ~MockGreetdServer() {
+        stop_ = true;
+        if (listenFd_ >= 0) shutdown(listenFd_, SHUT_RDWR);
+        if (thread_.joinable()) thread_.join();
+        if (listenFd_ >= 0) close(listenFd_);
+    }
+
+    const std::string &socketPath() const { return socketPath_; }
+
+    int cancelCount() const {
+        const std::lock_guard lock(mutex_);
+        return cancelCount_;
+    }
+    int nullResponses() const {
+        const std::lock_guard lock(mutex_);
+        return nullResponses_;
+    }
+    std::string lastPassword() const {
+        const std::lock_guard lock(mutex_);
+        return lastPassword_;
+    }
+    std::vector<std::string> lastStartCmd() const {
+        const std::lock_guard lock(mutex_);
+        return lastStartCmd_;
+    }
+    std::vector<std::string> lastStartEnv() const {
+        const std::lock_guard lock(mutex_);
+        return lastStartEnv_;
+    }
+
+private:
+    static bool readExact(int fd, void *buf, size_t len) {
+        auto *p = static_cast<char *>(buf);
+        size_t got = 0;
+        while (got < len) {
+            const ssize_t n = recv(fd, p + got, len - got, 0);
+            if (n <= 0) return false;
+            got += size_t(n);
+        }
+        return true;
+    }
+    static bool writeExact(int fd, const void *buf, size_t len) {
+        const auto *p = static_cast<const char *>(buf);
+        size_t sent = 0;
+        while (sent < len) {
+            const ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+            if (n <= 0) return false;
+            sent += size_t(n);
+        }
+        return true;
+    }
+    static std::optional<os_services::Json> recvJson(int fd) {
+        uint32_t len = 0;
+        if (!readExact(fd, &len, sizeof(len)) || len == 0 || len > 65536) return std::nullopt;
+        std::string body(len, '\0');
+        if (!readExact(fd, body.data(), len)) return std::nullopt;
+        return os_services::Json::parse(body);
+    }
+    static bool sendJson(int fd, const std::string &json) {
+        const auto len = static_cast<uint32_t>(json.size());
+        return writeExact(fd, &len, sizeof(len)) && writeExact(fd, json.data(), json.size());
+    }
+
+    void serve() {
+        while (!stop_) {
+            pollfd pfd{listenFd_, POLLIN, 0};
+            const int ready = poll(&pfd, 1, 50);
+            if (ready <= 0) continue;
+            const int client = accept4(listenFd_, nullptr, nullptr, SOCK_CLOEXEC);
+            if (client < 0) continue;
+            handleClient(client);
+            close(client);
+        }
+    }
+
+    void handleClient(int fd) {
+        timeval tv{2, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        auto req = recvJson(fd);
+        if (!req || (*req)["type"].string() != "create_session") return;
+        const std::string user = (*req)["username"].string();
+        if (user != config_.expectedUser) {
+            sendJson(fd, "{\"type\":\"error\",\"error_type\":\"auth_error\",\"description\":\"unknown user\"}");
+            if (const auto next = recvJson(fd); next && (*next)["type"].string() == "cancel_session") {
+                {
+                    const std::lock_guard lock(mutex_);
+                    ++cancelCount_;
+                }
+                sendJson(fd, "{\"type\":\"success\"}");
+            }
+            return;
+        }
+
+        for (const auto &[kind, text] : config_.preMessages) {
+            os_services::Json msg = os_services::Json::object();
+            msg.set("type", "auth_message");
+            msg.set("auth_message_type", kind);
+            msg.set("auth_message", text);
+            if (!sendJson(fd, msg.dump())) return;
+            const auto ack = recvJson(fd);
+            if (!ack || (*ack)["type"].string() != "post_auth_message_response" || !(*ack)["response"].isNull()) {
+                sendJson(fd, "{\"type\":\"error\",\"error_type\":\"error\",\"description\":\"expected null response\"}");
+                return;
+            }
+            const std::lock_guard lock(mutex_);
+            ++nullResponses_;
+        }
+
+        if (!sendJson(fd, "{\"type\":\"auth_message\",\"auth_message_type\":\"secret\",\"auth_message\":\"Password: \"}")) {
+            return;
+        }
+        const auto resp = recvJson(fd);
+        if (!resp || (*resp)["type"].string() != "post_auth_message_response") return;
+        const std::string pw = (*resp)["response"].string();
+        {
+            const std::lock_guard lock(mutex_);
+            lastPassword_ = pw;
+        }
+        if (pw != config_.expectedPassword) {
+            os_services::Json err = os_services::Json::object();
+            err.set("type", "error");
+            err.set("error_type", "auth_error");
+            err.set("description", config_.errorMessage);
+            sendJson(fd, err.dump());
+            if (const auto cancel = recvJson(fd); cancel && (*cancel)["type"].string() == "cancel_session") {
+                {
+                    const std::lock_guard lock(mutex_);
+                    ++cancelCount_;
+                }
+                sendJson(fd, "{\"type\":\"success\"}");
+            }
+            return;
+        }
+
+        if (!sendJson(fd, "{\"type\":\"success\"}")) return;
+        const auto start = recvJson(fd);
+        if (!start || (*start)["type"].string() != "start_session") return;
+        {
+            const std::lock_guard lock(mutex_);
+            lastStartCmd_.clear();
+            for (const auto &item : (*start)["cmd"].items()) lastStartCmd_.push_back(item.string());
+            lastStartEnv_.clear();
+            for (const auto &item : (*start)["env"].items()) lastStartEnv_.push_back(item.string());
+        }
+        sendJson(fd, "{\"type\":\"success\"}");
+    }
+
+    check::TempDir dir_;
+    std::string socketPath_;
+    Config config_;
+    int listenFd_ = -1;
+    std::atomic<bool> stop_ = false;
+    std::thread thread_;
+    mutable std::mutex mutex_;
+    int cancelCount_ = 0;
+    int nullResponses_ = 0;
+    std::string lastPassword_;
+    std::vector<std::string> lastStartCmd_;
+    std::vector<std::string> lastStartEnv_;
+};
+
+TEST(greetd_login_starts_session_with_exact_cmd_and_env) {
+    MockGreetdServer server({.expectedUser = "naen", .expectedPassword = "opensesame"});
+    GreetdAuthBackend::Options opts;
+    opts.socketPath = server.socketPath();
+    opts.user = "naen";
+    opts.sessionCmd = {"uwsm", "start", "-e", "-D", "Hyprland", "hyprland.desktop"};
+    opts.sessionEnv = {"XDG_SESSION_TYPE=wayland", "XDG_SESSION_DESKTOP=Hyprland", "XDG_CURRENT_DESKTOP=Hyprland"};
+    GreetdAuthBackend backend(opts);
+
+    const auto result = backend.authenticate(secretOf("opensesame"));
+    CHECK(result.ok());
+    CHECK_EQ(server.lastStartCmd().size(), size_t(6));
+    CHECK_EQ(server.lastStartCmd()[0], "uwsm");
+    CHECK_EQ(server.lastStartCmd()[5], "hyprland.desktop");
+    CHECK_EQ(server.lastStartEnv().size(), size_t(3));
+    CHECK_EQ(server.lastStartEnv()[0], "XDG_SESSION_TYPE=wayland");
+    CHECK_EQ(server.lastStartEnv()[2], "XDG_CURRENT_DESKTOP=Hyprland");
+    CHECK_EQ(server.cancelCount(), 0);
+}
+
+TEST(greetd_wrong_password_cancels_session_and_retry_succeeds) {
+    MockGreetdServer server({.expectedUser = "naen", .expectedPassword = "right-password", .errorMessage = "wrong password"});
+    GreetdAuthBackend::Options opts;
+    opts.socketPath = server.socketPath();
+    opts.user = "naen";
+    GreetdAuthBackend backend(opts);
+
+    const auto first = backend.authenticate(secretOf("wrong"));
+    CHECK(first.outcome == Outcome::Denied);
+    CHECK_EQ(first.message, "wrong password");
+    CHECK_EQ(server.cancelCount(), 1);
+
+    const auto second = backend.authenticate(secretOf("right-password"));
+    CHECK(second.ok());
+    CHECK_EQ(server.cancelCount(), 1);
+    CHECK(!server.lastStartCmd().empty());
+}
+
+TEST(greetd_handles_info_and_error_auth_messages_with_null_response) {
+    MockGreetdServer server({
+        .expectedUser = "naen",
+        .expectedPassword = "secret",
+        .preMessages = {{"info", "Welcome"}, {"error", "1 previous failure"}},
+    });
+    GreetdAuthBackend::Options opts;
+    opts.socketPath = server.socketPath();
+    opts.user = "naen";
+    GreetdAuthBackend backend(opts);
+
+    const auto result = backend.authenticate(secretOf("secret"));
+    CHECK(result.ok());
+    CHECK_EQ(server.nullResponses(), 2);
+}
+
+TEST(greetd_json_escapes_special_and_unicode_passwords) {
+    const std::string tricky = "p\"a\\s\ns\t\x01한😀";
+    MockGreetdServer server({.expectedUser = "naen", .expectedPassword = tricky});
+    GreetdAuthBackend::Options opts;
+    opts.socketPath = server.socketPath();
+    opts.user = "naen";
+    GreetdAuthBackend backend(opts);
+
+    const auto result = backend.authenticate(secretOf(tricky));
+    CHECK(result.ok());
+    CHECK_EQ(server.lastPassword(), tricky);
+}
+
+TEST(greetd_leaves_zero_password_bytes_in_memory) {
+    // Run the mock greetd server in a separate child process so /proc/self/mem only sees GreetdAuthBackend's memory.
+    check::TempDir dir;
+    const std::string sockPath = dir.path + "/greetd.sock";
+    const int listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    REQUIRE(listenFd >= 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, sockPath.c_str(), sockPath.size() + 1);
+    REQUIRE(bind(listenFd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0);
+    REQUIRE(listen(listenFd, 4) == 0);
+
+    const pid_t child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        const int fd = accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd >= 0) {
+            auto readFrame = [](int s) {
+                uint32_t len = 0;
+                if (recv(s, &len, sizeof(len), MSG_WAITALL) != ssize_t(sizeof(len)) || len == 0 || len > 65536) return false;
+                std::string b(len, '\0');
+                return recv(s, b.data(), len, MSG_WAITALL) == ssize_t(len);
+            };
+            auto writeFrame = [](int s, std::string_view m) {
+                const auto len = static_cast<uint32_t>(m.size());
+                return send(s, &len, sizeof(len), MSG_NOSIGNAL) == ssize_t(sizeof(len)) &&
+                       send(s, m.data(), m.size(), MSG_NOSIGNAL) == ssize_t(m.size());
+            };
+            if (readFrame(fd)) {
+                writeFrame(fd, "{\"type\":\"auth_message\",\"auth_message_type\":\"secret\",\"auth_message\":\"Password: \"}");
+                if (readFrame(fd)) {
+                    writeFrame(fd, "{\"type\":\"error\",\"error_type\":\"auth_error\",\"description\":\"denied\"}");
+                    if (readFrame(fd)) writeFrame(fd, "{\"type\":\"success\"}");
+                }
+            }
+            close(fd);
+        }
+        close(listenFd);
+        _exit(0);
+    }
+    close(listenFd);
+
+    std::vector<unsigned char> hidden;
+    for (int index = 0; index < 24; ++index) hidden.push_back(static_cast<unsigned char>(('a' + index * 5 % 26) ^ 0x55));
+
+    GreetdAuthBackend::Options opts;
+    opts.socketPath = sockPath;
+    opts.user = "naen";
+    EventLoop loop;
+    PamAuthenticator auth(loop, std::make_unique<GreetdAuthBackend>(std::move(opts)));
+
+    Secret secret;
+    for (const auto byte : hidden) {
+        const char c = char(byte ^ 0x55);
+        secret.append({&c, 1});
+    }
+    CHECK_EQ(copiesInMemory(hidden), 1);
+
+    std::optional<AuthResult> result;
+    auth.authenticate(std::move(secret), [&](const AuthResult &r) { result = r; });
+    REQUIRE(runUntil(loop, [&] { return result.has_value(); }));
+    CHECK(result->outcome == Outcome::Denied);
+
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK_EQ(copiesInMemory(hidden), 0);
+}
+
+TEST(greeter_user_discovery_and_controller_profile) {
+    const std::string discovered = discoverDefaultUser();
+    CHECK(!discovered.empty());
+    CHECK(discovered != "root" && discovered != "greeter" && discovered != "nobody");
+    CHECK_EQ(discovered, "naen");
+    CHECK_EQ(resolveUserDisplayName("naen"), "Chanwoo Park");
+
+    EventLoop loop;
+    LockScreenOptions lock;
+    lock.user = "naen";
+    lock.greeterMode = true;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.capsLock = false;
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+    CHECK_EQ(controller->state().userName, "Chanwoo Park");
+    CHECK(!controller->state().media);
 }
 
 int main(int argc, char **argv) {
