@@ -340,6 +340,7 @@ private:
     std::shared_ptr<LockScreenController> makeController(std::shared_ptr<SilkPrefetch> prefetch) {
         LockScreenOptions options;
         options.system = &services_.system;
+        options.ime = &services_.ime;
         options.mpris = arguments_.greeter ? nullptr : &services_.mpris;
         options.greeterMode = arguments_.greeter;
         options.user = targetUser_;

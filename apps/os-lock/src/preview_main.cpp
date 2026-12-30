@@ -58,14 +58,9 @@ bool parse(int argc, char **argv, Arguments &out) {
     return !(out.pam && out.stats);
 }
 
-// Hides the writing and the symbols but not what supports their strokes, or shows them again: the pictures of both
-// states are what contrast is measured in.
+// Hides the writing and the symbols, or shows them again: the pictures of both states are what contrast is measured in.
 void setInked(const std::shared_ptr<View> &view, bool inked) {
-    if (std::dynamic_pointer_cast<Label>(view) || std::dynamic_pointer_cast<Glyph>(view->superview())) {
-        const auto parent = view->superview();
-        const bool support = std::dynamic_pointer_cast<Glyph>(parent) && parent->subviews().size() > 1 && parent->subviews().front() == view;
-        if (!support) view->setAlpha(inked ? 1 : 0);
-    }
+    if (std::dynamic_pointer_cast<Label>(view) || std::dynamic_pointer_cast<Glyph>(view)) view->setAlpha(inked ? 1 : 0);
     if (const auto button = std::dynamic_pointer_cast<Button>(view)) button->imageView()->setAlpha(inked ? 1 : 0);
     for (const auto &child : view->subviews()) setInked(child, inked);
 }
@@ -104,6 +99,7 @@ int main(int argc, char **argv) {
 
     LockScreenOptions options;
     options.system = &services.system;
+    options.ime = &services.ime;
     options.mpris = &services.mpris;
     options.biometric = biometric.get();
     // Only shows the match

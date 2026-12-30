@@ -17,7 +17,7 @@ std::string koreanDate(const std::tm &time) {
 
 std::string clockText(const std::tm &time) {
     char text[16];
-    std::snprintf(text, sizeof(text), "%02d:%02d", time.tm_hour, time.tm_min);
+    std::snprintf(text, sizeof(text), "%d:%02d", (time.tm_hour + 11) % 12 + 1, time.tm_min);
     return text;
 }
 

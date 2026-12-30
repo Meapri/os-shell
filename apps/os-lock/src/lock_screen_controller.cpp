@@ -28,8 +28,8 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// The checkmark takes 0.3 s to draw. Then it is seen for as long again: it is the last thing to fade.
-constexpr auto kCheckmarkHold = 420ms;
+// The ring has tumbled and is checked after 0.35 s. Then it is seen for as long again: it is the last thing to fade.
+constexpr auto kCheckmarkHold = 680ms;
 
 os_services::SystemControlService::Options quietOptions() {
     os_services::SystemControlService::Options options;
@@ -38,92 +38,8 @@ os_services::SystemControlService::Options quietOptions() {
     return options;
 }
 
-// What there is to say about the entry, one thing a line, and below it the one thing to do about it. Nothing is said
-// by a color alone: whatever has one has a symbol, too.
-class FeedbackView final : public uiui::View {
-public:
-    static constexpr size_t kLines = 3;
-    static constexpr double kHeight = 116;
-    struct Line {
-        std::string text;
-        Role role = onjeom::ink;
-        const char *glyph = "";
-        bool operator==(const Line &) const = default;
-    };
-
-    explicit FeedbackView(std::function<void()> retry) {
-        retry_ = makeView<LensButton>(buttonStyle("arrow.clockwise", 14, 20, "얼굴로 다시 확인", type::strong, onjeom::ink), std::move(retry));
-        for (auto &row : rows_) {
-            row.words = makeView<Caption>(type::label, onjeom::ink, true);
-            row.words->setNumberOfLines(2);
-            row.mark = makeView<Glyph>("", 15, onjeom::ink, true);
-        }
-    }
-
-    void assemble() {
-        for (const auto &row : rows_) {
-            addSubview(row.mark);
-            addSubview(row.words);
-        }
-        addSubview(retry_);
-        show({}, false);
-    }
-
-    void show(std::vector<Line> lines, bool retry) {
-        lines.resize(std::min(lines.size(), kLines));
-        if (shown_ && lines == lines_ && retry == retrying_) return;
-        shown_ = true;
-        lines_ = std::move(lines);
-        retrying_ = retry;
-        for (size_t index = 0; index < kLines; ++index) {
-            const auto &[mark, words] = rows_[index];
-            const bool used = index < lines_.size();
-            mark->setHidden(!used || !*lines_[index].glyph);
-            words->setHidden(!used);
-            words->setText(used ? lines_[index].text : "");
-            if (!used) continue;
-            words->setRole(lines_[index].role);
-            mark->setSymbol(lines_[index].glyph);
-            mark->setRole(lines_[index].role);
-        }
-        if (!retry) retry_->resetFeedback();
-        retry_->setHidden(!retry);
-        setUserInteractionEnabled(retry);
-        setNeedsLayout();
-    }
-
-    const auto &retry() const { return retry_; }
-    bool isRetrying() const { return retrying_; }
-
-protected:
-    void layoutSubviews() override {
-        const double w = bounds().size.width;
-        double y = 0;
-        for (size_t index = 0; index < lines_.size(); ++index) {
-            const auto &[mark, words] = rows_[index];
-            const double x = *lines_[index].glyph ? 24 : 0, height = words->heightFor(w - x);
-            mark->setFrame(snapped({-1, y, 18, type::label.line}, *this));
-            words->setFrame(snapped({x, y, w - x, height}, *this));
-            y += height + 4;
-        }
-        // Its symbol stands on the axis, its area reaches past it
-        const double width = retry_->sizeThatFits({w, 40}).width + 24;
-        retry_->setFrame(snapped({-12, lines_.empty() ? -10 : y - 6, width, 40}, *this));
-    }
-
-private:
-    struct Row {
-        std::shared_ptr<Glyph> mark;
-        std::shared_ptr<Caption> words;
-    };
-    std::shared_ptr<LensButton> retry_;
-    std::array<Row, kLines> rows_;
-    std::vector<Line> lines_;
-    bool retrying_ = false, shown_ = false;
-};
-
-// One axis on the left. The time hangs from the top of it and the person stands at its foot; what is between them, and
-// all of the middle, belongs to the wallpaper. The other side has only what is seldom needed.
+// Everything on the middle line. The date and the time hang from the top, below Lumen ID and the camera; the person and the
+// way to sign in stand at the foot. All between them belongs to the wallpaper, and the corner to the machine.
 class LockScreenView final : public uiui::View {
 public:
     std::shared_ptr<SilkWallpaperView> wallpaper = makeView<SilkWallpaperView>();
@@ -133,21 +49,23 @@ public:
     std::shared_ptr<LumenIdPill> lumenId;
     std::shared_ptr<PersonView> person;
     std::shared_ptr<PasswordField> field;
-    std::shared_ptr<FeedbackView> feedback;
     std::shared_ptr<PowerBar> power;
 
     void assemble() {
         for (const std::shared_ptr<uiui::View> &view : std::initializer_list<std::shared_ptr<uiui::View>>{
-                 wallpaper, clock, status, media, lumenId, person, field, feedback, power}) {
+                 wallpaper, clock, status, media, person, field, lumenId, power}) {
             addSubview(view);
         }
     }
 
-    // A click beside them closes the power buttons
+    // A click beside them closes the menu, and the capsule while nothing is in it
     void touchesBegan(const uiui::Touches &touches, const uiui::Event &event) override {
         power->setOpen(false);
+        if (field->shownDots() == 0) field->setOpen(false);
+        if (onDismiss) onDismiss();
         View::touchesBegan(touches, event);
     }
+    std::function<void()> onDismiss;
 
 protected:
     void layoutSubviews() override {
@@ -155,27 +73,23 @@ protected:
         if (w <= 0 || h <= 0) return;
         wallpaper->setFrame(bounds());
 
-        constexpr double kGlyphHeight = 36, kName = 52, kField = 100, kFeedback = 168, kEntry = 212; // from the glyph's top
-        constexpr double kRest = 176, kEdge = 40;
-        const double axis = std::clamp(std::round(w * .069 / 4) * 4, 32., 88.);
-        // On a low screen the space between them goes first, then the one below, then the one above
-        const double top = std::clamp(h - 24 - kEntry - 24 - ClockView::kHeight, 24., 84.);
-        const double entry = std::max(h - kRest - kEntry, top + ClockView::kHeight + 24);
-        const double column = std::min(PasswordField::kWidth + 48, w - 2 * axis);
+        constexpr double kLumenId = 62, kClock = 102;                                  // its middle, and the date's top
+        constexpr double kFoot = 44, kName = 34, kAboveMedia = 24, kBelowClock = 12;
+        const double middle = w / 2;
+        place(*lumenId, {middle - LumenIdPill::kCanvas / 2, kLumenId - LumenIdPill::kCanvas / 2, LumenIdPill::kCanvas, LumenIdPill::kCanvas});
+        place(*clock, {middle - ClockView::kWidth / 2, kClock, ClockView::kWidth, ClockView::kHeight});
 
-        place(*clock, {axis, top, ClockView::kWidth, ClockView::kHeight});
-        place(*lumenId, {axis + kGlyphHeight / 2 - LumenIdPill::kCanvas / 2, entry + kGlyphHeight / 2 - LumenIdPill::kCanvas / 2,
-                         LumenIdPill::kCanvas, LumenIdPill::kCanvas});
-        place(*person, {axis, entry + kName, column, PersonView::kHeight});
-        place(*field, {axis, entry + kField, std::min(PasswordField::kWidth, column), PasswordField::kHeight});
-        place(*feedback, {axis, entry + kFeedback, column, FeedbackView::kHeight});
+        const double entry = h - kFoot - PasswordField::kCapsuleHeight;
+        const double person_ = entry - kName - (PersonView::kHeight - 24);
+        const double wide = std::min(PasswordField::kWidth, w - 32);
+        place(*field, {middle - wide / 2, entry, wide, PasswordField::kHeight});
+        place(*person, {middle - PersonView::kWidth / 2, person_, PersonView::kWidth, PersonView::kHeight});
+        const double top = person_ - kAboveMedia - MediaCard::kHeight;
+        place(*media, {middle - MediaCard::kWidth / 2, top, MediaCard::kWidth, MediaCard::kHeight});
+        media->setFits(top >= kClock + ClockView::kHeight + kBelowClock);
 
-        place(*power, {w - kEdge - PowerBar::kWidth, kEdge, PowerBar::kWidth, PowerBar::kHeight});
-        place(*status, {w - kEdge - PowerBar::kButton - 16 - StatusPills::kWidth, kEdge, StatusPills::kWidth, StatusPills::kHeight});
-        // Never over the entry: it gives up its cover first, and then itself
-        const double room = w - kEdge - (axis + column + 24), wide = std::min(MediaCard::kWidth, room);
-        place(*media, {w - kEdge - wide, h - kEdge - MediaCard::kHeight, std::max(wide, 0.), MediaCard::kHeight});
-        media->setFits(wide >= MediaCard::kLeast);
+        place(*power, {w - 10 - PowerBar::kWidth, 8, PowerBar::kWidth, PowerBar::kHeight});
+        place(*status, {w - 10 - PowerBar::kButton - 6 - StatusPills::kWidth, 8, StatusPills::kWidth, StatusPills::kHeight});
     }
 };
 
@@ -184,7 +98,7 @@ protected:
 LockServices::LockServices(uiui::wayland::EventLoop &loop) : LockServices(loop, quietOptions()) {}
 
 LockServices::LockServices(uiui::wayland::EventLoop &loop, os_services::SystemControlService::Options options)
-    : system(std::move(options)) {
+    : system(std::move(options)), ime(loop) {
     for (os_services::Service *service : std::initializer_list<os_services::Service *>{&system, &mpris}) {
         watches_.push_back(loop.watch(service->fd(), EPOLLIN, [service](uint32_t) { service->dispatch(); }));
     }
@@ -193,6 +107,7 @@ LockServices::LockServices(uiui::wayland::EventLoop &loop, os_services::SystemCo
 void LockServices::start(bool withMpris) {
     system.start();
     if (withMpris) mpris.start();
+    ime.start(ImeWatch::defaultSocket());
 }
 
 std::string discoverDefaultUser() {
@@ -240,7 +155,7 @@ struct LockScreenController::Impl {
         : options(std::move(given)), auth(eventLoop, std::move(options.auth)),
           clock(eventLoop, [this] { showTime(); noticeSleep(); }), cooldown(eventLoop, [this] {
               const bool passwordOnly = options.biometric && options.biometric->isBlocked();
-              showMessage(passwordOnly ? "이제 비밀번호로만 열 수 있습니다" : "비밀번호를 다시 입력하세요", onjeom::ink);
+              showMessage(passwordOnly ? "이제 비밀번호로만 열 수 있습니다" : "비밀번호를 다시 입력하세요");
           }),
           biometricFadeDelay(eventLoop, [this] {
               playUnlockExit(true);
@@ -261,25 +176,26 @@ struct LockScreenController::Impl {
             .next = [mpris] { if (mpris) mpris->next(); },
         });
         view->lumenId = makeView<LumenIdPill>(eventLoop, [this] { onBiometricAction(); });
-        view->feedback = makeView<FeedbackView>([this] { onBiometricAction(); });
-        view->field = makeView<PasswordField>(eventLoop, [this] { submit(); }, [this] { onBiometricAction(); });
-        view->person = makeView<PersonView>(options.userName, options.avatarPath);
+        view->field = makeView<PasswordField>(eventLoop, [this] { submit(); }, [this] { pressHint(); });
+        view->person = makeView<PersonView>(options.userName, options.avatarPath, [this] { askForPassword(); });
+        view->onDismiss = [this] { updateHint(); };
         view->power = makeView<PowerBar>(eventLoop, options.onPower);
         view->assemble();
         view->wallpaper->setZoomed(!options.startsAtDesktop);
         showTime();
         connectServices();
         connectBiometric();
-        updateCaption();
+        updateHint();
     }
 
     ~Impl() {
         for (const auto &disconnect : connections) disconnect();
         // A handler of the views may still be running, and they can outlive this
         view->field->submitButton()->setAction({});
-        view->field->dismissButton()->setAction({});
+        view->field->hintButton()->setAction({});
+        view->person->button()->setAction({});
         view->lumenId->button()->setAction({});
-        view->feedback->retry()->setAction({});
+        view->onDismiss = {};
     }
 
     void completeOptions() {
@@ -328,11 +244,12 @@ struct LockScreenController::Impl {
                 setLight(options.initialLight.value_or(system->lightMode()));
             }
         }
+        if (auto *ime = options.ime) follow(ime->changed, [this, ime] { view->status->setInputMode(ime->mode()); });
         if (options.light) setLight(*options.light);
         if (!options.greeterMode) {
             if (auto *mpris = options.mpris) {
                 follow(mpris->changed, [this, mpris] {
-                    view->media->show(playerToShow(mpris->active()), view->window() != nullptr);
+                    view->media->show(playerToShow(mpris->active(), view->media->isShown()), view->window() != nullptr);
                 });
             }
         }
@@ -370,38 +287,44 @@ struct LockScreenController::Impl {
         } else if (phase != LumenIdPhase::Matched) {
             view->field->setMode(PasswordField::Mode::Entry);
         }
-        updateCaption();
+        updateHint();
     }
 
-    void updateCaption() {
-        using Line = FeedbackView::Line;
+    // One line for all there is to say. Nothing that went wrong: how to sign in.
+    void updateHint() {
         const auto phase = view->lumenId->phase();
-        const bool entry = view->field->mode() == PasswordField::Mode::Entry;
-        std::vector<Line> lines;
-        // A pause has a line of its own
-        for (size_t start = 0; start < message.size();) {
-            constexpr std::string_view kBetween = " · ";
-            const size_t end = message.find(kBetween, start);
-            const bool first = start == 0;
-            lines.push_back({message.substr(start, end == message.npos ? end : end - start), first ? messageRole : onjeom::ink,
-                             first && messageRole == onjeom::danger ? "exclamationmark.circle.fill" : ""});
-            start = end == message.npos ? message.size() : end + kBetween.size();
+        const auto mode = view->field->mode();
+        const bool open = view->field->isOpen();
+        std::string text = message;
+        if (mode == PasswordField::Mode::Entry && input.capsLock()) {
+            text += (text.empty() ? "" : " · ") + std::string("Caps Lock이 켜져 있습니다");
         }
-        if (entry && input.capsLock()) lines.push_back({"Caps Lock이 켜져 있습니다", onjeom::wait, "exclamationmark.triangle.fill"});
-        bool retry = false;
-        if (message.empty() && !auth.isBusy()) {
-            switch (phase) {
-            case LumenIdPhase::Hidden: break;
-            case LumenIdPhase::Scanning:
-            case LumenIdPhase::FaceDetected: lines.push_back({"얼굴을 확인하고 있습니다", onjeom::ink, ""}); break;
-            case LumenIdPhase::Matched:
-                if (!biometricWaitingDismiss) lines.push_back({"얼굴을 확인했습니다", onjeom::ok, "checkmark"});
-                break;
-            case LumenIdPhase::NotRecognized: lines.push_back({"얼굴을 인식하지 못했습니다", onjeom::ink, ""}); [[fallthrough]];
-            case LumenIdPhase::Timeout: retry = entry; break;
-            }
+        retrying = false;
+        if (mode == PasswordField::Mode::WaitForKey) {
+            text = "계속하려면 아무 키나 누르세요";
+        } else if (text.empty() && mode == PasswordField::Mode::Entry && !auth.isBusy()) {
+            retrying = view->lumenId->isRetryable() && !options.biometric->isBlocked();
+            if (phase == LumenIdPhase::NotRecognized) text = "얼굴을 인식하지 못했습니다 · 다시 시도";
+            else if (retrying) text = open ? "Lumen ID 다시 시도" : "비밀번호 입력 또는 Lumen ID 다시 시도";
+            else if (open) text = "";
+            else if (phase == LumenIdPhase::Hidden) text = "비밀번호 입력";
+            else text = "Lumen ID 또는 비밀번호 입력";
         }
-        view->feedback->show(std::move(lines), retry);
+        // Below the capsule there is nothing left to press but another try
+        view->field->setHint(text, mode == PasswordField::Mode::WaitForKey || (mode == PasswordField::Mode::Entry && (retrying || !open)));
+    }
+
+    void pressHint() {
+        if (biometricWaitingDismiss || retrying) onBiometricAction();
+        else askForPassword();
+    }
+
+    void askForPassword() {
+        if (unlocked) return;
+        if (biometricWaitingDismiss) return onBiometricAction();
+        view->power->setOpen(false);
+        view->field->setOpen(true);
+        updateHint();
     }
 
     void onBiometricAction() {
@@ -449,7 +372,7 @@ struct LockScreenController::Impl {
         const uiui::AnimationOptions fromHere(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
         uiui::View::animate(duration, 0, fromHere, [this] {
             for (const std::shared_ptr<uiui::View> &control : std::initializer_list<std::shared_ptr<uiui::View>>{
-                     view->clock, view->status, view->media, view->person, view->field, view->feedback, view->power}) {
+                     view->clock, view->status, view->media, view->person, view->field, view->power}) {
                 control->setAlpha(0);
             }
         });
@@ -483,7 +406,7 @@ struct LockScreenController::Impl {
         view->lumenId->setWaitingForDismiss(false);
         view->field->setMode(PasswordField::Mode::Entry);
         view->lumenId->setPhase(LumenIdPhase::Timeout);
-        updateCaption();
+        updateHint();
         if (!result.message.empty()) showMessage(result.message);
     }
 
@@ -496,10 +419,9 @@ struct LockScreenController::Impl {
         view->clock->setTime(koreanDate(now), clockText(now));
     }
 
-    void showMessage(const std::string &text, Role role = onjeom::danger) {
+    void showMessage(const std::string &text) {
         message = text;
-        messageRole = role;
-        updateCaption();
+        updateHint();
     }
 
     static bool isModifierKey(uint32_t keysym) {
@@ -539,8 +461,12 @@ struct LockScreenController::Impl {
             if (!input.secret().empty()) view->power->setOpen(false);
             if (!input.secret().empty() && options.onEngaged) options.onEngaged();
         }
-        if (key.pressed && key.keysym == XKB_KEY_Escape) view->power->setOpen(false);
-        updateCaption();
+        if (key.pressed && !isModifierKey(key.keysym)) {
+            if (key.keysym != XKB_KEY_Escape) view->field->setOpen(true);
+            else if (view->power->isOpen()) view->power->setOpen(false);
+            else if (!auth.isBusy()) view->field->setOpen(false);
+        }
+        updateHint();
     }
 
     void submit() {
@@ -585,10 +511,10 @@ struct LockScreenController::Impl {
     uiui::wayland::Timer cooldown, biometricFadeDelay, unlock;
     std::vector<std::function<void()>> connections;
     std::string message;
-    Role messageRole = onjeom::danger;
     int failures = 0;
     bool unlocked = false;
     bool biometricWaitingDismiss = false;
+    bool retrying = false; // what the hint offers
     double matchedAt = 0, asleep = 0;
 };
 
@@ -649,9 +575,12 @@ std::vector<std::pair<std::string, ipr::Point>> LockScreenController::controls()
         const auto size = control->bounds().size;
         if (const auto point = control->convertPointToView({size.width / 2, size.height / 2}, view)) points.emplace_back(name, *point);
     };
-    if (view->field->mode() == PasswordField::Mode::Entry) add("submit", view->field->submitButton());
-    if (view->field->mode() == PasswordField::Mode::WaitForKey) add("dismiss", view->field->dismissButton());
-    if (view->feedback->isRetrying()) add("retry", view->feedback->retry());
+    const bool entry = view->field->mode() == PasswordField::Mode::Entry;
+    if (entry) add("person", view->person->button());
+    if (view->field->isOpen()) add("submit", view->field->submitButton());
+    if (view->field->mode() == PasswordField::Mode::WaitForKey) add("dismiss", view->field->hintButton());
+    else if (impl_->retrying) add("retry", view->field->hintButton());
+    else if (entry && !view->field->isOpen()) add("hint", view->field->hintButton());
     if (view->lumenId->isActionable()) add("lumen-id", view->lumenId->button());
     for (const auto &[name, control] : view->media->controls()) add(name, control);
     for (const auto &[name, control] : view->power->controls()) add(name, control);

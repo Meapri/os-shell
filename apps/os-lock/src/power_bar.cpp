@@ -1,12 +1,9 @@
 #include "power_bar.hpp"
 
-#include "UiUi/VisualEffects/GlassContainerEffect.h"
-
-#include <algorithm>
-#include <cmath>
-
 namespace os_lock {
 namespace {
+
+using uiui::ButtonConfiguration;
 
 struct Item {
     PowerAction action;
@@ -18,16 +15,18 @@ constexpr std::array<Item, 3> kItems{{
     {PowerAction::PowerOff, "power/off", "power", "종료", "한 번 더 누르면 종료"},
 }};
 
-uiui::ButtonConfiguration configuration(const Item &item, bool confirming) {
-    return buttonStyle(item.glyph, 16, PowerBar::kButton / 2, confirming ? item.confirm : item.label, type::strong,
-                       confirming ? onjeom::paper : onjeom::ink);
+ButtonConfiguration row(const Item &item, bool confirming) {
+    auto style = buttonStyle(confirming ? ButtonConfiguration::Style::Filled : ButtonConfiguration::Style::Plain, item.glyph, 15,
+                             PowerBar::kRow / 2, confirming ? item.confirm : item.label);
+    style.contentInsets = {0, 14, 0, 14};
+    return style;
 }
 
-double widthOf(const Item &item, bool confirming) {
-    uiui::Label probe;
-    probe.setFont(typeface(type::strong));
-    probe.setText(confirming ? item.confirm : item.label);
-    return std::ceil(probe.intrinsicContentSize().width) + 18 + 8 + 2 * 18;
+// Where the menu comes from: the button at its upper right corner
+ipr::Transform3D folded(ipr::Size menu) {
+    constexpr double kScale = .86;
+    return concat(ipr::Transform3D::scale(kScale, kScale),
+                  ipr::Transform3D::translation(menu.width * (1 - kScale) / 2, -menu.height * (1 - kScale) / 2));
 }
 
 } // namespace
@@ -55,25 +54,28 @@ void PowerConfirmation::cancel() {
 }
 
 PowerBar::PowerBar(uiui::wayland::EventLoop &loop, std::function<void(PowerAction)> perform)
-    : perform_(std::move(perform)), confirmation_(loop, [this] { update(); }),
-      container_(std::make_shared<uiui::VisualEffectView>(uiui::GlassContainerEffect::effectWithSpacing(8))) {}
+    : perform_(std::move(perform)), confirmation_(loop, [this] { update(); }) {}
 
 void PowerBar::assemble() {
-    addSubview(container_);
-    const auto add = [&](Drop &drop, uiui::ButtonConfiguration style, std::function<void(PowerBar &)> action) {
-        drop.glass = makeView<Glass>(uiui::GlassEffectStyle::Clear, kButton / 2);
-        drop.button = makeView<LensButton>(std::move(style), [weak = weak_from_this(), run = std::move(action)] {
+    // An action may close the menu or end the lock screen, so it holds on to nothing
+    const auto button = [this](auto style, std::function<void(PowerBar &)> action) {
+        return makeButton(std::move(style), [weak = weak_from_this(), run = std::move(action)] {
             if (const auto bar = std::static_pointer_cast<PowerBar>(weak.lock())) run(*bar);
         });
-        drop.glass->contentView()->addSubview(drop.button);
-        container_->contentView()->addSubview(drop.glass);
     };
+    trigger_ = button(ButtonConfiguration{}, [](PowerBar &bar) { bar.setOpen(!bar.open_); });
+    auto round = buttonStyle(ButtonConfiguration::Style::Plain, {}, 0, kButton / 2);
+    trigger_->setConfiguration(std::move(round));
+    addSubview(glyph_);
+    addSubview(trigger_);
     for (size_t index = 0; index < kItems.size(); ++index) {
-        add(drops_[index], configuration(kItems[index], false), [action = kItems[index].action](PowerBar &bar) { bar.press(action); });
-        drops_[index].glass->setHidden(true);
-        drops_[index].button->setAlpha(0);
+        rows_[index] = button(row(kItems[index], false), [action = kItems[index].action](PowerBar &bar) { bar.press(action); });
+        rows_[index]->setContentHorizontalAlignment(uiui::ButtonHorizontalAlignment::Left);
+        menu_->contentView()->addSubview(rows_[index]);
     }
-    add(trigger_, buttonStyle("power", 18, kButton / 2), [](PowerBar &bar) { bar.setOpen(!bar.open_); });
+    menu_->setHidden(true);
+    menu_->setAlpha(0);
+    addSubview(menu_);
 }
 
 void PowerBar::press(PowerAction action) {
@@ -88,32 +90,31 @@ void PowerBar::setOpen(bool open) {
     open_ = open;
     const int generation = ++generation_;
     confirmation_.cancel();
-    trigger_.button->setConfiguration(buttonStyle(open ? "xmark" : "power", open ? 16 : 18, kButton / 2));
-    for (const auto &drop : drops_) {
-        drop.button->resetFeedback();
-        if (open) drop.glass->setHidden(false);
-    }
+    const auto arrive = [this, open] {
+        menu_->setAlpha(open ? 1 : 0);
+        menu_->setTransform(open ? ipr::Transform3D() : folded(menu_->bounds().size));
+    };
+    menu_->setUserInteractionEnabled(open);
     if (!window()) {
-        arrange(open);
-        for (const auto &drop : drops_) drop.glass->setHidden(!open);
-        return;
+        menu_->setHidden(!open);
+        return arrive();
     }
-    uiui::View::animateSpring(open ? .24 : .2, open ? .14 : 0, 0, 0,
-                              {uiui::AnimationCurve::EaseOut, 1, false, false, false, true}, [this, open] { arrange(open); },
+    if (open && menu_->isHidden()) {
+        menu_->setTransform(folded(menu_->bounds().size));
+        menu_->setHidden(false);
+    }
+    uiui::View::animateSpring(open ? .26 : .18, open ? .16 : 0, 0, 0,
+                              {uiui::AnimationCurve::EaseOut, 1, false, false, false, true}, arrive,
                               [weak = weak_from_this(), generation](bool) {
                                   const auto bar = std::static_pointer_cast<PowerBar>(weak.lock());
-                                  if (!bar || bar->open_ || bar->generation_ != generation) return;
-                                  for (const auto &drop : bar->drops_) drop.glass->setHidden(true);
+                                  if (bar && !bar->open_ && bar->generation_ == generation) bar->menu_->setHidden(true);
                               });
 }
 
 void PowerBar::update() {
     for (size_t index = 0; index < kItems.size(); ++index) {
-        const bool armed = confirmation_.armed() == kItems[index].action;
-        drops_[index].button->setConfiguration(configuration(kItems[index], armed));
-        drops_[index].button->setFill(armed ? std::optional<Role>(onjeom::danger) : std::nullopt);
+        rows_[index]->setConfiguration(row(kItems[index], confirmation_.armed() == kItems[index].action));
     }
-    setNeedsLayout();
 }
 
 std::string PowerBar::hint() const {
@@ -121,34 +122,21 @@ std::string PowerBar::hint() const {
     return armed ? kItems[size_t(*armed)].confirm : "";
 }
 
-ipr::Rect PowerBar::frameOf(size_t index, bool open) const {
-    const double right = bounds().size.width;
-    if (!open) return {right - kButton, 0, kButton, kButton};
-    // They grow to the left only: a second click on the same spot lands on the same drop
-    const double width = std::min(right, widthOf(kItems[index], confirmation_.armed() == kItems[index].action));
-    return snapped({right - width, double(index + 1) * (kButton + kGap), width, kButton}, *this);
-}
-
-void PowerBar::arrange(bool open) {
-    for (size_t index = 0; index < kItems.size(); ++index) {
-        const auto frame = frameOf(index, open);
-        drops_[index].glass->setFrame(frame);
-        drops_[index].button->setFrame({0, 0, frame.size.width, frame.size.height});
-        drops_[index].button->setAlpha(open ? 1 : 0);
+void PowerBar::layoutSubviews() {
+    const double width = bounds().size.width;
+    const ipr::Rect corner{width - kButton, 0, kButton, kButton};
+    trigger_->setFrame(corner);
+    glyph_->setFrame(corner);
+    place(*menu_, {0, kButton + kGap, width, bounds().size.height - kButton - kGap});
+    for (size_t index = 0; index < rows_.size(); ++index) {
+        rows_[index]->setFrame({kInset, kInset + double(index) * kRow, width - 2 * kInset, kRow});
     }
 }
 
-void PowerBar::layoutSubviews() {
-    container_->setFrame(bounds());
-    trigger_.glass->setFrame({bounds().size.width - kButton, 0, kButton, kButton});
-    trigger_.button->setFrame({0, 0, kButton, kButton});
-    arrange(open_);
-}
-
 std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> PowerBar::controls() const {
-    std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> result{{"power/menu", trigger_.button}};
+    std::vector<std::pair<const char *, std::shared_ptr<uiui::View>>> result{{"power/menu", trigger_}};
     if (!open_) return result;
-    for (size_t index = 0; index < kItems.size(); ++index) result.emplace_back(kItems[index].id, drops_[index].button);
+    for (size_t index = 0; index < kItems.size(); ++index) result.emplace_back(kItems[index].id, rows_[index]);
     return result;
 }
 

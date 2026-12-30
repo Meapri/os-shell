@@ -23,19 +23,20 @@ still() { # LABEL   no frame, wakeup or CPU time for three seconds
     settle_minute 53; local a b; a=$(stat probe presents); rest probe "$1" 3; b=$(stat probe presents)
     expect "$1: 0 frames in 3 s (presents $a, then $b)" "$a == $b && $a > 0"
 }
-refuses() { # LABEL   types a wrong password, and follows where the entry begins, in pixels of the output
-    /tmp/bin/uiui-record 96 522 200 32 1.8 $O/refuse > /dev/null & sleep .3; inject type 'nope<Enter>'; wait $!
+refuses() { # LABEL   types a wrong password, and follows the arrow at the end of the capsule, in pixels of the output. Dark only.
+    inject type 'n'; sleep .7
+    /tmp/bin/uiui-record 704 718 48 38 1.8 $O/refuse > /dev/null & sleep .3; inject type 'ope<Enter>'; wait $!
     python3 - $O/refuse.raw > $O/refuse-edges.txt <<'P'
 import sys
-W, H = 300, 48
+W, H = 72, 57
 data = open(sys.argv[1], "rb").read()
 frames = [data[i:i + W * H * 4] for i in range(0, len(data), W * H * 4)]
-print(*[next((x for x in range(8, W) if any(f[(y * W + x) * 4 + 1] > 150 for y in range(12, 36))), 0) if any(f) else 0 for f in frames])
+print(*[next((x for x in range(W) if any(f[(y * W + x) * 4 + 1] > 130 for y in range(20, 37))), 0) if any(f) else 0 for f in frames])
 P
-    local low last
-    read -r low last <<< "$(tr ' ' '\n' < $O/refuse-edges.txt | awk '$1 > 0 {if (!lo || $1 < lo) lo = $1; last = $1} END {print lo, last}')"
-    echo "        the entry begins at $last px, and never before $low"
-    expect "$1" "$low == $last && $last > 0"
+    local low high
+    read -r low high <<< "$(tr ' ' '\n' < $O/refuse-edges.txt | awk '$1 > 0 {if (!lo || $1 < lo) lo = $1; if ($1 > hi) hi = $1} END {print lo, hi}')"
+    echo "        the arrow's circle begins between $low and $high px"
+    expect "$1" "${high:-0} - ${low:-9} <= 1 && ${low:-0} > 0"
     rm $O/refuse.raw
 }
 contrast() { # NAME   the picture, and the same one without its writing

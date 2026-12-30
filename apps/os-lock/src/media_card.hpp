@@ -3,18 +3,22 @@
 #include "os_services/mpris_service.hpp"
 #include "view_helpers.hpp"
 
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace os_lock {
 
-const os_services::MediaPlayer *playerToShow(const os_services::MediaPlayer *active);
+// It comes when something plays. Paused from here it stays, so that it can go on, until its player stops or leaves.
+const os_services::MediaPlayer *playerToShow(const os_services::MediaPlayer *active, bool shown);
 std::string localArtPath(const std::string &url);
 
-// What plays now, on regular glass. The cover, the words and the buttons lie on it directly.
+// What plays now, on one pill of Regular glass above the person
 class MediaCard final : public uiui::View {
 public:
-    static constexpr double kWidth = 320, kHeight = 128;
-    static constexpr double kLeast = 176; // without the cover
+    static constexpr double kWidth = 300, kHeight = 56;
 
     struct Actions {
         std::function<void()> previous, playPause, next;
@@ -31,16 +35,15 @@ protected:
     void layoutSubviews() override;
 
 private:
-    static constexpr double kRadius = 28;
     void showArt(const std::string &url);
 
-    std::shared_ptr<Glass> glass_ = makeView<Glass>(uiui::GlassEffectStyle::Regular, kRadius);
+    std::shared_ptr<uiui::VisualEffectView> glass_ = regularGlass(kHeight / 2);
     std::shared_ptr<uiui::ImageView> cover_ = std::make_shared<uiui::ImageView>();
-    std::shared_ptr<Caption> title_ = makeView<Caption>(type::name, onjeom::ink, true);
-    std::shared_ptr<Caption> artist_ = makeView<Caption>(type::label, onjeom::sub, true);
-    std::shared_ptr<LensButton> previous_, play_, next_;
+    std::shared_ptr<Caption> title_ = makeView<Caption>(Surface::Glass, 15, uiui::FontWeight::Semibold, uiui::TextAlignment::Left);
+    std::shared_ptr<Caption> artist_ = makeView<Caption>(Surface::Glass, 13, uiui::FontWeight::Medium, uiui::TextAlignment::Left);
+    std::shared_ptr<uiui::Button> previous_, play_, next_;
     std::string artUrl_;
-    bool shown_ = false, fits_ = true;
+    bool shown_ = false, fits_ = true, playing_ = false;
 };
 
 } // namespace os_lock

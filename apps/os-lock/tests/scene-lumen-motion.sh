@@ -1,8 +1,8 @@
 echo "lumen-id moves, frame by frame"
 # With KEEP_FILMS in OUTDIR the frames stay, for looking at them
-film() { # NAME SECONDS ARGS...   the jewel, from before the window appears
+film() { # NAME SECONDS ARGS...   the glyph and its way down, from before the window appears
     local name=$1 seconds=$2; shift 2
-    /tmp/bin/uiui-record 60 390 340 200 "$seconds" "$O/$name" > "$O/$name-summary.txt" & local recorder=$!
+    /tmp/bin/uiui-record 560 0 160 130 "$seconds" "$O/$name" > "$O/$name-summary.txt" & local recorder=$!
     sleep .2; rm -f /tmp/probe.in; start probe os-lock-preview --stats "$@"; wait $recorder; from[probe]=0
 }
 gone() { until_ '! kill -0 $pid_probe 2>/dev/null' || bad "$1" "still running"; wait $pid_probe 2>/dev/null || true; saw probe '^unlocked$' "$1"; }

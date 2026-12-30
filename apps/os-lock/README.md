@@ -1,6 +1,6 @@
 # os-lock
 
-The lock screen of the session, on the desktop's silk wallpaper and on every monitor. The time hangs high, in soft round digits; who it is and what opens it wait low, with the silk between them left empty. In the corners, what nobody came for: status, power, and media while something plays. Only the password field is glass, a capsule, and everything that can be pressed is round at its ends. `os-lock` holds the lock (`ext-session-lock-v1`), `libos_lock_ui.a` has the view controller and the PAM worker, and `os-lock-preview` shows the same screen in a plain window.
+The lock screen of the session, on the desktop's silk wallpaper and on every monitor, laid out as on a Mac. Everything is on the middle line: Lumen ID below the camera, the date, and the time in clear glass hang from the top; the person and one quiet line that says how to sign in stand at the foot. Once somebody types, that line becomes a capsule for the password. While something plays, a pill above the person has it. The corner has the input method, the network, the battery and the power button with its menu. What is read or pressed lies on Regular glass, everything else is white writing with a soft shadow on the wallpaper itself. No hue but the green of a match. `os-lock` holds the lock (`ext-session-lock-v1`), `libos_lock_ui.a` has the view controller and the PAM worker, and `os-lock-preview` shows the same screen in a plain window.
 
 Super+L and the power button start `/usr/local/bin/os-lock-boot`, the session menu and the Settings app `~/.local/bin/os-lock`. All of them fall back to `hyprlock` when it is missing or cannot lock.
 
@@ -38,7 +38,7 @@ CMake target `OsShell::LockUi`, header `lock_screen_controller.hpp`:
 LockServices services(app->loop());
 services.start();
 auto controller = LockScreenController::create(app->loop(), {
-    .system = &services.system, .mpris = &services.mpris,
+    .system = &services.system, .mpris = &services.mpris, .ime = &services.ime,
     .auth = std::make_unique<PamAuthBackend>(),
     .onUnlocked = [&] { /* SessionLock::unlock(), then quit */ }});
 host->setKeyHandler([=](const wayland::KeyInput &key) { return controller->handleKey(key); });
@@ -58,7 +58,15 @@ Nothing of it can hold up the way out: without `os-shell`, the layer shell or a 
 
 ## Lumen ID
 
-`LumenIdPill` is the glyph under the camera, painted by `face_id_painter` as ink on the wallpaper, without any glass: a function of one pose, which springs move from state to state. There is no writing beside it: the password field says that a face will do, too, and the line below it what a click does. It has a timer only while it moves. Hidden, after a timeout or after an unknown face it costs nothing. `os-lock-preview --lumen-id MODE` shows each state, `face-detected` and `matched-hold` to look at.
+`LumenIdPill` is the glyph below the camera, painted by `face_id_painter` as ink on the wallpaper, without any glass: a function of one pose, which springs move from state to state. It comes down from the camera, looks around and blinks; it locks on to a face; a match closes it into a ring that tumbles once and is checked, and the lock opens 0.68 s after it; an unknown face makes it frown, shake its head and shrink into a button. The line at the foot says what it means, and a click on either looks again. It has a timer only while it moves: hidden, matched, after a timeout or after an unknown face it costs nothing. `os-lock-preview --lumen-id MODE` shows each state, `face-detected` and `matched-hold` to look at.
+
+## The time in glass
+
+`GlassWriting` has no picture of the numerals. `traceWriting` takes them apart into the largest circles that fit into them, some 350 for a time, and UiUi's own `GlassGroupView` (a private header) melts those into one piece of Clear glass. A second layer with the same circles lights the rim, in one pass. That takes about 30 ms once a minute, and once for all screens; between minutes nothing is computed or drawn. While anything else moves, every circle costs a little in each frame, so there should not be more of them than the outline needs (`glass_writing_has_the_shape_of_the_font`).
+
+## The password
+
+What is typed goes from the surface's key handler into `Secret` and nowhere else. The capsule's `LinuxTextField` is told the number of characters, shows as many dots, and never gets the keyboard: no input method sees the password, no copy of it is left in a string, and no caret blinks. So Hangul mode does not matter for it; the corner only says which mode the desktop is in, asked from hanul-ime's socket without a helper process (`ImeWatch`).
 
 ## PAM
 
@@ -70,6 +78,6 @@ Nothing of it can hold up the way out: without `os-shell`, the layer shell or a 
 
 ## Tests
 
-`tests/e2e.sh build/os-lock-preview OUTDIR [SCENE...]` runs `minute idle pictures unlock controls motion` and `lumen-id lumen-rest lumen-motion` (every state of Lumen ID, what it costs, and its movement; with a file `KEEP_FILMS` in the scene's output directory the recorded frames stay), each in its own bubblewrap sandbox with a private headless Hyprland; see `tests/sandbox.sh`. The live session is never involved. The unit tests run libpam for real, but only with configurations in a scratch directory.
+`tests/e2e.sh build/os-lock-preview OUTDIR [SCENE...]` runs `minute idle pictures unlock controls motion`, `looks looks-light` (a picture of every look there is) and `lumen-id lumen-rest lumen-motion` (every state of Lumen ID, what it costs, and its movement; with a file `KEEP_FILMS` in the scene's output directory the recorded frames stay), each in its own bubblewrap sandbox with a private headless Hyprland; see `tests/sandbox.sh`. The live session is never involved. The unit tests run libpam for real, but only with configurations in a scratch directory.
 
 `tests/e2e/lock-session.sh [OS_LOCK] [OUTDIR] [SCENE...]` locks and unlocks for real, in the same kind of sandbox: `session` (mock password, hanul-ime, a second monitor), `pam` (as Super+L starts it, with a private `/etc/pam.d`) and `ends` (refused, killed, compositor gone) and `lumen` (a face opens it, another one does not).

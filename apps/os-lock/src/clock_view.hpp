@@ -1,41 +1,35 @@
 #pragma once
 
+#include "glass_writing.hpp"
 #include "view_helpers.hpp"
 
-#include <array>
 #include <string>
 
 namespace os_lock {
 
-// The date, and below it the time: the one large thing on the screen. Every digit has a cell of the same width, so
-// that nothing moves when the time does, and the first stroke of both stands on the view's left edge.
+// The date, and right below it the time in clear glass, both on the middle line
 class ClockView final : public uiui::View {
 public:
-    static constexpr double kWidth = 360, kHeight = 152;      // of both
-    static constexpr double kTime = 32;                       // where the time's line begins
-    static constexpr double kTimeWidth = 288;                 // room for any time
+    static constexpr double kSize = 168;
+    static constexpr double kDate = 30, kCap = kSize * .727;  // heights: the date's line, a numeral
+    static constexpr double kTime = 46;                       // where the numerals begin
+    static constexpr double kWidth = 640, kHeight = kTime + kCap;
 
     ClockView();
     void assemble();
     void setTime(const std::string &date, const std::string &time);
     const std::string &date() const { return date_->text(); }
     const std::string &time() const { return time_; }
-    // Where the ink of the time begins and ends, and the width of a digit's cell
-    struct Metrics {
-        double start = 0, end = 0, cell = 0;
-    };
-    Metrics metrics();
 
 protected:
     void layoutSubviews() override;
 
 private:
-    void measure(double scale);
-
-    std::shared_ptr<Caption> date_ = makeView<Caption>(type::group, onjeom::ink);
-    std::array<std::shared_ptr<uiui::Label>, 5> marks_; // HH:MM
+    std::shared_ptr<Caption> date_ = makeView<Caption>(Surface::Wallpaper, 22, uiui::FontWeight::Semibold);
+    std::shared_ptr<GlassWriting> numerals_ = makeView<GlassWriting>();
+    const uiui::Font font_ = uiui::Font::systemFont(kSize, uiui::FontWeight::Medium);
     std::string time_;
-    double scale_ = 0, cell_ = 0, colon_ = 0, colonRise_ = 0;
+    ipr::Size size_; // of the time's own line
 };
 
 } // namespace os_lock

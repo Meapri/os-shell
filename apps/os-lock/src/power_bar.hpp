@@ -29,12 +29,13 @@ private:
     uiui::wayland::Timer timer_;
 };
 
-// One round button in the corner. Pressed, three drops part from it downwards: they are one body of glass until they
-// are farther from each other than the container's spacing. What ends the session asks once more where it was pressed.
+// One button in the corner. Pressed, it opens a menu on Regular glass right below itself. What ends the session asks once
+// more, in the row that was pressed.
 class PowerBar final : public uiui::View {
 public:
-    static constexpr double kButton = 44, kGap = 12;
-    static constexpr double kWidth = 224, kHeight = 4 * kButton + 3 * kGap;
+    static constexpr double kButton = 36, kGap = 6;      // the button, and what is between it and the menu
+    static constexpr double kInset = 6, kRow = 38;       // of the menu
+    static constexpr double kWidth = 236, kHeight = kButton + kGap + 3 * kRow + 2 * kInset;
 
     PowerBar(uiui::wayland::EventLoop &loop, std::function<void(PowerAction)> perform);
     void assemble();
@@ -49,20 +50,15 @@ protected:
     void layoutSubviews() override;
 
 private:
-    struct Drop {
-        std::shared_ptr<Glass> glass;
-        std::shared_ptr<LensButton> button;
-    };
     void update();
     void press(PowerAction action);
-    void arrange(bool open);
-    ipr::Rect frameOf(size_t index, bool open) const;
 
     std::function<void(PowerAction)> perform_;
     PowerConfirmation confirmation_;
-    std::shared_ptr<uiui::VisualEffectView> container_;
-    std::array<Drop, 3> drops_;
-    Drop trigger_;
+    std::shared_ptr<Glyph> glyph_ = makeView<Glyph>("power", 15);
+    std::shared_ptr<uiui::Button> trigger_;
+    std::shared_ptr<uiui::VisualEffectView> menu_ = regularGlass(kInset + kRow / 2);
+    std::array<std::shared_ptr<uiui::Button>, 3> rows_;
     bool open_ = false;
     int generation_ = 0;
 };

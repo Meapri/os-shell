@@ -1,7 +1,6 @@
 #include "face_id_painter.hpp"
 
 #include "Scene/ImageContent.h"
-#include "onjeom.hpp"
 
 #include <cairo.h>
 
@@ -33,11 +32,6 @@ double mix(double a, double b, double t) { return a + (b - a) * t; }
 Point mix(Point a, Point b, double t) { return {mix(a.x, b.x, t), mix(a.y, b.y, t)}; }
 Rgb mix(Rgb a, Rgb b, double t) { return {mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t)}; }
 double unit(double value) { return std::clamp(value, 0.0, 1.0); }
-
-Rgb rgb(Role role, bool light) {
-    const auto color = role(light).components();
-    return {color.red, color.green, color.blue};
-}
 
 void setColor(cairo_t *cr, Rgb color, double alpha) {
     cairo_set_source_rgba(cr, color.r, color.g, color.b, unit(alpha));
@@ -71,7 +65,7 @@ Point bracketPoint(double t, double closed) {
     return mix(square, {std::cos(angle), std::sin(angle)}, closed);
 }
 
-void addBrackets(cairo_t *cr, double size, double closed, double opened, double yaw, double pitch) {
+void addBrackets(cairo_t *cr, double size, double closed, double yaw, double pitch) {
     constexpr double kOpenSpan = 1 - kBracketGap / (1 - kBracketRadius + kBracketRadius * pi / 4);
     constexpr int kSteps = 28;
     const double span = mix(kOpenSpan, 1, closed);
@@ -79,15 +73,13 @@ void addBrackets(cairo_t *cr, double size, double closed, double opened, double 
     for (int corner = 0; corner < 4; ++corner) {
         const double turn = corner * pi / 2, c = std::round(std::cos(turn)), s = std::round(std::sin(turn));
         if (closed < 0.995) cairo_new_sub_path(cr);
-        // The last one is at the top right, where the ring opens: its end stays behind
-        const double end = corner == 3 ? 1 - opened : 1;
         for (int step = 0; step <= kSteps; ++step) {
-            const Point p = bracketPoint(span * (end * 2.0 * step / kSteps - 1), closed);
+            const Point p = bracketPoint(span * (2.0 * step / kSteps - 1), closed);
             const Point q = project((p.x * c - p.y * s) * size, (p.x * s + p.y * c) * size, 0, yaw, pitch);
             cairo_line_to(cr, q.x, q.y);
         }
     }
-    if (closed >= 0.995 && opened < 0.005) cairo_close_path(cr);
+    if (closed >= 0.995) cairo_close_path(cr);
 }
 
 void addFace(cairo_t *cr, const FaceIdPose &pose) {
@@ -95,13 +87,13 @@ void addFace(cairo_t *cr, const FaceIdPose &pose) {
     constexpr double kEyes = 0.30, kNose = 0.42, kMouth = 0.34;
     const double size = 0.62 + 0.38 * pose.face;
     const auto at = [&](double x, double y, double z) {
-        return project(x * size, y * size, z, 0, 0);
+        return project(x * size, y * size, z, pose.yaw, pose.pitch);
     };
     const auto move = [&](Point p) { cairo_move_to(cr, p.x, p.y); };
     const auto line = [&](Point p) { cairo_line_to(cr, p.x, p.y); };
     const auto curve = [&](Point a, Point b, Point p) { cairo_curve_to(cr, a.x, a.y, b.x, b.y, p.x, p.y); };
     cairo_new_path(cr);
-    const double open = 0.115;
+    const double open = 0.115 * (1 - pose.blink);
     for (const double side : {-1.0, 1.0}) {
         move(at(side * 0.40, -0.245 - open, kEyes));
         line(at(side * 0.40, -0.245 + open + 0.001, kEyes));
@@ -115,7 +107,7 @@ void addFace(cairo_t *cr, const FaceIdPose &pose) {
 }
 
 void addCheck(cairo_t *cr, double amount) {
-    constexpr std::array<Point, 3> kPoints{{{-0.42, 0.02}, {-0.10, 0.34}, {0.80, -0.60}}};
+    constexpr std::array<Point, 3> kPoints{{{-0.455, 0.045}, {-0.125, 0.375}, {0.480, -0.335}}};
     const double first = std::hypot(kPoints[1].x - kPoints[0].x, kPoints[1].y - kPoints[0].y);
     const double second = std::hypot(kPoints[2].x - kPoints[1].x, kPoints[2].y - kPoints[1].y);
     const double way = amount * (first + second);
@@ -128,12 +120,10 @@ void addCheck(cairo_t *cr, double amount) {
     cairo_line_to(cr, b.x, b.y);
 }
 
-void drawGlyph(cairo_t *cr, const FaceIdPose &pose, bool light) {
-    const Rgb plain = mix(rgb(onjeom::ink, light), rgb(onjeom::sub, light), unit(pose.resting));
-    const Rgb ink = mix(plain, rgb(onjeom::ok, light), unit(pose.green));
-    const Rgb frame = mix(mix(plain, rgb(onjeom::point, light), unit(pose.locked)), rgb(onjeom::ok, light), unit(pose.green));
-    // Two points, the weight of the name below it
-    const double weight = 2 / pose.glyph;
+void drawGlyph(cairo_t *cr, const FaceIdPose &pose) {
+    const Rgb ink = mix(Rgb{1, 1, 1}, Rgb{0.195, 0.880, 0.450}, unit(pose.green));
+    // A smaller glyph needs relatively more weight
+    const double weight = mix(0.150, 0.128, unit((pose.glyph - 11) / 8));
     cairo_save(cr);
     cairo_scale(cr, pose.glyph, pose.glyph);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -141,25 +131,26 @@ void drawGlyph(cairo_t *cr, const FaceIdPose &pose, bool light) {
     cairo_set_line_width(cr, weight);
 
     const double closed = unit(pose.closed), size = pose.brackets;
-    setColor(cr, frame, pose.ink);
+    setColor(cr, ink, pose.ink);
     if (pose.tumble > 0.001 && pose.tumble < pi - 0.001) {
         // Three rings, each around an axis of its own. They lie in one plane when they start and when they end.
         const double flat = std::abs(std::cos(pose.tumble));
-        addBrackets(cr, size, closed, 0, pose.tumble, 0);
+        addBrackets(cr, size, closed, pose.tumble, 0);
         cairo_stroke(cr);
-        addBrackets(cr, size, closed, 0, 0, -pose.tumble);
-        setColor(cr, frame, pose.ink * mix(0.78, 1, flat * flat));
+        addBrackets(cr, size, closed, 0, -pose.tumble);
+        setColor(cr, ink, pose.ink * mix(0.78, 1, flat * flat));
         cairo_stroke(cr);
         cairo_save(cr);
         cairo_rotate(cr, pi / 4);
-        addBrackets(cr, size, 1, 0, pose.tumble, 0);
+        addBrackets(cr, size, 1, pose.tumble, 0);
         cairo_restore(cr);
         cairo_set_line_width(cr, weight * 0.8);
-        setColor(cr, frame, pose.ink * 0.5 * closed);
+        setColor(cr, ink, pose.ink * 0.5 * closed);
         cairo_stroke(cr);
         cairo_set_line_width(cr, weight);
     } else {
-        addBrackets(cr, size, closed, 0.34 * unit(pose.opened), 0, 0);
+        // The brackets follow the gaze only a little
+        addBrackets(cr, size, closed, pose.yaw * 0.28, pose.pitch * 0.28);
         cairo_stroke(cr);
     }
     if (pose.face > 0.01) {
@@ -169,73 +160,40 @@ void drawGlyph(cairo_t *cr, const FaceIdPose &pose, bool light) {
     }
     if (pose.check > 0.01) {
         addCheck(cr, unit(pose.check));
-                setColor(cr, ink, pose.ink);
+        cairo_set_line_width(cr, weight * 1.12);
+        setColor(cr, ink, pose.ink);
         cairo_stroke(cr);
     }
     cairo_restore(cr);
 }
 
-// The opposite tone, one pixel around the strokes and under them: what keeps the thin colored ones apart from a fold
-// of the silk. There is no light and no shadow, and nothing where there is no stroke.
-void addSupport(std::vector<uint8_t> &pixels, size_t stride, int size, bool light) {
-    std::vector<uint8_t> strokes(size_t(size) * size_t(size));
-    const auto at = [&](int x, int y) -> uint8_t & { return strokes[size_t(y) * size_t(size) + size_t(x)]; };
-    for (int y = 0; y < size; ++y) {
-        for (int x = 0; x < size; ++x) at(x, y) = pixels[size_t(y) * stride + size_t(x) * 4 + 3];
-    }
-    const Rgb color = rgb(onjeom::support, light);
-    for (int y = 0; y < size; ++y) {
-        for (int x = 0; x < size; ++x) {
-            double grown = 0;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    if (x + dx < 0 || y + dy < 0 || x + dx >= size || y + dy >= size) continue;
-                    grown = std::max(grown, at(x + dx, y + dy) * (dx && dy ? .586 : 1));
-                }
-            }
-            uint8_t *p = &pixels[size_t(y) * stride + size_t(x) * 4];
-            const double under = grown * (1 - p[3] / 255.0);
-            if (under < 0.5) continue;
-            for (const auto &[channel, value] : {std::pair{0, color.b}, {1, color.g}, {2, color.r}, {3, 1.0}}) {
-                p[channel] = uint8_t(std::min(255L, std::lround(p[channel] + under * value)));
-            }
-        }
-    }
-}
-
 class FaceSource final : public ipr::ImageSource {
 public:
-    FaceSource(const FaceIdPose &pose, double scale, bool light)
-        : pose_(pose), scale_(scale), light_(light), size_(int(std::lround(kFaceIdCanvas * scale))) {}
+    FaceSource(const FaceIdPose &pose, double scale)
+        : pose_(pose), scale_(scale), size_(int(std::lround(kFaceIdCanvas * scale))) {}
     ipr::Size pixelSize() const override { return {double(size_), double(size_)}; }
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
         if (contentSize != pixelSize() || width < size_t(size_) || height < size_t(size_)) return false;
-        const size_t stride = width * 4;
-        pixels.assign(stride * height, 0);
-        {
-            const Surface surface(cairo_image_surface_create_for_data(pixels.data(), CAIRO_FORMAT_ARGB32, size_, size_, int(stride)));
-            const Context context(cairo_create(surface.get()));
-            cairo_translate(context.get(), size_ / 2.0, size_ / 2.0);
-            cairo_scale(context.get(), scale_, scale_);
-            drawGlyph(context.get(), pose_, light_);
-            cairo_surface_flush(surface.get());
-        }
-        // Plain ink stands on the silk by itself
-        if (pose_.locked > 0.01 || pose_.green > 0.01 || pose_.resting > 0.01) addSupport(pixels, stride, size_, light_);
+        pixels.assign(width * height * 4, 0);
+        const Surface surface(cairo_image_surface_create_for_data(pixels.data(), CAIRO_FORMAT_ARGB32, size_, size_, int(width * 4)));
+        const Context context(cairo_create(surface.get()));
+        cairo_translate(context.get(), size_ / 2.0, size_ / 2.0);
+        cairo_scale(context.get(), scale_, scale_);
+        drawGlyph(context.get(), pose_);
+        cairo_surface_flush(surface.get());
         return true;
     }
 
 private:
     FaceIdPose pose_;
     double scale_;
-    bool light_;
     int size_;
 };
 
 } // namespace
 
-std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale, bool light) {
-    return uiui::Image::fromSource(std::make_shared<FaceSource>(pose, scale, light), scale);
+std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale) {
+    return uiui::Image::fromSource(std::make_shared<FaceSource>(pose, scale), scale);
 }
 
 } // namespace os_lock

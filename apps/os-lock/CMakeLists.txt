@@ -35,13 +35,15 @@ pkg_check_modules(OS_LOCK_PKGS REQUIRED IMPORTED_TARGET pam cairo-ft fontconfig 
 add_library(os_lock_ui STATIC
     src/clock_view.cpp
     src/face_id_painter.cpp
+    src/glass_writing.cpp
     src/greetd_auth.cpp
+    src/ime_watch.cpp
+    src/ink.cpp
     src/lock_screen_controller.cpp
     src/lumen_id_client.cpp
     src/lumen_id_pill.cpp
     src/media_card.cpp
     src/minute_clock.cpp
-    src/onjeom.cpp
     src/pam_auth.cpp
     src/password_field.cpp
     src/password_input.cpp
@@ -55,6 +57,8 @@ add_library(os_lock_ui STATIC
 )
 add_library(OsShell::LockUi ALIAS os_lock_ui)
 target_include_directories(os_lock_ui PUBLIC src)
+# GlassGroupView, which melts many shapes into one piece of glass, has no public header
+target_include_directories(os_lock_ui SYSTEM PRIVATE "${OS_SHELL_UIUI_SRC}")
 target_compile_options(os_lock_ui PRIVATE -Wall -Wextra)
 target_link_libraries(os_lock_ui PUBLIC os_shell_core OsShell::UiUiSdk OsShell::Services OsShell::Headers PkgConfig::OS_LOCK_PKGS)
 

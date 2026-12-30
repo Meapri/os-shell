@@ -1,6 +1,6 @@
 . /tmp/tests/e2e/session-helpers.sh
 echo "the real lock, opened by a face"
-/tmp/bin/uiui-record 60 390 340 200 3 $O/film-lock > $O/film-lock-summary.txt & recorder=$!; sleep .3
+/tmp/bin/uiui-record 560 0 160 130 3 $O/film-lock > $O/film-lock-summary.txt & recorder=$!; sleep .3
 session "locks" --mock-password secret --mock-lumen-id matched --stats
 yes_ "a match unlocks it" '(( $(locked) == 0 ))'; left 0 "os-lock ends"; wait $recorder
 [ -e $O/KEEP_FILMS ] || rm -f $O/film-lock.raw
