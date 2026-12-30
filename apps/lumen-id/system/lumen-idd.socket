@@ -1,0 +1,12 @@
+[Unit]
+Description=Lumen ID IR Facial Recognition Socket
+Before=greetd.service
+
+[Socket]
+ListenStream=/run/lumen-id/lumen-id.sock
+SocketMode=0666
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Lumen OS</vendor>
+  <action id="org.lumen.id.manage">
+    <description>Manage Lumen ID facial recognition</description>
+    <description xml:lang="ko">Lumen ID 얼굴 인식 관리</description>
+    <message>Authentication is required to modify Lumen ID settings or enrolled faces</message>
+    <message xml:lang="ko">Lumen ID 얼굴 등록 또는 설정을 변경하려면 비밀번호를 입력하세요</message>
+    <icon_name>camera-web</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/lumen-id</annotate>
+  </action>
+</policyconfig>
