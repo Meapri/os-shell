@@ -12,6 +12,11 @@
 
 namespace os_shell::menus {
 
+// The output that has the focus, in points
+uiui::wayland::Size focusedOutput(const ShellContext &context);
+// How tall a panel beside the bar can be there, with its distance at both ends
+double roomBesideBar(const ShellContext &context);
+
 // How a panel appears and goes, in seconds
 struct Entrance {
     double in = 0.20, out = 0.14;

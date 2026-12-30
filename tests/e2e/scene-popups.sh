@@ -29,9 +29,9 @@ echo " A click beside a popup"
 for panel in toggleStartMenu toggleControlCenter toggleLauncher toggleQuickAgent toggleAgentHub toggleSessionMenu; do
     do_ $panel; sleep .5; inject move 640 30 move 642 32 click; sleep .3; is "closes $panel" "$(open_)" ""; [ -z "$(open_)" ] || do_ $panel; sleep .3
 done
-do_ toggleStartMenu; sleep .5; inject move 640 500 click; is "a click inside does not" "$(open_)" startMenu
-inject move 544 774 click; sleep .3; is "the bar's search button switches to the launcher" "$(open_)" launcher; inject click; sleep .3; is "and closes it" "$(open_)" ""
-do_ toggleStartMenu; sleep .1; do_ toggleStartMenu; sleep .05; do_ toggleStartMenu; sleep .5; inject move 640 500 click; is "opened again while it faded: still above" "$(open_)" startMenu; do_ toggleStartMenu
+do_ toggleStartMenu; sleep .5; inject move 434 722 click; is "a click inside does not" "$(open_)" startMenu
+do_ toggleLauncher; sleep .3; is "the launcher shortcut switches to it" "$(open_)" launcher; do_ toggleLauncher; sleep .3; is "and closes it" "$(open_)" ""
+do_ toggleStartMenu; sleep .1; do_ toggleStartMenu; sleep .05; do_ toggleStartMenu; sleep .5; inject move 434 722 click; is "opened again while it faded: still above" "$(open_)" startMenu; do_ toggleStartMenu
 sleep 1; is "nothing stays over the desktop" "$(hyprctl layers | grep -c os-click-catcher)" 0
 
 echo " A bar that hides itself"

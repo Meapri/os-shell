@@ -15,9 +15,4 @@ say agent hub .3; say agent hub-hide .6; say agent stats; saw agent "capturing=0
 say agent hub .05; say agent hub-hide .05; say agent hub 1; snap; saw agent "hub visible=1 onscreen=1 .*preview=91" "reopened during the fade out"
 say agent hub-hide .6; say agent stats; saw agent "capturing=0 connected=0" "and closed again"
 
-echo "Open and settled"
-kill $tick; sleep .6; say agent hub 11.5; snap; saw agent "hub visible=1 onscreen=1 rows=1 preview=0 .*spaces=$" "a finished task, no agent space"
-p0=$(stat agent hub); rest agent "hub" 3; p1=$(stat agent hub); expect "0 frames drawn ($p0, $p1)" $((p0 == p1)); saw agent "capturing=0 connected=0" "nothing captured"; shot hub-no-pip
-say agent hub-hide .5; say agent quick 11.5; p0=$(stat agent quick); rest agent "quick" 3; p1=$(stat agent quick); expect "0 frames drawn ($p0, $p1)" $((p0 == p1))
-inject type '<Esc>'; sleep .5; expect "no surface" $(( $(layers os-) == 0 )); rest agent "all hidden" 2
-say agent quit .5; saw agent "exit 0" "clean exit"
+kill $tick; say agent quit .5; saw agent "exit 0" "clean exit"

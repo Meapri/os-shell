@@ -1,6 +1,7 @@
 #include "agent_logic.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <utility>
 
@@ -118,7 +119,28 @@ std::string progress(const AgentTask &task, int64_t nowMs) {
                                        : "생성 중";
     }
     const auto took = duration((task.running() ? nowMs : task.finishedAtMs) - task.createdAtMs);
-    return took.empty() ? result : result + " · " + took;
+    return took.empty() ? result : result + ", " + took;
+}
+
+std::string taskDetail(const AgentTask &task, int64_t nowMs) {
+    std::string result = engineName(task.engine);
+    if (task.lane == "deep") {
+        result += result.empty() ? "깊게" : " 깊게";
+    }
+    std::string state;
+    if (task.running()) {
+        const int64_t minutes = (nowMs - task.createdAtMs) / 60'000;
+        state = minutes < 1    ? "작업 중"
+                : minutes < 60 ? std::to_string(minutes) + "분째 작업 중"
+                               : std::to_string(minutes / 60) + "시간째 작업 중";
+    } else {
+        state = task.status == "done" ? "끝남" : task.status == "cancelled" ? "멈춤" : "실패";
+        const auto when = relativeTime(task.finishedAtMs > 0 ? task.finishedAtMs : task.createdAtMs, nowMs);
+        if (!when.empty()) {
+            state = when + (when.ends_with("전") ? "에 " : " ") + state;
+        }
+    }
+    return result.empty() ? state : result + ", " + state;
 }
 
 std::string relativeTime(int64_t thenMs, int64_t nowMs) {
@@ -298,6 +320,52 @@ bool parseLine(std::string_view line, bool &inCode, TextBlock &block) {
     }
     parseSpans(body, false, block.spans);
     return true;
+}
+
+Listing openListing(std::string_view fence) {
+    const auto name = oneLine(fence.substr(std::min(fence.find_first_not_of("` \t"), fence.size())));
+    return {.diff = name == "diff" || name == "patch"};
+}
+
+std::optional<CodeLine> readCode(std::string_view line, Listing &listing) {
+    if (!listing.diff) {
+        return CodeLine{{}, {}, std::string(line)};
+    }
+    if (line.starts_with("@@")) {
+        // @@ -3,2 +3,3 @@: the new file's side
+        int first = 0;
+        int count = 1;
+        if (const auto plus = line.find('+'); plus != line.npos) {
+            const char *end = line.data() + line.size();
+            const auto read = std::from_chars(line.data() + plus + 1, end, first);
+            if (read.ptr != end && *read.ptr == ',') {
+                std::from_chars(read.ptr + 1, end, count);
+            }
+        }
+        listing.line = first;
+        listing.digits = std::to_string(std::max(first, first + count - 1)).size();
+        return std::nullopt;
+    }
+    if (!listing.line) {
+        for (const std::string_view about : {"+++ ", "--- ", "diff ", "index "}) {
+            if (line.starts_with(about)) {
+                return std::nullopt;
+            }
+        }
+    }
+    CodeLine result;
+    const char mark = line.empty() ? ' ' : line.front();
+    if (mark == '+' || mark == '-') {
+        result.sign = mark;
+    }
+    if (mark == '+' || mark == '-' || (mark == ' ' && line.size() > 1)) {
+        line.remove_prefix(1);
+    }
+    result.text = line.empty() ? " " : line;
+    if (listing.line && mark != '-') {
+        result.number = std::to_string(listing.line++);
+    }
+    return result;
 }
 
 } // namespace os_shell::agent

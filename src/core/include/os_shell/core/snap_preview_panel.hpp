@@ -17,6 +17,11 @@ std::optional<uiui::wayland::Rect> snapZoneRect(
     std::string_view zone, uiui::wayland::Size output, os_services::Insets reserved, bool bubbleLeft = false
 );
 bool isSnapPreviewZone(std::string_view zone); // also "none"
+// The sheet of glass that stands for a window there: one margin inside of the place, so that it ends off the edges
+// of the screen as all glass does. "bubble" has that margin already.
+std::optional<uiui::wayland::Rect> snapPreviewRect(
+    std::string_view zone, uiui::wayland::Size output, os_services::Insets reserved, bool bubbleLeft = false
+);
 
 class SnapPreviewPanel final : public PanelInterface {
 public:

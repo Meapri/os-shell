@@ -85,15 +85,15 @@ TEST(geometry_of_all_edges) {
     for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
         const auto g = barGeometry(edge, true, kScreen);
         CHECK_EQ(g.vertical, edge == BarEdge::Left || edge == BarEdge::Right);
-        CHECK_EQ(g.thickness, g.vertical ? 44 : 40);
-        CHECK_EQ(g.length(), g.vertical ? 800 - 24.0 : 1280 - 24.0);
+        CHECK_EQ(g.thickness, 48);
+        CHECK_EQ(g.length(), g.vertical ? 800 - 16.0 : 1280 - 16.0);
         // Where the bar is on the screen
         const RectD bar{g.surfaceOrigin.x + g.bar.x, g.surfaceOrigin.y + g.bar.y, g.bar.width, g.bar.height};
         CHECK_EQ(edge == BarEdge::Bottom  ? 800 - bar.bottom()
                  : edge == BarEdge::Top   ? bar.y
                  : edge == BarEdge::Left  ? bar.x
-                                          : 1280 - bar.right(), 6.0);
-        CHECK_EQ(g.vertical ? bar.y : bar.x, 12.0);
+                                          : 1280 - bar.right(), 8.0);
+        CHECK_EQ(g.vertical ? bar.y : bar.x, 8.0);
         // A pointer thrown at the edge is on the bar
         const RectD input{g.surfaceOrigin.x + g.input.x, g.surfaceOrigin.y + g.input.y, g.input.width, g.input.height};
         CHECK_EQ(edge == BarEdge::Bottom  ? 800 - input.bottom()
@@ -118,7 +118,7 @@ TEST(reserved_insets) {
         CHECK_EQ(hides.reserved.left + hides.reserved.top + hides.reserved.right + hides.reserved.bottom, 0);
         CHECK_EQ(hides.exclusiveZone, -1);
         const auto stays = barGeometry(edge, false, kScreen);
-        const int depth = stays.vertical ? 50 : 46;
+        constexpr int depth = 56;
         CHECK_EQ(barDepth(stays.vertical), depth);
         CHECK_EQ(stays.exclusiveZone, depth);
         CHECK_EQ(stays.reserved.bottom, edge == BarEdge::Bottom ? depth : 0);
@@ -225,7 +225,7 @@ TEST(menu_tree) {
     CHECK(rows[1].kind == MenuRow::Kind::Separator);
     CHECK(rows[2].checked);
     CHECK(rows[3].submenu && !rows[2].submenu);
-    CHECK_EQ(menuHeight(rows), 3 * 32 + 8.0);
+    CHECK_EQ(menuHeight(rows), 3 * 38 + 13.0);
 
     const auto *level = menuLevel(root, {4});
     REQUIRE(level != nullptr);
@@ -247,18 +247,27 @@ TEST(menu_tree) {
 
 TEST(popups_stay_on_screen) {
     const SizeD size{200, 300};
-    CHECK(popupOrigin(BarEdge::Bottom, {600, 754, 40, 40}, size, kScreen) == (PointD{520, 446}));
-    CHECK(popupOrigin(BarEdge::Top, {600, 6, 40, 40}, size, kScreen) == (PointD{520, 54}));
-    CHECK(popupOrigin(BarEdge::Left, {6, 380, 44, 40}, size, kScreen) == (PointD{58, 250}));
-    CHECK(popupOrigin(BarEdge::Right, {1230, 380, 44, 40}, size, kScreen) == (PointD{1022, 250}));
+    CHECK(popupOrigin(BarEdge::Bottom, {600, 744, 44, 48}, size, kScreen) == (PointD{522, 436}));
+    CHECK(popupOrigin(BarEdge::Top, {600, 8, 44, 48}, size, kScreen) == (PointD{522, 64}));
+    CHECK(popupOrigin(BarEdge::Left, {8, 380, 48, 40}, size, kScreen) == (PointD{64, 250}));
+    CHECK(popupOrigin(BarEdge::Right, {1224, 380, 48, 40}, size, kScreen) == (PointD{1016, 250}));
     for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
         for (double x = 0; x < 1280; x += 160) {
             for (double y = 0; y < 800; y += 100) {
                 const auto at = popupOrigin(edge, {x, y, 30, 30}, size, kScreen);
-                CHECK(at.x >= 12 && at.y >= 12 && at.x + 200 <= 1268 && at.y + 300 <= 788);
+                CHECK(at.x >= 8 && at.y >= 8 && at.x + 200 <= 1272 && at.y + 300 <= 792);
             }
         }
     }
+}
+
+TEST(menus_open_from_the_pointer) {
+    const SizeD size{216, 250};
+    CHECK(menuOrigin({300, 200}, size, kScreen) == (PointD{300, 200}));
+    CHECK(menuOrigin({1200, 200}, size, kScreen) == (PointD{984, 200}));
+    CHECK(menuOrigin({300, 700}, size, kScreen) == (PointD{300, 450}));
+    CHECK(menuOrigin({2, 2}, size, kScreen) == (PointD{8, 8}));
+    CHECK(menuOrigin({1279, 799}, size, kScreen) == (PointD{1056, 542}));
 }
 
 TEST(popups_stay_off_the_bar) {
@@ -303,9 +312,14 @@ TEST(ring) {
     CHECK_EQ(turnRing(0, Arrow::Down), 4);
     for (const PointD at : {PointD{0, 0}, PointD{1280, 800}, PointD{0, 800}, PointD{640, 400}}) {
         const auto center = ringCenter(at, kScreen);
-        CHECK(center.x >= 168 && center.y >= 168 && center.x <= 1112 && center.y <= 632);
+        CHECK(center.x >= 164 && center.y >= 164 && center.x <= 1116 && center.y <= 636);
     }
     CHECK(ringCenter({}, kScreen) == (PointD{640, 400}));
+    // The glass keeps kGap to its neighbors, and all of it lies where the pointer reaches it
+    CHECK(std::abs(2 * kRingItemRadius * std::sin(3.14159265358979 / kRingSectors) - kRingItem - kGap) < 0.1);
+    CHECK(kRingItemRadius + kRingItem / 2 <= kRingRadius && kRingItemRadius - kRingItem / 2 - kRingHub >= kGap);
+    // UiUi compares boxes, not circles: where the hub's touches another there is no compositor glass under it
+    CHECK(kRingItemRadius * std::sin(3.14159265358979 / 4) - kRingItem / 2 - 1 >= kRingHub);
     CHECK(ringActionNeedsWindow(RingAction::Close) && !ringActionNeedsWindow(RingAction::AskAgent));
 }
 
@@ -401,6 +415,39 @@ TEST(gray_icons_take_the_tint) {
     CHECK(!ui::isMonochrome(icon));
     icon.pixels = {0, 0, 0, 0, 0, 0, 0, 0};
     CHECK(!ui::isMonochrome(icon));
+}
+
+TEST(full_bleed_icons_get_a_margin) {
+    os_services::RgbaImage icon;
+    icon.width = icon.height = 5;
+    icon.pixels.assign(5 * 5 * 4, 255);
+    CHECK(ui::isFullBleed(icon));
+    for (const size_t corner : {0, 4, 20, 24}) icon.pixels[corner * 4 + 3] = 0; // round corners
+    CHECK(ui::isFullBleed(icon));
+    icon.pixels[2 * 4 + 3] = 0; // a margin at the top
+    CHECK(!ui::isFullBleed(icon));
+    icon.pixels.resize(8);
+    CHECK(!ui::isFullBleed(icon));
+}
+
+// Black and white only, and what is under the pointer never takes over from what is chosen
+TEST(colors_have_no_hue) {
+    namespace color = ui::color;
+    for (const auto style : {uiui::UserInterfaceStyle::Light, uiui::UserInterfaceStyle::Dark}) {
+        uiui::TraitCollection traits;
+        traits.userInterfaceStyle = style;
+        for (const auto *each : {&color::ink(), &color::faint(), &color::mark(), &color::hairline(), &color::pill(), &color::hover(),
+                                 &color::pressed(), &color::inverse()}) {
+            const auto c = each->components(traits);
+            CHECK(c.red == c.green && c.green == c.blue && (c.red == 0 || c.red == 1));
+        }
+        const bool light = style == uiui::UserInterfaceStyle::Light;
+        const auto ink = color::ink().components(traits), pill = color::pill().components(traits);
+        CHECK(ink.red == (light ? 0 : 1) && std::abs(ink.alpha - (light ? .70f : 1)) < .001f);
+        CHECK(pill.red == 1 && std::abs(pill.alpha - (light ? .70f : .11f)) < .001f);
+        CHECK(color::hover().components(traits).alpha < color::pressed().components(traits).alpha);
+        CHECK(color::pressed().components(traits).alpha < pill.alpha);
+    }
 }
 
 int main(int argc, char **argv) {

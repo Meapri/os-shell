@@ -5,506 +5,122 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-#include <immintrin.h>
-#define OS_SHELL_HAS_X86_AVX2_DISPATCH 1
-#else
-#define OS_SHELL_HAS_X86_AVX2_DISPATCH 0
-#endif
-
 namespace os_shell::core {
 namespace {
 
-using Rgb = std::array<float, 3>; // 0 to 255
+// ---- Silk ----
+//
+// Light alone, no dye: cloth in long folds that fan out from the lower left, lit from the upper left. Pearl under a
+// light desktop, graphite under a dark one. All lengths are in screen heights.
 
-struct Pool {
-    float x, y, radius; // in widths
-    Rgb color;
-    float alpha;
-};
-struct FoldLook {
-    Rgb lit, tint;
-    float litAlpha, tintAlpha;
-};
-struct Look {
-    Rgb top, bottom;
-    std::array<Pool, 4> pools;
-    Rgb shadow;
-    float shadowAlpha;
-    std::array<FoldLook, 4> folds;
-    float ambient, edge;
-};
-
-// Pearl, sky and a soft lavender-silver
-constexpr Look kLight{
-    {243, 245, 249},
-    {232, 237, 245},
-    {{{0.14f, 0.08f, 0.50f, {254, 254, 255}, 0.72f},
-      {0.88f, 0.04f, 0.52f, {190, 212, 242}, 0.62f},
-      {0.04f, 0.90f, 0.46f, {212, 205, 241}, 0.60f},
-      {0.72f, 1.00f, 0.50f, {194, 220, 239}, 0.55f}}},
-    {96, 114, 164},
-    0.20f,
-    {{{{255, 255, 255}, {205, 220, 243}, 0.92f, 0.46f},
-      {{255, 255, 255}, {217, 213, 243}, 0.94f, 0.50f},
-      {{255, 255, 255}, {203, 222, 240}, 0.94f, 0.48f},
-      {{255, 255, 255}, {214, 216, 242}, 0.92f, 0.46f}}},
-    0.62f,
-    0.95f,
-};
-
-// Deep obsidian, indigo and teal
-constexpr Look kDark{
-    {9, 10, 15},
-    {17, 20, 32},
-    {{{0.12f, 0.04f, 0.46f, {38, 46, 84}, 0.50f},
-      {0.90f, 0.08f, 0.50f, {20, 62, 76}, 0.52f},
-      {0.02f, 0.94f, 0.44f, {16, 54, 66}, 0.46f},
-      {0.76f, 1.00f, 0.50f, {52, 50, 100}, 0.50f}}},
-    {3, 4, 8},
-    0.62f,
-    {{{{112, 128, 184}, {34, 44, 86}, 0.40f, 0.34f},
-      {{104, 156, 172}, {16, 56, 70}, 0.38f, 0.38f},
-      {{142, 150, 194}, {42, 46, 94}, 0.38f, 0.38f},
-      {{150, 168, 192}, {22, 46, 68}, 0.34f, 0.34f}}},
-    0.26f,
-    0.32f,
-};
-
-// Back to front, in screen heights. The lip runs `from` -> `to`, swayed by a slow wave; `depth` is how far
-// the cloth reaches below it, `twist` how much that swells and narrows. `glint` is where along the lip the
-// light catches, `reach` how far it spreads.
-struct Curve {
-    float from, to, sway, phase, depth, twist, glint, reach;
-};
-constexpr std::array<Curve, 4> kCurves{{
-    {0.50f, -0.02f, 0.075f, 0.4f, 0.60f, 0.24f, 0.60f, 0.44f},
-    {0.74f, 0.20f, 0.090f, 1.1f, 0.58f, 0.28f, 0.46f, 0.40f},
-    {0.90f, 0.50f, 0.085f, 2.0f, 0.60f, 0.26f, 0.74f, 0.42f},
-    {1.06f, 0.78f, 0.070f, 2.7f, 0.55f, 0.20f, 0.56f, 0.40f},
-}};
-constexpr size_t kFolds = kCurves.size();
-constexpr size_t kPools = 4;
-constexpr float kCastHeight = 0.17f; // shadow a fold casts on the cloth behind it
-constexpr float kInvCastHeight = 1.0f / kCastHeight;
-constexpr float kLipWidth = 1.1f;    // of the hairline of light along each lip, in points at a height of 800
-constexpr float kInvTintIn = 1.0f / 0.30f;
-constexpr float kInvTintOut = 1.0f / (1.15f - 0.34f);
-constexpr float kInvLitFall = 1.0f / (0.50f - (-0.12f));
-
-inline float rampScaled(float v, float a, float invSpan) {
-    const float t = std::clamp((v - a) * invSpan, 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
+double hash(int x, int y) {
+    unsigned h = unsigned(x) * 374761393u + unsigned(y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return double((h ^ (h >> 16)) & 0xffffff) / double(0xffffff);
 }
 
-float lipAt(const Curve &c, float x) {
-    return c.from + (c.to - c.from) * (0.35f * x + 0.65f * x * x * (3.0f - 2.0f * x)) +
-           c.sway * std::sin(x * 4.4f + c.phase);
+double noise(double x, double y) {
+    const int i = int(std::floor(x)), j = int(std::floor(y));
+    const auto ease = [](double t) { return t * t * t * (t * (t * 6 - 15) + 10); };
+    const double u = ease(x - i), v = ease(y - j);
+    return (hash(i, j) * (1 - u) + hash(i + 1, j) * u) * (1 - v) +
+           (hash(i, j + 1) * (1 - u) + hash(i + 1, j + 1) * u) * v;
 }
 
-float glowAt(const Curve &c, float x, float ambient) {
-    const float d = (x - c.glint) / c.reach;
-    return ambient + (1.0f - ambient) * std::exp(-d * d);
+double smooth(double from, double to, double x) {
+    x = std::clamp((x - from) / (to - from), 0.0, 1.0);
+    return x * x * (3 - 2 * x);
 }
 
-// Per-column precomputed quantities in Structure-of-Arrays layout so row loops stream contiguously.
-struct Columns {
-    size_t stride = 0;
-    std::unique_ptr<float[]> data;
-
-    explicit Columns(int width) : stride(size_t(width)), data(std::make_unique_for_overwrite<float[]>(stride * (1 + kPools + kFolds * 5))) {}
-
-    float *blendX() { return data.get(); }
-    const float *blendX() const { return data.get(); }
-    float *poolDx2(size_t p) { return data.get() + stride * (1 + p); }
-    const float *poolDx2(size_t p) const { return data.get() + stride * (1 + p); }
-    float *lip(size_t f) { return data.get() + stride * (1 + kPools + f); }
-    const float *lip(size_t f) const { return data.get() + stride * (1 + kPools + f); }
-    float *invDepth(size_t f) { return data.get() + stride * (1 + kPools + kFolds + f); }
-    const float *invDepth(size_t f) const { return data.get() + stride * (1 + kPools + kFolds + f); }
-    float *litGlow(size_t f) { return data.get() + stride * (1 + kPools + kFolds * 2 + f); }
-    const float *litGlow(size_t f) const { return data.get() + stride * (1 + kPools + kFolds * 2 + f); }
-    float *edge(size_t f) { return data.get() + stride * (1 + kPools + kFolds * 3 + f); }
-    const float *edge(size_t f) const { return data.get() + stride * (1 + kPools + kFolds * 3 + f); }
-    float *slopeH(size_t f) { return data.get() + stride * (1 + kPools + kFolds * 4 + f); }
-    const float *slopeH(size_t f) const { return data.get() + stride * (1 + kPools + kFolds * 4 + f); }
-};
-
-// Half a step of noise breaks up the last 8-bit steps of the gradients. Fixed, so the same size always gives
-// the same picture.
-inline float dither(uint32_t x, uint32_t yHash) {
-    uint32_t h = x * 0x9E3779B1u ^ yHash;
-    h = (h ^ (h >> 15)) * 0xC2B2AE3Du;
-    return float((h ^ (h >> 13)) & 0xffff) * (1.0f / 65536.0f);
+// How far the cloth comes toward the eye
+double relief(double x, double y) {
+    const double wx = x + .34 * (noise(x * 1.1 + 3.1, y * 1.1 + 7.7) - .5) + .10 * std::sin(y * 2.1 + .6);
+    const double wy = y + .42 * (noise(x * .9 + 11.3, y + 2.9) - .5) + .12 * std::sin(x * 1.7);
+    const double across = wx * .62 + wy * 1.05;
+    const double wide = std::sin(across * 5.2 + 1.4 * std::sin(wx * 1.3 - .4) + 2.2 * noise(wx * .8, wy * .8));
+    const double narrow = std::sin(across * 10.3 - 2 * wx + 3 * noise(wx * 1.1 + 5, wy * 1.1));
+    const double slow = std::sin(across * 2.3 + .7);
+    const double fine = std::sin(across * 23 + 3.5 * wx + 4 * noise(wx * 1.5 + 9, wy * 1.5));
+    return .150 * wide + .040 * narrow * (.5 + .5 * slow) + .0075 * fine * (.5 - .5 * slow) + .12 * slow;
 }
 
-void shadeRowScalar(
-    uint8_t *out,
-    const Look &look,
-    const Columns &cols,
-    int xStart,
-    int xEnd,
-    int xOffset,
-    float y,
-    float lipHalfH,
-    const std::array<float, kPools> &poolDy2,
-    uint32_t yHash
-) {
-    const float blendY = 0.78f * y;
-    const float topR = look.top[0], topG = look.top[1], topB = look.top[2];
-    const float dR = look.bottom[0] - topR, dG = look.bottom[1] - topG, dB = look.bottom[2] - topB;
-    const float *blendX = cols.blendX();
-
-    for (int px = xStart; px < xEnd; ++px, out += 4) {
-        const size_t idx = size_t(px);
-        const float blend = std::clamp(blendX[idx] + blendY, 0.0f, 1.0f);
-        float r = topR + dR * blend;
-        float g = topG + dG * blend;
-        float b = topB + dB * blend;
-
-        for (size_t p = 0; p < kPools; ++p) {
-            if (poolDy2[p] >= 1.0f) continue;
-            const float q = cols.poolDx2(p)[idx] - poolDy2[p];
-            if (q > 0.0f) {
-                const Pool &pool = look.pools[p];
-                const float a = pool.alpha * q * q;
-                r += (pool.color[0] - r) * a;
-                g += (pool.color[1] - g) * a;
-                b += (pool.color[2] - b) * a;
-            }
-        }
-        for (size_t i = 0; i < kFolds; ++i) {
-            const float below = y - cols.lip(i)[idx];
-            if (below < 0.0f) {
-                const float u = 1.0f + below * kInvCastHeight;
-                if (u > 0.0f) {
-                    const float a = look.shadowAlpha * std::min(1.0f, u * u * u);
-                    r += (look.shadow[0] - r) * a;
-                    g += (look.shadow[1] - g) * a;
-                    b += (look.shadow[2] - b) * a;
-                }
-            } else {
-                const FoldLook &fold = look.folds[i];
-                const float d = below * cols.invDepth(i)[idx];
-                if (d < 1.15f) {
-                    const float ta =
-                        fold.tintAlpha * rampScaled(d, 0.0f, kInvTintIn) * (1.0f - rampScaled(d, 0.34f, kInvTintOut));
-                    r += (fold.tint[0] - r) * ta;
-                    g += (fold.tint[1] - g) * ta;
-                    b += (fold.tint[2] - b) * ta;
-                }
-                if (d < 0.50f) {
-                    const float fall = 1.0f - rampScaled(d, -0.12f, kInvLitFall);
-                    const float la = cols.litGlow(i)[idx] * fall * fall;
-                    r += (fold.lit[0] - r) * la;
-                    g += (fold.lit[1] - g) * la;
-                    b += (fold.lit[2] - b) * la;
-                }
-            }
-            const float coverage = std::clamp(lipHalfH - std::abs(below) * cols.slopeH(i)[idx], 0.0f, 1.0f);
-            if (coverage > 0.0f) {
-                const float ea = cols.edge(i)[idx] * coverage;
-                r += (255.0f - r) * ea;
-                g += (255.0f - g) * ea;
-                b += (255.0f - b) * ea;
-            }
-        }
-        const float noise = dither(uint32_t(xOffset + px), yHash);
-        out[0] = uint8_t(std::clamp(b + noise, 0.0f, 255.0f));
-        out[1] = uint8_t(std::clamp(g + noise, 0.0f, 255.0f));
-        out[2] = uint8_t(std::clamp(r + noise, 0.0f, 255.0f));
-        out[3] = 255;
-    }
+// Grey, 0 to 1, at a point of the picture
+float greyAt(double x, double y, bool light) {
+    constexpr double e = .0012;
+    const double gx = (relief(x + e, y) - relief(x - e, y)) / (2 * e);
+    const double gy = (relief(x, y + e) - relief(x, y - e)) / (2 * e);
+    const double length = 1 / std::sqrt(gx * gx + gy * gy + 1);
+    const double diffuse = smooth(-.05, .80, smooth(-.35, 1, (gx * .48 + gy * .62 + .62) * length));
+    const double glance = std::max(0., (gx * .27 + gy * .35 + .90) * length);
+    const double sheen = std::pow(glance, 14), gloss = std::pow(glance, 60);
+    if (light) return float(.50 + .19 * diffuse + .115 * sheen + .03 * gloss);
+    const double corner = 1 - .32 * smooth(.5, 1.25, std::hypot((x - .8) / 1.05, y - .45));
+    return float((.066 + .145 * diffuse + .115 * sheen + .035 * gloss) * corner);
 }
 
-#if OS_SHELL_HAS_X86_AVX2_DISPATCH
-[[gnu::target("avx2,fma")]] inline __m256 rampVecAvx2(__m256 v, __m256 a, __m256 invSpan, __m256 vZero, __m256 vOne, __m256 vTwo, __m256 vThree) {
-    __m256 t = _mm256_mul_ps(_mm256_sub_ps(v, a), invSpan);
-    t = _mm256_min_ps(_mm256_max_ps(t, vZero), vOne);
-    return _mm256_mul_ps(_mm256_mul_ps(t, t), _mm256_fnmadd_ps(vTwo, t, vThree));
+std::array<float, 4> catmullRom(float t) {
+    return {((-.5f * t + 1) * t - .5f) * t, (1.5f * t - 2.5f) * t * t + 1, ((-1.5f * t + 2) * t + .5f) * t,
+            (.5f * t - .5f) * t * t};
 }
 
-[[gnu::target("avx2,fma")]] inline __m256 rampZeroVecAvx2(__m256 v, __m256 invSpan, __m256 vZero, __m256 vOne, __m256 vTwo, __m256 vThree) {
-    __m256 t = _mm256_mul_ps(v, invSpan);
-    t = _mm256_min_ps(_mm256_max_ps(t, vZero), vOne);
-    return _mm256_mul_ps(_mm256_mul_ps(t, t), _mm256_fnmadd_ps(vTwo, t, vThree));
-}
-
-[[gnu::target("avx2,fma")]] void shadeRowAvx2(
-    uint8_t *out,
-    const Look &look,
-    const Columns &cols,
-    int regionW,
-    int xOffset,
-    float y,
-    float lipHalfH,
-    const std::array<float, kPools> &poolDy2,
-    uint32_t yHash
-) {
-    const __m256 vZero = _mm256_setzero_ps();
-    const __m256 vOne = _mm256_set1_ps(1.0f);
-    const __m256 vTwo = _mm256_set1_ps(2.0f);
-    const __m256 vThree = _mm256_set1_ps(3.0f);
-    const __m256 v255 = _mm256_set1_ps(255.0f);
-    const __m256 vSignMask = _mm256_set1_ps(-0.0f);
-
-    const __m256 vY = _mm256_set1_ps(y);
-    const __m256 vBlendY = _mm256_set1_ps(0.78f * y);
-    const __m256 vTopR = _mm256_set1_ps(look.top[0]);
-    const __m256 vTopG = _mm256_set1_ps(look.top[1]);
-    const __m256 vTopB = _mm256_set1_ps(look.top[2]);
-    const __m256 vDR = _mm256_set1_ps(look.bottom[0] - look.top[0]);
-    const __m256 vDG = _mm256_set1_ps(look.bottom[1] - look.top[1]);
-    const __m256 vDB = _mm256_set1_ps(look.bottom[2] - look.top[2]);
-
-    const __m256 vShR = _mm256_set1_ps(look.shadow[0]);
-    const __m256 vShG = _mm256_set1_ps(look.shadow[1]);
-    const __m256 vShB = _mm256_set1_ps(look.shadow[2]);
-    const __m256 vShAlpha = _mm256_set1_ps(look.shadowAlpha);
-    const __m256 vInvCast = _mm256_set1_ps(kInvCastHeight);
-    const __m256 vLipHalfH = _mm256_set1_ps(lipHalfH);
-
-    const __m256 vInvTintIn = _mm256_set1_ps(kInvTintIn);
-    const __m256 vTintOutA = _mm256_set1_ps(0.34f);
-    const __m256 vInvTintOut = _mm256_set1_ps(kInvTintOut);
-    const __m256 vTintEnd = _mm256_set1_ps(1.15f);
-    const __m256 vLitA = _mm256_set1_ps(-0.12f);
-    const __m256 vInvLitFall = _mm256_set1_ps(kInvLitFall);
-    const __m256 vLitEnd = _mm256_set1_ps(0.50f);
-
-    // Active pools for this row (skip pools where dy^2 >= 1 for the entire row)
-    size_t activePools[kPools];
-    size_t activePoolCount = 0;
-    __m256 vPoolDy2[kPools], vPoolAlpha[kPools], vPoolR[kPools], vPoolG[kPools], vPoolB[kPools];
-    for (size_t p = 0; p < kPools; ++p) {
-        if (poolDy2[p] < 1.0f) {
-            activePools[activePoolCount] = p;
-            vPoolDy2[activePoolCount] = _mm256_set1_ps(poolDy2[p]);
-            vPoolAlpha[activePoolCount] = _mm256_set1_ps(look.pools[p].alpha);
-            vPoolR[activePoolCount] = _mm256_set1_ps(look.pools[p].color[0]);
-            vPoolG[activePoolCount] = _mm256_set1_ps(look.pools[p].color[1]);
-            vPoolB[activePoolCount] = _mm256_set1_ps(look.pools[p].color[2]);
-            ++activePoolCount;
-        }
-    }
-
-    const __m256i vYHash = _mm256_set1_epi32(int(yHash));
-    const __m256i vMulC = _mm256_set1_epi32(int(0xC2B2AE3Du));
-    const __m256i vMask16 = _mm256_set1_epi32(0xffff);
-    const __m256i vAlphaFF = _mm256_set1_epi32(int(0xFF000000u));
-    const __m256 vInv65536 = _mm256_set1_ps(1.0f / 65536.0f);
-    const __m256i vXStep = _mm256_set1_epi32(int(8u * 0x9E3779B1u));
-    const uint32_t xBase = uint32_t(xOffset);
-    __m256i vXMul = _mm256_setr_epi32(
-        int((xBase + 0u) * 0x9E3779B1u), int((xBase + 1u) * 0x9E3779B1u),
-        int((xBase + 2u) * 0x9E3779B1u), int((xBase + 3u) * 0x9E3779B1u),
-        int((xBase + 4u) * 0x9E3779B1u), int((xBase + 5u) * 0x9E3779B1u),
-        int((xBase + 6u) * 0x9E3779B1u), int((xBase + 7u) * 0x9E3779B1u)
-    );
-
-    const float *blendX = cols.blendX();
-    const int simdEnd = regionW & ~7;
-
-    for (int px = 0; px < simdEnd; px += 8, out += 32) {
-        __m256 blend = _mm256_add_ps(_mm256_loadu_ps(blendX + px), vBlendY);
-        blend = _mm256_min_ps(_mm256_max_ps(blend, vZero), vOne);
-        __m256 r = _mm256_fmadd_ps(vDR, blend, vTopR);
-        __m256 g = _mm256_fmadd_ps(vDG, blend, vTopG);
-        __m256 b = _mm256_fmadd_ps(vDB, blend, vTopB);
-
-        for (size_t ap = 0; ap < activePoolCount; ++ap) {
-            const __m256 q = _mm256_sub_ps(_mm256_loadu_ps(cols.poolDx2(activePools[ap]) + px), vPoolDy2[ap]);
-            const __m256 qPos = _mm256_max_ps(q, vZero);
-            const __m256 a = _mm256_mul_ps(vPoolAlpha[ap], _mm256_mul_ps(qPos, qPos));
-            r = _mm256_fmadd_ps(_mm256_sub_ps(vPoolR[ap], r), a, r);
-            g = _mm256_fmadd_ps(_mm256_sub_ps(vPoolG[ap], g), a, g);
-            b = _mm256_fmadd_ps(_mm256_sub_ps(vPoolB[ap], b), a, b);
-        }
-
-        for (size_t i = 0; i < kFolds; ++i) {
-            const __m256 below = _mm256_sub_ps(vY, _mm256_loadu_ps(cols.lip(i) + px));
-            const __m256 aboveCmp = _mm256_cmp_ps(below, vZero, _CMP_LT_OQ);
-            const int aboveMask = _mm256_movemask_ps(aboveCmp);
-
-            if (aboveMask == 0xFF) {
-                const __m256 u = _mm256_fmadd_ps(below, vInvCast, vOne);
-                if (_mm256_movemask_ps(_mm256_cmp_ps(u, vZero, _CMP_GT_OQ)) != 0) {
-                    const __m256 uClamped = _mm256_max_ps(u, vZero);
-                    const __m256 u3 = _mm256_mul_ps(_mm256_mul_ps(uClamped, uClamped), uClamped);
-                    const __m256 a = _mm256_mul_ps(vShAlpha, u3);
-                    r = _mm256_fmadd_ps(_mm256_sub_ps(vShR, r), a, r);
-                    g = _mm256_fmadd_ps(_mm256_sub_ps(vShG, g), a, g);
-                    b = _mm256_fmadd_ps(_mm256_sub_ps(vShB, b), a, b);
-                }
-                const __m256 covRaw = _mm256_fmadd_ps(below, _mm256_loadu_ps(cols.slopeH(i) + px), vLipHalfH);
-                if (_mm256_movemask_ps(_mm256_cmp_ps(covRaw, vZero, _CMP_GT_OQ)) != 0) {
-                    const __m256 cov = _mm256_min_ps(_mm256_max_ps(covRaw, vZero), vOne);
-                    const __m256 ea = _mm256_mul_ps(_mm256_loadu_ps(cols.edge(i) + px), cov);
-                    r = _mm256_fmadd_ps(_mm256_sub_ps(v255, r), ea, r);
-                    g = _mm256_fmadd_ps(_mm256_sub_ps(v255, g), ea, g);
-                    b = _mm256_fmadd_ps(_mm256_sub_ps(v255, b), ea, b);
-                }
-            } else if (aboveMask == 0) {
-                const FoldLook &fold = look.folds[i];
-                const __m256 d = _mm256_mul_ps(below, _mm256_loadu_ps(cols.invDepth(i) + px));
-                if (_mm256_movemask_ps(_mm256_cmp_ps(d, vTintEnd, _CMP_LT_OQ)) != 0) {
-                    const __m256 r1 = rampZeroVecAvx2(d, vInvTintIn, vZero, vOne, vTwo, vThree);
-                    const __m256 r2 = _mm256_sub_ps(vOne, rampVecAvx2(d, vTintOutA, vInvTintOut, vZero, vOne, vTwo, vThree));
-                    const __m256 ta = _mm256_mul_ps(_mm256_set1_ps(fold.tintAlpha), _mm256_mul_ps(r1, r2));
-                    r = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.tint[0]), r), ta, r);
-                    g = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.tint[1]), g), ta, g);
-                    b = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.tint[2]), b), ta, b);
-                }
-                if (_mm256_movemask_ps(_mm256_cmp_ps(d, vLitEnd, _CMP_LT_OQ)) != 0) {
-                    const __m256 fall = _mm256_sub_ps(vOne, rampVecAvx2(d, vLitA, vInvLitFall, vZero, vOne, vTwo, vThree));
-                    const __m256 la = _mm256_mul_ps(_mm256_loadu_ps(cols.litGlow(i) + px), _mm256_mul_ps(fall, fall));
-                    r = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.lit[0]), r), la, r);
-                    g = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.lit[1]), g), la, g);
-                    b = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.lit[2]), b), la, b);
-                }
-                const __m256 covRaw = _mm256_fnmadd_ps(below, _mm256_loadu_ps(cols.slopeH(i) + px), vLipHalfH);
-                if (_mm256_movemask_ps(_mm256_cmp_ps(covRaw, vZero, _CMP_GT_OQ)) != 0) {
-                    const __m256 cov = _mm256_min_ps(_mm256_max_ps(covRaw, vZero), vOne);
-                    const __m256 ea = _mm256_mul_ps(_mm256_loadu_ps(cols.edge(i) + px), cov);
-                    r = _mm256_fmadd_ps(_mm256_sub_ps(v255, r), ea, r);
-                    g = _mm256_fmadd_ps(_mm256_sub_ps(v255, g), ea, g);
-                    b = _mm256_fmadd_ps(_mm256_sub_ps(v255, b), ea, b);
-                }
-            } else {
-                // Vector straddles the fold lip (<1% of vectors): blend shadow (above) and cloth (below) by mask
-                const __m256 u = _mm256_min_ps(_mm256_max_ps(_mm256_fmadd_ps(below, vInvCast, vOne), vZero), vOne);
-                const __m256 shA = _mm256_and_ps(aboveCmp, _mm256_mul_ps(vShAlpha, _mm256_mul_ps(_mm256_mul_ps(u, u), u)));
-                r = _mm256_fmadd_ps(_mm256_sub_ps(vShR, r), shA, r);
-                g = _mm256_fmadd_ps(_mm256_sub_ps(vShG, g), shA, g);
-                b = _mm256_fmadd_ps(_mm256_sub_ps(vShB, b), shA, b);
-
-                const FoldLook &fold = look.folds[i];
-                const __m256 d = _mm256_mul_ps(_mm256_max_ps(below, vZero), _mm256_loadu_ps(cols.invDepth(i) + px));
-                const __m256 r1 = rampZeroVecAvx2(d, vInvTintIn, vZero, vOne, vTwo, vThree);
-                const __m256 r2 = _mm256_sub_ps(vOne, rampVecAvx2(d, vTintOutA, vInvTintOut, vZero, vOne, vTwo, vThree));
-                const __m256 ta = _mm256_andnot_ps(aboveCmp, _mm256_mul_ps(_mm256_set1_ps(fold.tintAlpha), _mm256_mul_ps(r1, r2)));
-                r = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.tint[0]), r), ta, r);
-                g = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.tint[1]), g), ta, g);
-                b = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.tint[2]), b), ta, b);
-
-                const __m256 fall = _mm256_sub_ps(vOne, rampVecAvx2(d, vLitA, vInvLitFall, vZero, vOne, vTwo, vThree));
-                const __m256 la = _mm256_andnot_ps(aboveCmp, _mm256_mul_ps(_mm256_loadu_ps(cols.litGlow(i) + px), _mm256_mul_ps(fall, fall)));
-                r = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.lit[0]), r), la, r);
-                g = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.lit[1]), g), la, g);
-                b = _mm256_fmadd_ps(_mm256_sub_ps(_mm256_set1_ps(fold.lit[2]), b), la, b);
-
-                const __m256 absBelow = _mm256_andnot_ps(vSignMask, below);
-                const __m256 covRaw = _mm256_fnmadd_ps(absBelow, _mm256_loadu_ps(cols.slopeH(i) + px), vLipHalfH);
-                const __m256 cov = _mm256_min_ps(_mm256_max_ps(covRaw, vZero), vOne);
-                const __m256 ea = _mm256_mul_ps(_mm256_loadu_ps(cols.edge(i) + px), cov);
-                r = _mm256_fmadd_ps(_mm256_sub_ps(v255, r), ea, r);
-                g = _mm256_fmadd_ps(_mm256_sub_ps(v255, g), ea, g);
-                b = _mm256_fmadd_ps(_mm256_sub_ps(v255, b), ea, b);
-            }
-        }
-
-        __m256i h = _mm256_xor_si256(vXMul, vYHash);
-        vXMul = _mm256_add_epi32(vXMul, vXStep);
-        h = _mm256_mullo_epi32(_mm256_xor_si256(h, _mm256_srli_epi32(h, 15)), vMulC);
-        h = _mm256_and_si256(_mm256_xor_si256(h, _mm256_srli_epi32(h, 13)), vMask16);
-        const __m256 noise = _mm256_mul_ps(_mm256_cvtepi32_ps(h), vInv65536);
-
-        const __m256 bOut = _mm256_min_ps(_mm256_max_ps(_mm256_add_ps(b, noise), vZero), v255);
-        const __m256 gOut = _mm256_min_ps(_mm256_max_ps(_mm256_add_ps(g, noise), vZero), v255);
-        const __m256 rOut = _mm256_min_ps(_mm256_max_ps(_mm256_add_ps(r, noise), vZero), v255);
-
-        const __m256i ib = _mm256_cvttps_epi32(bOut);
-        const __m256i ig = _mm256_slli_epi32(_mm256_cvttps_epi32(gOut), 8);
-        const __m256i ir = _mm256_slli_epi32(_mm256_cvttps_epi32(rOut), 16);
-        const __m256i packed = _mm256_or_si256(_mm256_or_si256(ib, ig), _mm256_or_si256(ir, vAlphaFF));
-        _mm256_storeu_si256(reinterpret_cast<__m256i *>(out), packed);
-    }
-
-    if (simdEnd < regionW) {
-        shadeRowScalar(out, look, cols, simdEnd, regionW, xOffset, y, lipHalfH, poolDy2, yHash);
-    }
-}
-#endif
-
-void renderSilkRect(
-    std::span<uint8_t> bgra, int fullWidth, int fullHeight, int x0, int y0, int regionW, int regionH, int stride, bool light
-) {
-    if (fullWidth <= 0 || fullHeight <= 0 || regionW <= 0 || regionH <= 0 || x0 < 0 || y0 < 0 ||
-        x0 + regionW > fullWidth || y0 + regionH > fullHeight || stride < regionW * 4 ||
-        bgra.size() < size_t(stride) * size_t(regionH - 1) + size_t(regionW) * 4) {
-        return;
-    }
-
-    const Look &look = light ? kLight : kDark;
-    const float w = float(fullWidth), h = float(fullHeight), aspect = h / w;
-    const float invW = 1.0f / w, invH = 1.0f / h;
-    const float lipHalfH = (kLipWidth / 800.0f / 2.0f) * h + 0.5f;
-
-    Columns cols(regionW);
-    for (int px = 0; px < regionW; ++px) {
-        const size_t idx = size_t(px);
-        const float x = (float(x0 + px) + 0.5f) * invW;
-        cols.blendX()[idx] = 0.22f * x;
-        for (size_t p = 0; p < kPools; ++p) {
-            const Pool &pool = look.pools[p];
-            const float dx = (x - pool.x) / pool.radius;
-            cols.poolDx2(p)[idx] = 1.0f - dx * dx;
-        }
-        for (size_t i = 0; i < kFolds; ++i) {
-            const Curve &c = kCurves[i];
-            cols.lip(i)[idx] = lipAt(c, x);
-            const float depth = c.depth * (1.0f + c.twist * std::sin(x * 5.2f + c.phase * 1.7f));
-            cols.invDepth(i)[idx] = 1.0f / depth;
-            cols.litGlow(i)[idx] = look.folds[i].litAlpha * glowAt(c, x, look.ambient);
-            cols.edge(i)[idx] = look.edge * glowAt(c, x, 0.08f);
-            const float rise = (lipAt(c, x + 0.5f * invW) - lipAt(c, x - 0.5f * invW)) * h;
-            cols.slopeH(i)[idx] = h / std::sqrt(1.0f + rise * rise);
-        }
-    }
-
-#if OS_SHELL_HAS_X86_AVX2_DISPATCH
-    static const bool kUseAvx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
-#endif
-
-    const auto paint = [&](int from, int to) {
-        std::array<float, kPools> poolDy2;
-        for (int py = from; py < to; ++py) {
-            uint8_t *out = bgra.data() + size_t(py) * size_t(stride);
-            const float y = (float(y0 + py) + 0.5f) * invH;
-            for (size_t p = 0; p < kPools; ++p) {
-                const float dy = (y - look.pools[p].y) * aspect / look.pools[p].radius;
-                poolDy2[p] = dy * dy;
-            }
-            const uint32_t yHash = uint32_t(y0 + py) * 0x85EBCA77u;
-#if OS_SHELL_HAS_X86_AVX2_DISPATCH
-            if (kUseAvx2 && regionW >= 8) {
-                shadeRowAvx2(out, look, cols, regionW, x0, y, lipHalfH, poolDy2, yHash);
-                continue;
-            }
-#endif
-            shadeRowScalar(out, look, cols, 0, regionW, x0, y, lipHalfH, poolDy2, yHash);
-        }
-    };
-
-    // Parallel row striping only for large surfaces (>= 512px scale); tiny thumbnails run single-threaded
-    // without thread-spawn overhead. Workers finish before return so zero idle threads remain.
-    const bool parallelize = int64_t(regionW) * int64_t(regionH) >= 512 * 512 && regionH >= 64;
-    const int parts = parallelize ? std::max(1, int(std::min(4u, std::thread::hardware_concurrency()))) : 1;
-    if (parts <= 1) {
-        paint(0, regionH);
-        return;
-    }
+// Runs work(from, to) over the rows. The helpers are gone when it returns.
+template <class Work> void inStripes(int rows, bool parallel, const Work &work) {
+    const int parts = parallel ? std::clamp(int(std::thread::hardware_concurrency()), 1, 4) : 1;
     std::vector<std::jthread> helpers;
-    helpers.reserve(size_t(parts - 1));
-    for (int part = 1; part < parts; ++part) {
-        helpers.emplace_back(paint, regionH * part / parts, regionH * (part + 1) / parts);
-    }
-    paint(0, regionH / parts);
+    for (int part = 1; part < parts; ++part) helpers.emplace_back(work, rows * part / parts, rows * (part + 1) / parts);
+    work(0, rows / parts);
+}
+
+void renderSilkRect(std::span<uint8_t> bgra, int fullWidth, int fullHeight, int x0, int y0, int width, int height,
+                    int stride, bool light) {
+    if (fullWidth <= 0 || fullHeight <= 0 || width <= 0 || height <= 0 || x0 < 0 || y0 < 0 || x0 + width > fullWidth ||
+        y0 + height > fullHeight || stride < width * 4 ||
+        bgra.size() < size_t(stride) * size_t(height - 1) + size_t(width) * 4) return;
+
+    // No fold is narrower than a hundred pixels: the light is worked out on a coarse grid of the whole picture, so
+    // that every region of it agrees with the rest, and drawn through it as a smooth surface.
+    const int step = std::max(1, fullHeight / 300);
+    const int firstX = x0 / step - 1, firstY = y0 / step - 1;
+    const int columns = (x0 + width - 1) / step + 3 - firstX, rows = (y0 + height - 1) / step + 3 - firstY;
+    const bool parallel = int64_t(width) * height >= 512 * 512;
+    std::vector<float> grid(size_t(columns) * size_t(rows));
+    inStripes(rows, parallel, [&](int from, int to) {
+        for (int j = from; j < to; ++j) {
+            for (int i = 0; i < columns; ++i) {
+                grid[size_t(j) * size_t(columns) + size_t(i)] =
+                    greyAt(((firstX + i) * step + .5) / fullHeight, ((firstY + j) * step + .5) / fullHeight, light);
+            }
+        }
+    });
+
+    std::vector<std::array<float, 4>> weights;
+    for (int i = 0; i < step; ++i) weights.push_back(catmullRom(float(i) / float(step)));
+    inStripes(height, parallel, [&](int from, int to) {
+        std::vector<float> line(static_cast<size_t>(columns));
+        for (int row = from; row < to; ++row) {
+            const int y = y0 + row;
+            const auto &down = weights[size_t(y % step)];
+            const float *above = grid.data() + size_t(y / step - 1 - firstY) * size_t(columns);
+            for (size_t i = 0; i < line.size(); ++i) {
+                line[i] = 0;
+                for (size_t k = 0; k < 4; ++k) line[i] += down[k] * above[k * line.size() + i];
+            }
+            uint8_t *out = bgra.data() + size_t(row) * size_t(stride);
+            for (int x = x0; x < x0 + width; ++x, out += 4) {
+                const auto &across = weights[size_t(x % step)];
+                const float *at = line.data() + (x / step - 1 - firstX);
+                const float grey = across[0] * at[0] + across[1] * at[1] + across[2] * at[2] + across[3] * at[3];
+                // Half a step of noise breaks up the bands of the gradients. The same size gives the same picture.
+                const float dither = float(hash(x * 7 + 1, y * 13 + 5)) - .5f;
+                out[0] = out[1] = out[2] = uint8_t(std::clamp(grey * 255 + dither, 0.f, 255.f) + .5f);
+                out[3] = 255;
+            }
+        }
+    });
 }
 
 // Paints on demand: keeping 9 MB of pixels beside the ones on the GPU would be for nothing.

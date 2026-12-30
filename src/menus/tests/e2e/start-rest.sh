@@ -1,5 +1,5 @@
 echo "The start menu at rest: no frames and no wakeups in any view"
-. /tmp/e2e/start-places.sh
+. /tmp/e2e/common.sh
 say d "open start" .6; inject hold 42 20; sleep 11; still start "the pins" 3
 /tmp/bin/uiui-inject move $(at pin 2) sleep 5900 & resting=$!
 sleep 1.8; still start "a stationary pointer over an app" 3; wait "$resting"

@@ -31,7 +31,7 @@ struct Entry {
     Kind kind = Kind::App;
     std::string id; // app id, task id, window address; the result of a calculation; the agent's prompt
     std::string title, detail;
-    std::string icon; // the app whose icon stands for a window; a task's symbol
+    std::string icon; // the app whose icon stands for a window
     bool running = false; // a task
     bool operator==(const Entry &) const = default;
 };
@@ -39,28 +39,49 @@ struct Entry {
 Entry appEntry(const os_services::DesktopApp &app);
 // Up to `limit` apps by score, then the agent. Empty for an empty query.
 std::vector<Entry> startMenuResults(std::string_view query, const os_services::DesktopAppsService *apps, size_t limit);
-// The agent's work that is going on, the newest first in the title. Nothing when there is none.
-std::optional<Entry> runningTask(const std::vector<os_services::AgentTask> &tasks);
+// What the agent is at, the newest first, and then what it finished within the last hour. `running` tells them apart.
+std::vector<Entry> agentRows(const std::vector<os_services::AgentTask> &tasks, int64_t nowMs, size_t limit = 2);
 // A calculation, up to 5 windows, up to 7 apps, then the agent. For an empty query the open windows, the one used
 // before this one first: Return goes back to it.
 std::vector<Entry> launcherResults(
     std::string_view query, const std::vector<os_services::HyprWindow> &windows,
     const os_services::DesktopAppsService *apps
 );
+
 // ---- Start menu ----
 
-// One generous glass sheet: floating pill search bar + quick actions, 6-column pinned apps, and all apps below.
-inline constexpr size_t kStartColumns = 6, kStartResults = 6;
-inline constexpr double kStartPad = 10, kStartGap = 8;
-inline constexpr double kAppTile = 98, kAppTileHeight = 94;
-inline constexpr double kStartWidth = 2 * kStartPad + kStartColumns * kAppTile + (kStartColumns - 1) * kStartGap; // 648
-inline constexpr double kStartField = 64, kStartFoot = 48, kStartCard = 452, kStartHeight = kStartCard + kStartFoot;
-// As tall as what was found, which never scrolls
-double startResultsHeight(size_t apps);
+// One sheet, 620 wide: a heading with one button, a page of apps and of what the agent does, and at the foot, right
+// above the bar the pointer came from, the field and three round buttons.
+inline constexpr size_t kStartColumns = 6, kStartResults = 5;
+inline constexpr double kStartWidth = 620, kStartPad = 28, kStartHeight = 500;
+inline constexpr double kStartPageTop = 72;              // where the first line of apps begins
+inline constexpr double kStartField = 44;                // and the buttons beside it
+inline constexpr double kStartFoot = kStartPad + kStartField + 25; // what the page leaves free below it
+inline constexpr double kAppTile = (kStartWidth - 2 * kStartPad) / double(kStartColumns), kAppTileHeight = 94;
+inline constexpr double kStartRow = 52, kStartSectionTitle = 25, kStartSectionGap = 14;
+
+// From the left end of a screen this wide to the sheet: 124 on 1280, and never nearer than 8
+constexpr int32_t startLeft(int32_t screen) { return screen / 2 - 516 > 8 ? screen / 2 - 516 : 8; }
+
+enum class StartSection { Pinned, All, Task, Found, Agent };
+constexpr size_t columnsOf(StartSection section) {
+    return section == StartSection::Pinned || section == StartSection::All ? kStartColumns : 1;
+}
+struct StartGroup {
+    StartSection section;
+    size_t count;
+    bool operator==(const StartGroup &) const = default;
+};
+// Where the item is on the page, across all groups; an empty one when there is none
+uiui::wayland::Rect startItem(const std::vector<StartGroup> &groups, size_t index);
+// Of everything on the page
+double startPageHeight(const std::vector<StartGroup> &groups);
+// The sheet around the pins and the agent's work: as tall as they are, and no taller than `most`
+double startHeight(const std::vector<StartGroup> &groups, double most);
 
 enum class Direction { Up, Down, Left, Right };
-// Through sections of a grid, each of which starts a new row: left and right in reading order, up and down in the column
-std::optional<size_t> gridStep(const std::vector<size_t> &sections, size_t columns, size_t from, Direction direction);
+// Each group starts a new row: left and right in reading order, up and down in the column
+std::optional<size_t> gridStep(const std::vector<StartGroup> &groups, size_t from, Direction direction);
 
 // ---- Control center ----
 
@@ -71,16 +92,15 @@ struct Connection {
     bool available = true;
     bool operator==(const Connection &) const = default;
 };
-enum ConnectionIndex { Wifi, Bluetooth, Inbox, kConnections };
+enum ConnectionIndex { Wifi, Bluetooth, Quiet, kConnections };
 
+// "우리집 5G"; "버즈3 프로, 82%"; "꺼짐, 알림 3개"
 std::array<Connection, kConnections> connections(
-    const os_services::NetworkState &network, const os_services::BluetoothState &bluetooth, bool dnd,
-    const std::vector<os_services::Notification> &history
+    const os_services::NetworkState &network, const os_services::BluetoothState &bluetooth, bool dnd, size_t notices
 );
 const char *volumeSymbol(double volume, bool muted);
-const char *batterySymbol(const os_services::BatteryState &battery);
-// "12.4W · 3시간 5분"
-std::string batteryDetail(const os_services::BatteryState &battery);
+// "5시간 12분 남음", "완충까지 40분"
+std::string batteryTime(const os_services::BatteryState &battery);
 
 struct DetailRow {
     std::string id; // SSID, address or sink
@@ -102,50 +122,26 @@ std::vector<PowerProfile> powerProfiles(const os_services::PowerProfileState &pr
 // From `pactl -f json list sinks` and `pactl get-default-sink`
 std::vector<DetailRow> audioRows(std::string_view sinksJson, std::string_view defaultSink);
 
-// Where the values from 0 to 1 are along a fader
-struct FaderScale {
-    double start, length;
-    double position(double value) const;
-    double valueAt(double x) const;
+// One sheet, 360 wide. What the machine has nothing to say on gives its room back.
+inline constexpr double kControlWidth = 360, kControlPad = 24;
+struct ControlParts {
+    bool battery = true, notices = true, brightness = true, volume = true, profiles = true, media = true;
 };
-
-// One unified Bento glass sheet: header strip, 2x2 tactile Bento tiles, lush pill sliders, collapsible Now Playing
-// well, and a calm Notifications summary pill. Sub-pages transition smoothly in-place inside the exact same sheet.
-struct ControlRows {
-    double header;
-    double bentoRow1, bentoRow2;
-    double brightness, volume;
-    double media;
-    double inbox;
-    double height;
+// Where each line begins; one that is not there is where it would be
+struct ControlLayout {
+    double header, charge, wifi, bluetooth, quiet, brightness, volume, profiles, media, position, height;
 };
-inline constexpr double kControlWidth = 372, kControlHeight = 468;
-inline constexpr double kControlHeader = 36, kBentoHeight = 64, kFaderRow = 40, kMediaRow = 68, kInboxPill = 48;
-inline constexpr double kGroupGap = 16;
-inline constexpr double kPageHeader = 52; // 10 + 32 + 10
-inline constexpr double kDetailRow = 44, kInboxRow = 60;
-ControlRows controlRows(bool media);
-// As tall as its rows. Half of one says that there are more.
-double pageHeight(size_t rows, double row);
-
-// ---- Toasts ----
-
-inline constexpr double kCardGap = 8;
-
-// One below the other, from the top
-std::vector<uiui::wayland::Rect> toastRects(const std::vector<double> &heights, double width);
+ControlLayout controlLayout(const ControlParts &parts);
 
 // ---- Placement ----
 
-// Moves a panel of panels:: to the edge the bar is on. A bar at the top is what panels:: assumes.
 // What a surface has to leave free for the bar by itself. A bar that hides reserves nothing, and still comes up
 // whenever a popup opens. One that stays has its zone, which already keeps other surfaces away: 0.
 int32_t barClearance(const os_services::BarPrefs &prefs);
 // Moves a surface that is anchored to the bar's edge out of the bar's way
 uiui::wayland::LayerConfig clearOfBar(uiui::wayland::LayerConfig config, const os_services::BarPrefs &prefs);
-// A gap away from the bar: at the middle of its edge, or at the end where the clock is
-uiui::wayland::LayerConfig besideBar(
-    uiui::wayland::LayerConfig config, const os_services::BarPrefs &prefs, bool centered
-);
+// 8 from the bar and 8 from the end of the screen: at the bar's start (left, or up), or at its end where the clock is
+enum class BarEnd { Start, End };
+uiui::wayland::LayerConfig besideBar(uiui::wayland::LayerConfig config, const os_services::BarPrefs &prefs, BarEnd end);
 
 } // namespace os_shell::menus

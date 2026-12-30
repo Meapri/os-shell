@@ -11,14 +11,16 @@
 namespace os_shell {
 using namespace agent;
 using namespace uiui;
+using Style = ButtonConfiguration::Style;
 
 namespace {
-constexpr double kWidth = 584, kTallest = 520;
-constexpr double kEdge = 24, kText = 56;
-constexpr double kInset = InkButton::kInset;
-constexpr double kEditorTop = 12, kEditor = 56;
-constexpr double kTools = 72, kRow = 40;
-constexpr double kBottom = 12;
+constexpr double kWidth = 404, kIn = kWidth - 2 * kPad;
+constexpr double kAnswered = 500, kTallest = 640; // with an answer on it, and at most
+constexpr double kPage = 70;                      // where what scrolls begins
+constexpr double kRow = 44;
+constexpr double kEngine = 76;
+// From the middle of the screen: over the bar's agent button, next to where the Start menu ends.
+constexpr int kFromMiddle = 112;
 
 struct Source {
     const char *title;
@@ -32,42 +34,36 @@ constexpr std::array sources{
     Source{"클립보드", "doc.on.clipboard", &ContextFlags::clipboard},
     Source{"화면", "display", &ContextFlags::screenshot},
 };
-
-enum class Menu { None, Sources, Engines };
 } // namespace
 
 struct QuickAgentPanel::Impl final : PanelSurface {
-    explicit Impl(ShellContext &context) : PanelSurface(context, {}) {}
+    explicit Impl(ShellContext &context) : PanelSurface(context) {}
     Snapshot snapshot() const;
 
     ContextFlags context;
     std::string engine;
     bool deep = false, restore = false, engineChosen = false;
-    Menu menu = Menu::None;
+    bool choosing = false; // what goes along and who answers, in place of the conversation
     std::vector<std::string> engineIds;
     // What went along with the question on screen. Turning a source on sends nothing by itself.
     std::string sent, sentWith;
-    double listHeight = 0;
 
-    ButtonPtr add, engineButton, deepButton, copy, openHub, blank;
-    std::array<ButtonPtr, sources.size()> sourceRows, removers;
-    std::array<TextPtr, sources.size()> names, details;
-    std::vector<ButtonPtr> engineRows;
-    ViewPtr sourceMenu, engineMenu, list, conversation, noticeRow;
-    TextPtr question, share, status, info;
-    IconPtr state, noticeIcon;
-    std::shared_ptr<TranscriptView> transcript;
+    std::shared_ptr<Segments> lanes, engines;
+    ButtonPtr blank, add, copy, openHub;
+    std::shared_ptr<TranscriptView> page;
+    LabelPtr question, source, status;
+    ViewPtr options;
+    LabelPtr windowName, engineTitle;
+    std::array<std::shared_ptr<Switch>, sources.size()> switches;
 
     void open(const std::string &initial) {
         const auto output = outputSize();
-        const int top = int(std::lround(output.height * .2));
-        const int tallest = std::max(240, std::min(int(kTallest), output.height - top - 24 - 48));
-        auto config = wayland::panels::quickAgent({int(kWidth), tallest});
-        config.margins.top = top;
-        if (!prepare(config)) return;
+        const int tallest = std::max(320, std::min(int(kTallest), output.height - kAboveBar - kEdge));
+        const int left = std::max(kEdge, std::min(output.width / 2 + kFromMiddle, output.width - int(kWidth) - kEdge));
+        if (!prepare(wayland::panels::quickAgent({int(kWidth), tallest}), left)) return;
         if (!visible() || !initial.empty()) {
             if (!restore || !initial.empty()) taskId.clear();
-            menu = Menu::None;
+            choosing = false;
             if (!initial.empty() || !restore) setDraft(initial);
         }
         show();
@@ -76,56 +72,56 @@ struct QuickAgentPanel::Impl final : PanelSurface {
     void closing() override { restore = asking || (task() && task()->running()); }
 
     void build() override {
-        placeEditor(sheet, {kEdge, kEditorTop, kWidth - 2 * kEdge, kEditor});
-        add = place(sheet, InkButton::create({}, [this] { toggleMenu(Menu::Sources); }), {});
-        engineButton = place(sheet, InkButton::create({}, [this] { toggleMenu(Menu::Engines); }), {});
-        deepButton = place(sheet, InkButton::create({}, [this] {
-            deep = !deep;
+        lanes = place(sheet, Segments::create([this](size_t index) {
+            deep = index == 1;
             refresh();
-        }), {});
+        }), {kPad, kTop, 160, kControl});
+        lanes->setTitles({"빠르게", "깊게"});
+        lanes->setSelectedSegmentIndex(0);
+        blank = place(sheet, makeButton(Style::Gray, {}, "square.and.pencil", kControl, [this] { newQuestion(); }),
+                      {kWidth - kPad - kControl, kTop, kControl, kControl});
+        add = place(sheet, makeButton(Style::Gray, {}, "plus", kComposer, [this] { choose(!choosing); }));
 
-        sourceMenu = place(sheet, std::make_shared<View>(), {0, kTools + kRow, kWidth, kRow * sources.size()});
-        list = place(sheet, std::make_shared<View>(), {0, kTools + kRow, kWidth, kRow});
-        for (size_t i = 0; i < sources.size(); ++i) {
-            sourceRows[i] = place(sourceMenu, InkButton::create({}, [this, i] { toggle(i); }),
-                                  {kEdge - kInset, kRow * double(i), kWidth - 2 * (kEdge - kInset), kRow});
-            details[i] = place(sourceMenu, InkText::create(font(14), ink::sub()), {200, kRow * double(i), 312, kRow});
-            details[i]->setTextAlignment(TextAlignment::Right);
-            names[i] = place(list, InkText::create(font(14), ink::primary(), sources[i].title), {});
-            removers[i] = place(list, InkButton::create({.icon = "xmark", .color = ink::sub(), .iconSize = 12},
-                                                        [this, i] { toggle(i); }), {});
+        page = TranscriptView::create();
+        sheet->addSubview(page->view());
+        question = place(page->header(), makeLabel(font(20, FontWeight::Semibold)));
+        question->setNumberOfLines(3);
+        source = place(page->header(), makeLabel(font(13), ink::sub()));
+        copy = place(page->footer(), makeButton(Style::Gray, "복사", {}, kAction, [this] { copyAnswer(); }), {0, 0, 76, kAction});
+        openHub = place(page->footer(), makeButton(Style::Gray, "작업에서 열기", {}, kAction, [this] { goToHub(); }));
+        page->footer()->addSubview(spinner);
+        spinner->setFrame({0, (kAction - 20) / 2, 20, 20});
+        status = place(page->footer(), makeLabel(font(13), ink::sub()), {30, (kAction - 17) / 2, kIn - 124 - 38, 17});
+        buildOptions();
+    }
+
+    void buildOptions() {
+        options = place(sheet, std::make_shared<View>(), {kPad, kPage + 12, kIn, 0});
+        place(options, makeLabel(font(15, FontWeight::Semibold), ink::primary(), "함께 보내기"), {0, 0, kIn, 20});
+        double y = 28;
+        for (size_t i = 0; i < sources.size(); ++i, y += kRow) {
+            const auto icon = place(options, makeIcon(sources[i].icon, 16));
+            placeIcon(icon, {0, y, 20, kRow});
+            const auto name = place(options, makeLabel(font(15), ink::primary(), sources[i].title),
+                                    {32, y + 12, kIn - 32 - 63 - 12, 20});
+            if (i == 0) windowName = name;
+            switches[i] = place(options, makeSwitch([this, i](bool on) {
+                context.*sources[i].value = on;
+                refresh();
+            }), {kIn - 63, y + (kRow - 28) / 2, 63, 28});
         }
-        engineMenu = place(sheet, std::make_shared<View>(), {0, kTools + kRow, kWidth, kRow});
-
-        noticeRow = place(sheet, std::make_shared<View>(), {0, 0, kWidth, kRow});
-        noticeIcon = place(noticeRow, InkIcon::create({}, 16, ink::wait()), {kEdge, 10, 20, 20});
-        info = place(noticeRow, InkText::create(font(14), ink::primary()), {kText, 0, kWidth - kText - kEdge, kRow});
-
-        conversation = place(sheet, std::make_shared<View>(), {0, 0, kWidth, 100});
-        question = place(conversation, InkText::create(font(16, FontWeight::Semibold), ink::primary()), {});
-        share = place(conversation, InkText::create(font(13), ink::sub()), {});
-        share->setTextAlignment(TextAlignment::Right);
-        state = place(conversation, InkIcon::create({}, 16, ink::primary()), {kEdge, 34, 20, 20});
-        place(conversation, spinner, {kEdge, 34, 20, 20});
-        status = place(conversation, InkText::create(font(14), ink::sub()), {});
-        const auto action = [this](const char *title, Action perform) {
-            return place(conversation, InkButton::create({.title = title, .color = ink::point()}, std::move(perform)), {});
-        };
-        copy = action("복사", [this] { copyAnswer(); });
-        blank = action("새 질문", [this] { newQuestion(); });
-        openHub = action("작업에서 열기", [this] { goToHub(); });
-        transcript = TranscriptView::create();
-        conversation->addSubview(transcript->view());
+        engineTitle = place(options, makeLabel(font(15, FontWeight::Semibold), ink::primary(), "엔진"), {0, y + 19, 60, 20});
+        engines = place(options, Segments::create([this](size_t index) {
+            if (index >= engineIds.size()) return;
+            engine = engineIds[index];
+            engineChosen = true;
+            refresh();
+        }), {0, kOptions - kControl, 0, kControl});
     }
+    static constexpr double kOptions = 28 + kRow * sources.size() + 12 + kControl;
 
-    void toggleMenu(Menu wanted) {
-        menu = menu == wanted ? Menu::None : wanted;
-        refresh();
-    }
-
-    void toggle(size_t i) {
-        auto &flag = context.*sources[i].value;
-        flag = !flag;
+    void choose(bool open) {
+        choosing = open;
         refresh();
     }
 
@@ -145,75 +141,42 @@ struct QuickAgentPanel::Impl final : PanelSurface {
         if (!ids.empty() && std::ranges::find(ids, engine) == ids.end()) engine = ids.front();
         if (ids != engineIds) {
             engineIds = std::move(ids);
-            for (const auto &row : engineRows) row->removeFromSuperview();
-            engineRows.clear();
-            for (size_t i = 0; i < engineIds.size(); ++i) {
-                engineRows.push_back(place(engineMenu, InkButton::create({}, [this, id = engineIds[i]] {
-                    engine = id;
-                    engineChosen = true;
-                    menu = Menu::None;
-                    refresh();
-                }), {kEdge - kInset, kRow * double(i), kWidth - 2 * (kEdge - kInset), kRow}));
-            }
-            engineMenu->setFrame({0, kTools + kRow, kWidth, kRow * double(engineIds.size())});
+            std::vector<std::string> names;
+            for (const auto &id : engineIds) names.push_back(engineName(id));
+            const double wide = std::min(kIn - 60, kEngine * double(names.size()));
+            engines->setFrame({kIn - wide, kOptions - kControl, wide, kControl});
+            engines->setTitles(names);
         }
+        const bool several = engineIds.size() > 1;
+        engines->setHidden(!several);
+        engineTitle->setHidden(!several);
+        const auto at = std::ranges::find(engineIds, engine);
+        if (several && at != engineIds.end() && engines->selectedSegmentIndex() != size_t(at - engineIds.begin()))
+            engines->setSelectedSegmentIndex(size_t(at - engineIds.begin()));
     }
 
-    // The line of tools under the editor, and the menu it opened.
-    void layoutTools() {
-        const auto trailing = [&](Menu which) { return menu == which ? "chevron.up" : "chevron.down"; };
-        add->setLook({.title = "추가", .icon = "plus", .trailing = trailing(Menu::Sources), .size = 15, .titleX = 32});
-        add->setFrame({kEdge - kInset, kTools, add->fittingWidth(), kRow});
-        deepButton->setLook({.title = "깊이 생각하기", .icon = deep ? "checkmark.circle.fill" : "circle",
-                             .color = deep ? ink::point() : ink::primary(), .size = 15, .strong = deep});
-        // The room of the bolder title, so that the engine beside it stays where it is.
-        const double deepWidth = deepButton->fittingWidth() + (deep ? 0 : 3);
-        deepButton->setFrame({kWidth - kEdge + kInset - deepWidth, kTools, deepWidth, kRow});
-        engineButton->setHidden(engineIds.empty());
-        engineButton->setLook({.title = engineName(engine), .trailing = trailing(Menu::Engines), .size = 15});
-        const double engineWidth = engineButton->fittingWidth();
-        engineButton->setFrame({kWidth - kEdge + kInset - deepWidth - 8 - engineWidth, kTools, engineWidth, kRow});
-
-        const auto *hypr = ctx.services.hypr;
-        const auto *window = hypr ? hypr->activeWindow() : nullptr;
-        double x = kText, line = 0;
-        for (size_t i = 0; i < sources.size(); ++i) {
-            const bool on = context.*sources[i].value;
-            sourceRows[i]->setLook({.title = sources[i].title, .icon = sources[i].icon, .trailing = on ? "checkmark" : "",
-                                    .size = 15, .strong = on, .spread = true, .titleX = 32});
-            details[i]->setText(i == 0 ? window ? oneLine(window->title) : "열린 창이 없습니다" : "");
-            details[i]->setFrame({200, kRow * double(i), kWidth - kEdge - 200 - (on ? 32 : 0), kRow});
-            names[i]->setHidden(!on);
-            removers[i]->setHidden(!on);
-            if (!on) continue;
-            const double name = std::ceil(names[i]->textWidth());
-            if (x + name + kRow > kWidth - kEdge) {
-                x = kText;
-                line += kRow;
-            }
-            names[i]->setFrame({x, line, name, kRow});
-            removers[i]->setFrame({x + name - 2, line, kRow, kRow});
-            x += name + kRow + 8;
-        }
-        for (size_t i = 0; i < engineRows.size(); ++i) {
-            const bool on = engineIds[i] == engine;
-            engineRows[i]->setLook({.title = engineName(engineIds[i]), .trailing = on ? "checkmark" : "", .size = 15,
-                                    .strong = on, .spread = true});
-        }
-        listHeight = context == ContextFlags{false, false, false, false} ? 0 : line + kRow;
-        list->setFrame({0, kTools + kRow, kWidth, listHeight});
+    // "현재 창: kitty"
+    std::string currentWindow() const {
+        const auto *window = ctx.services.hypr ? ctx.services.hypr->activeWindow() : nullptr;
+        if (!window) return "현재 창";
+        std::string name = window->appClass;
+        if (ctx.services.apps)
+            if (const auto *app = ctx.services.apps->forWindowClass(window->appClass)) name = app->name;
+        return "현재 창: " + oneLine(name.empty() ? window->title : name);
     }
 
     std::string shared() const {
         std::string names;
-        for (const auto &source : sources)
-            if (context.*source.value) names += (names.empty() ? "" : ", ") + std::string(source.title);
+        for (const auto &source : sources) {
+            if (!(context.*source.value)) continue;
+            names += (names.empty() ? "" : ", ") + (source.value == &ContextFlags::window ? currentWindow() : source.title);
+        }
         return names;
     }
 
     void newQuestion() {
         taskId.clear();
-        restore = false;
+        restore = choosing = false;
         clearNotice();
         setDraft({});
         refresh();
@@ -227,113 +190,112 @@ struct QuickAgentPanel::Impl final : PanelSurface {
     void submit() override {
         const auto text = field->displayText();
         if (os_services::trim(text).empty()) return;
-        menu = Menu::None;
-        sentWith = shared();
-        sent = text;
+        choosing = false;
+        if (online()) {
+            sentWith = shared();
+            sent = text;
+        }
         ask(makeAsk(text, engine, deep, followUpSession(task(), engine), context));
         refresh();
     }
 
     bool key(const wayland::KeyInput &event) override {
-        if (event.keysym == XKB_KEY_Escape && menu != Menu::None && field->preedit().empty()) {
-            toggleMenu(menu);
+        if (event.keysym == XKB_KEY_Escape && choosing && field->preedit().empty()) {
+            choose(false);
             return true;
         }
-        if (menu == Menu::None && task() && (event.keysym == XKB_KEY_Page_Up || event.keysym == XKB_KEY_Page_Down)) {
-            transcript->page(event.keysym == XKB_KEY_Page_Down ? 1 : -1);
+        if (!choosing && task() && (event.keysym == XKB_KEY_Page_Up || event.keysym == XKB_KEY_Page_Down)) {
+            page->page(event.keysym == XKB_KEY_Page_Down ? 1 : -1);
             return true;
         }
         return false;
     }
 
-    // One sentence, and only while something is wrong or was just done.
-    double layoutNotice(double y) {
-        std::string message = notice;
-        std::string icon = "info.circle";
-        if (message.empty() && !online()) {
-            message = "에이전트에 연결하고 있습니다. 질문은 여기에 그대로 둡니다.";
-            icon = "wifi.slash";
-        } else if (message.empty() && service && !service->status().configError.empty()) {
-            message = service->status().configError;
-            icon = "exclamationmark.triangle";
-        }
-        noticeRow->setHidden(message.empty());
-        if (message.empty()) return y;
-        info->setText(message);
-        noticeIcon->setSymbol(icon);
-        noticeRow->setFrame({0, y, kWidth, kRow});
-        return y + kRow;
+    // One sentence, and only while something is wrong.
+    std::string trouble(bool copyShown) const {
+        if (!notice.empty()) return copied() && copyShown ? "" : notice;
+        if (!online()) return "에이전트에 연결하고 있습니다";
+        return service->status().configError;
     }
 
-    double layoutConversation(const os_services::AgentTask &current, double y) {
-        const bool running = current.running();
-        const bool failed = current.status == "error";
-        const auto &answer = answerText(current);
-        question->setText(oneLine(current.prompt));
-        const bool ours = !sentWith.empty() && oneLine(sent) == question->text();
-        share->setText(ours ? sentWith + " 보냄" : "");
-        const double shareWidth = ours ? std::ceil(share->textWidth()) + 1 : 0;
-        share->setFrame({kWidth - kEdge - shareWidth, 0, shareWidth, 26});
-        question->setFrame({kEdge, 0, kWidth - 2 * kEdge - (ours ? shareWidth + 24 : 0), 24});
+    double layoutHeader(const std::string &title, const std::string &about) {
+        question->setText(title);
+        source->setText(about);
+        const double height = std::max(26., heightOf(question, kIn));
+        question->setFrame({0, 0, kIn, height});
+        source->setFrame({0, height + 3, kIn, 17});
+        return height + (about.empty() ? 0 : 20);
+    }
 
-        double x = kWidth - kEdge + kInset;
-        const auto trail = [&](const ButtonPtr &button, bool shown) {
-            button->setHidden(!shown);
-            if (!shown) return;
-            const double w = button->fittingWidth();
-            x -= w;
-            button->setFrame({x, 24, w, kRow});
-        };
-        trail(openHub, true);
-        trail(blank, !running);
-        trail(copy, !running && !answer.empty());
-        state->setHidden(running);
-        state->setSymbol(failed ? "exclamationmark.circle" : current.status == "cancelled" ? "minus.circle" : "checkmark");
-        state->setColor(failed ? ink::danger() : ink::primary());
-        status->setText(running ? progress(current, wallClockMs())
-                                : statusLabel(current) + " · " + duration(current.finishedAtMs - current.createdAtMs));
-        status->setTextColor(failed ? ink::danger() : ink::sub());
-        status->setFrame({kText, 24, x - kText - 8, kRow});
+    double layoutFooter(const os_services::AgentTask *current) {
+        const bool running = current && current->running();
+        const bool copies = current && !running && !answerText(*current).empty();
+        page->footer()->setHidden(!current);
+        copy->setHidden(!copies);
+        setTitle(copy, copied() ? "복사됨" : "복사");
+        status->setHidden(!running);
+        if (running) status->setText(progress(*current, wallClockMs()));
+        openHub->setFrame({running ? kIn - 124 : copies ? 84 : 0, 0, 124, kAction});
+        setBusy(spinner, running && !choosing && visible());
+        return current ? kAction : 0;
+    }
 
-        std::string text = answer;
-        if (!current.error.empty()) text += (text.empty() ? "" : "\n\n") + current.error;
-        if (text.empty() && !running) text = current.status == "cancelled" ? "작업을 멈췄습니다." : "응답이 비어 있습니다.";
-        transcript->view()->setHidden(text.empty());
-        if (text.empty()) {
-            conversation->setFrame({0, y, kWidth, 64});
-            return y + 64;
+    void layoutOptions() {
+        windowName->setText(currentWindow());
+        for (size_t i = 0; i < sources.size(); ++i) {
+            const bool on = context.*sources[i].value;
+            if (switches[i]->isOn() != on) switches[i]->setOn(on);
         }
-        constexpr double top = 24 + kRow + 14; // 24 from the letters above
-        const double room = maxHeight - y - top - kEdge;
-        const auto present = [&](double height) {
-            transcript->present(taskId, text, {kEdge, top, kWidth - kEdge - 8, height});
-            return std::clamp(std::ceil(transcript->height()), 24., std::max(24., room));
-        };
-        double height = std::clamp(std::ceil(transcript->height()), 24., std::max(24., room));
-        if (const double wanted = present(height); wanted != height) height = present(wanted);
-        conversation->setFrame({0, y, kWidth, top + height});
-        return y + top + height + kEdge - kBottom;
     }
 
     void refresh() override {
         syncEngines();
-        layoutTools();
         const auto *current = task();
-        const bool talks = current && menu == Menu::None;
-        const bool changed = conversation->isHidden() == talks || sourceMenu->isHidden() == (menu == Menu::Sources) ||
-                             engineMenu->isHidden() == (menu == Menu::Engines);
-        sourceMenu->setHidden(menu != Menu::Sources);
-        engineMenu->setHidden(menu != Menu::Engines);
-        list->setHidden(menu != Menu::None);
-        conversation->setHidden(!talks);
-        setHint(current ? "이어서 질문하세요" : "무엇을 도와드릴까요?");
-        double y = kTools + kRow;
-        y += menu == Menu::Sources ? kRow * double(sources.size())
-             : menu == Menu::Engines ? kRow * double(engineIds.size()) : listHeight;
-        y = layoutNotice(y);
-        if (talks) y = layoutConversation(*current, y + 8);
-        setBusy(spinner, talks && current->running() && visible());
-        resizeSheet(y + kBottom, changed);
+        const bool changed = options->isHidden() == choosing || page->view()->isHidden() != choosing;
+        if (options->isHidden() == choosing) setIcon(add, choosing ? "xmark" : "plus", kComposer);
+        options->setHidden(!choosing);
+        page->view()->setHidden(choosing);
+        const size_t lane = deep ? 1 : 0;
+        if (lanes->selectedSegmentIndex() != lane) lanes->setSelectedSegmentIndex(lane);
+        setHint(current ? "이어서 질문하세요" : "질문을 입력하세요");
+
+        std::string text;
+        TranscriptView::Heights around;
+        if (current) {
+            const auto prompt = oneLine(current->prompt);
+            const bool ours = !sentWith.empty() && oneLine(sent) == prompt;
+            around.header = layoutHeader(prompt, ours ? sentWith : taskDetail(*current, wallClockMs()));
+            text = answerText(*current);
+            if (!current->error.empty()) text += (text.empty() ? "" : "\n\n") + current->error;
+            if (text.empty() && !current->running())
+                text = current->status == "cancelled" ? "작업을 멈췄습니다." : "응답이 비어 있습니다.";
+        } else {
+            around.header = layoutHeader("무엇을 도와드릴까요?", shared());
+        }
+        around.footer = layoutFooter(current);
+        if (choosing) layoutOptions();
+
+        const auto message = trouble(!choosing && !copy->isHidden());
+        const double foot = kPad + kComposer;
+        const double extra = message.empty() ? 0 : 29;
+        const auto fill = [&](double height) {
+            page->present(taskId, text, {kPad, kPage, kIn, height - kPage - extra - 12 - foot}, around);
+        };
+        // What is needed is known once the text is measured.
+        if (page->view()->bounds().size.width < 1) fill(maxHeight);
+        double height = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            height = kPage + (choosing ? 12 + kOptions + 12 : page->contentHeight()) + 12 + extra + foot;
+            if (current) height = std::max(height, kAnswered);
+            height = std::min(maxHeight, std::ceil(height));
+            fill(height);
+        }
+        options->setFrame({kPad, kPage + 12, kIn, kOptions});
+        const double y = height - foot;
+        placeNotice(message, kPad, y - 12, kIn);
+        add->setFrame({kPad, y, kComposer, kComposer});
+        placeComposer(kPad + kComposer + kEdge, y, kIn - kComposer - kEdge);
+        resizeSheet(height, changed);
     }
 };
 

@@ -6,6 +6,7 @@
 #include "os_services/screencopy_service.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -70,6 +71,8 @@ std::string statusLabel(const os_services::AgentTask &task);
 std::string activity(const os_services::AgentTask &task);
 // The same in a few words, with the seconds since it began: what somebody who waits wants to know.
 std::string progress(const os_services::AgentTask &task, int64_t nowMs);
+// A task in the list: who works on it, and since when or how it ended.
+std::string taskDetail(const os_services::AgentTask &task, int64_t nowMs);
 std::string relativeTime(int64_t thenMs, int64_t nowMs);
 std::string duration(int64_t milliseconds);
 int64_t wallClockMs();
@@ -134,5 +137,19 @@ struct TextBlock {
 
 // `inCode` carries the state of a ``` fence from line to line. A fence itself gives no block.
 bool parseLine(std::string_view line, bool &inCode, TextBlock &block);
+
+// A listing between two fences as it is read. In a diff, a hunk's header tells where its lines are in the file.
+struct Listing {
+    bool diff = false;
+    int line = 0;      // of the next one, 0 if unknown
+    size_t digits = 0; // of the longest number in the hunk
+};
+struct CodeLine {
+    std::string number, sign, text;
+    bool operator==(const CodeLine &) const = default;
+};
+Listing openListing(std::string_view fence);
+// Nothing for a line that only describes the diff.
+std::optional<CodeLine> readCode(std::string_view line, Listing &listing);
 
 } // namespace os_shell::agent

@@ -8,8 +8,8 @@
 
 namespace os_shell::agent {
 
-// Both panels are one sheet of glass with this lifetime. Closed it holds no swapchain and no subscriptions,
-// and one that has never opened owns no views.
+// Both panels are one sheet of Regular glass that stands on the bar, with this lifetime. Closed it holds no
+// swapchain and no subscriptions, and one that has never opened owns no views.
 class PanelSurface {
     public:
     virtual ~PanelSurface();
@@ -20,16 +20,12 @@ class PanelSurface {
     bool onScreen() const { return host_ && host_->surface().isMapped(); }
     uint64_t presents() const;
 
-    // How the sheet looks and comes in. Its content starts `travel` points off and the glass itself stays put.
-    struct Style {
-        double radius = 32;
-        double fieldSize = 18;
-        double enter = .16, leave = .11;
-        double travel = -6;
-    };
+    static constexpr int kEdge = 8;        // to the edges of the screen, and to the bar
+    static constexpr int kAboveBar = 64;   // the bar with that space above and below it
+    static constexpr double kRadius = 32;
 
     protected:
-    PanelSurface(ShellContext &context, Style style);
+    explicit PanelSurface(ShellContext &context);
     virtual void build() = 0;
     virtual void refresh() = 0;
     virtual void opened() {}
@@ -37,14 +33,16 @@ class PanelSurface {
     virtual bool key(const uiui::wayland::KeyInput &) { return false; }
     virtual void submit() = 0;
 
-    bool prepare(uiui::wayland::LayerConfig config);
+    // `config` places the sheet's glass; `left` its left edge, without one it is centered.
+    bool prepare(uiui::wayland::LayerConfig config, std::optional<int> left = {});
     void show();
     void update();
     void transfer(Action openOther);
+    // Grows from the bar upward.
     void resizeSheet(double height, bool animate = false);
     void setDraft(const std::string &text);
-    // Places the field, its hint and the send button in an editor row of `parent`.
-    void placeEditor(const ViewPtr &parent, ipr::Rect frame);
+    // The field and the send button at the foot of the sheet, from `x` on.
+    void placeComposer(double x, double y, double width);
     void setHint(const std::string &text);
     // The output's size in points.
     uiui::wayland::Size outputSize() const;
@@ -53,6 +51,10 @@ class PanelSurface {
     void copyAnswer();
     void notify(std::string message);
     void clearNotice();
+    // The answer was just copied: its button says so.
+    bool copied() const;
+    // The line above the composer, shown only while something is wrong. Returns the height it takes.
+    double placeNotice(const std::string &message, double x, double bottom, double width);
     void loadAnswer();
     const os_services::AgentTask *task() const;
     bool online() const { return service && service->online(); }
@@ -75,16 +77,13 @@ class PanelSurface {
     std::shared_ptr<uiui::ViewController> root;
     ViewPtr sheet;
     std::shared_ptr<uiui::LinuxTextField> field;
-    std::shared_ptr<uiui::ActivityIndicatorView> spinner;
+    SpinnerPtr spinner;
     ButtonPtr send;
-    TextPtr hint;
     double width = 0;
     double maxHeight = 0;
 
     private:
     void suspend();
-    void draftChanged();
-    void updateSend();
     void finishHide();
     bool handleKey(const uiui::wayland::KeyInput &event);
     void copyText(std::string_view text);
@@ -93,8 +92,9 @@ class PanelSurface {
     std::shared_ptr<int> life_ = std::make_shared<int>(0);
     std::unique_ptr<uiui::LinuxHost> host_;
     std::shared_ptr<uiui::VisualEffectView> glass_;
-    Style style_;
-    std::string sendState_;
+    LabelPtr noticeText_;
+    IconPtr noticeIcon_;
+    bool sendStops_ = false;
     bool light_;
     bool visible_ = false;
     uint64_t frames_ = 0;

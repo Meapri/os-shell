@@ -1,9 +1,10 @@
 #include "ui.hpp"
 
-#include "Scene/ImageContent.h"
+#include "UiUi/Animation/Spring.h"
 #include "UiUi/Application/Application.h"
 #include "UiUi/Application/Window.h"
 #include "UiUi/Events/EventDispatcher.h"
+#include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "Vulkan/LayerRenderer.h"
 
 #include <algorithm>
@@ -19,13 +20,6 @@ using namespace uiui;
 
 void easeOut(double seconds, const std::function<void()> &changes, double delay) {
     View::animateSpring(seconds, 0, 2 * std::numbers::pi / seconds, delay, {}, changes);
-}
-
-ipr::Transform3D scaledFrom(PointD anchor, const RectD &frame, double scale) {
-    auto small = ipr::Transform3D::scale(scale, scale);
-    small.m41 = (anchor.x - frame.x - frame.width / 2) * (1 - scale);
-    small.m42 = (anchor.y - frame.y - frame.height / 2) * (1 - scale);
-    return small;
 }
 
 // ---- Images ----
@@ -119,6 +113,15 @@ bool isMonochrome(const os_services::RgbaImage &image) {
     return any && high - low <= 28;
 }
 
+bool isFullBleed(const os_services::RgbaImage &image) {
+    const auto solid = [&](int x, int y) { return image.pixels[(size_t(y) * size_t(image.width) + size_t(x)) * 4 + 3] >= 128; };
+    if (image.width < 1 || image.height < 1 || image.pixels.size() < size_t(image.width) * size_t(image.height) * 4) {
+        return false;
+    }
+    const int middleX = image.width / 2, middleY = image.height / 2;
+    return solid(0, middleY) && solid(image.width - 1, middleY) && solid(middleX, 0) && solid(middleX, image.height - 1);
+}
+
 std::shared_ptr<const Image> toGlyph(const os_services::ImagePtr &image, double scale) {
     auto picture = toImage(image, scale);
     return picture && isMonochrome(*image) ? picture->withRenderingMode(ImageRenderingMode::AlwaysTemplate) : picture;
@@ -140,60 +143,22 @@ std::shared_ptr<const Image> symbol(const std::string &name, double points, Imag
 
 namespace color {
 namespace {
-bool isLight(const TraitCollection &traits) {
-    return traits.userInterfaceStyle != UserInterfaceStyle::Dark;
-}
-Color hex(uint32_t rgb, float alpha = 1) {
-    return Color(float(rgb >> 16 & 255) / 255, float(rgb >> 8 & 255) / 255, float(rgb & 255) / 255, alpha);
-}
-Color dynamic(Color (*pick)(bool)) {
-    return Color::dynamic([pick](const TraitCollection &traits) { return pick(isLight(traits)); });
+Color gray(float light, float lightAlpha, float dark, float darkAlpha) {
+    return Color::dynamic([=](const TraitCollection &traits) {
+        const bool isDark = traits.userInterfaceStyle == UserInterfaceStyle::Dark;
+        return Color::withWhite(isDark ? dark : light).withAlphaComponent(isDark ? darkAlpha : lightAlpha);
+    });
 }
 } // namespace
-// Every ink here has 4.5:1 and more on every fill it is used on, with white behind the glass in the dark and black
-// behind it in the light. The veils are what that takes: the glass alone only dims.
-#define OS_SHELL_BAR_COLOR(name, expression)                                                                 \
-    const Color &name() {                                                                                    \
-        static const Color value = dynamic(expression);                                                      \
-        return value;                                                                                        \
-    }
-OS_SHELL_BAR_COLOR(ink, [](bool light) { return light ? hex(0x0e131f) : hex(0xf8faff); })
-OS_SHELL_BAR_COLOR(secondary, [](bool light) { return light ? hex(0x232b3d) : hex(0xe6eefa); })
-OS_SHELL_BAR_COLOR(muted, [](bool light) { return light ? hex(0x313a4f) : hex(0xd4ddf0); })
-OS_SHELL_BAR_COLOR(subtle, [](bool light) { return light ? hex(0x162240, 0.075f) : hex(0xdce8ff, 0.11f); })
-OS_SHELL_BAR_COLOR(hover, [](bool light) { return light ? hex(0x162240, 0.115f) : hex(0xdce8ff, 0.17f); })
-OS_SHELL_BAR_COLOR(pressed, [](bool light) { return light ? hex(0x162240, 0.16f) : hex(0xdce8ff, 0.22f); })
-OS_SHELL_BAR_COLOR(hairline, [](bool light) { return light ? hex(0x162240, 0.14f) : hex(0xdce8ff, 0.16f); })
-OS_SHELL_BAR_COLOR(lensRim, [](bool light) { return light ? hex(0x162240, 0.12f) : hex(0xe8f1ff, 0.24f); })
-OS_SHELL_BAR_COLOR(accent, [](bool light) { return light ? hex(0x2b6cf6) : hex(0x4f8bff); })
-OS_SHELL_BAR_COLOR(accentFill, [](bool) { return hex(0x2b6cf6); })
-OS_SHELL_BAR_COLOR(accentSoft, [](bool light) { return light ? hex(0x2b6cf6, 0.18f) : hex(0x4f8bff, 0.30f); })
-OS_SHELL_BAR_COLOR(accentRim, [](bool light) { return light ? hex(0x2b6cf6, 0.36f) : hex(0x4f8bff, 0.52f); })
-OS_SHELL_BAR_COLOR(accentInk, [](bool light) { return light ? hex(0x102a6e) : hex(0xf8faff); })
-OS_SHELL_BAR_COLOR(slate, [](bool light) { return light ? hex(0x3f4a63) : hex(0xb5c4df); })
-OS_SHELL_BAR_COLOR(emptyDot, [](bool light) { return light ? hex(0x333f59, 0.48f) : hex(0xc4d3ee, 0.52f); })
-OS_SHELL_BAR_COLOR(cardSurface, [](bool light) { return light ? hex(0xffffff, 0.62f) : hex(0x161e30, 0.60f); })
-OS_SHELL_BAR_COLOR(cardHover, [](bool light) { return light ? hex(0xffffff, 0.80f) : hex(0x1f2a42, 0.72f); })
-OS_SHELL_BAR_COLOR(cardSelected, [](bool light) { return light ? hex(0xeaf1ff, 0.86f) : hex(0x182848, 0.76f); })
-OS_SHELL_BAR_COLOR(veil, [](bool light) { return light ? hex(0xf6f9ff, 0.22f) : hex(0x0b1020, 0.24f); })
-OS_SHELL_BAR_COLOR(green, [](bool light) { return light ? hex(0x059669) : hex(0x34d399); })
-OS_SHELL_BAR_COLOR(amber, [](bool light) { return light ? hex(0xd97706) : hex(0xfbbf24); })
-OS_SHELL_BAR_COLOR(amberSoft, [](bool light) { return light ? hex(0xd97706, 0.20f) : hex(0xfbbf24, 0.28f); })
-OS_SHELL_BAR_COLOR(amberRim, [](bool light) { return light ? hex(0xd97706, 0.36f) : hex(0xfbbf24, 0.46f); })
-OS_SHELL_BAR_COLOR(red, [](bool light) { return light ? hex(0xe11d48) : hex(0xfb7185); })
-OS_SHELL_BAR_COLOR(redSoft, [](bool light) { return light ? hex(0xe11d48, 0.18f) : hex(0xfb7185, 0.28f); })
-OS_SHELL_BAR_COLOR(redRim, [](bool light) { return light ? hex(0xe11d48, 0.34f) : hex(0xfb7185, 0.46f); })
-OS_SHELL_BAR_COLOR(redFill, [](bool) { return hex(0xe11d48); })
-// The clear end of a fade has the other end's hue, or the fade passes through gray
-OS_SHELL_BAR_COLOR(clear, [](bool light) { return light ? hex(0x162240, 0) : hex(0xdce8ff, 0); })
-OS_SHELL_BAR_COLOR(floating, [](bool light) { return light ? hex(0xeef2fa, 0.94f) : hex(0x171e2f, 0.88f); })
-OS_SHELL_BAR_COLOR(sheetVeil, [](bool light) { return light ? hex(0xf3f7ff, 0.50f) : hex(0x0a0f1d, 0.54f); })
-OS_SHELL_BAR_COLOR(sheetWell, [](bool light) { return light ? hex(0x162240, 0.085f) : hex(0x050811, 0.32f); })
-#undef OS_SHELL_BAR_COLOR
-const Color &onAccent() {
-    static const Color value = Color::white();
-    return value;
-}
+// First on light glass, then on dark: white and alpha
+const Color &ink() { static const Color value = gray(0, .70f, 1, 1); return value; }
+const Color &faint() { static const Color value = gray(0, .34f, 1, .45f); return value; }
+const Color &mark() { static const Color value = gray(0, .50f, 1, .50f); return value; }
+const Color &hairline() { static const Color value = gray(0, .16f, 1, .16f); return value; }
+const Color &pill() { static const Color value = gray(1, .70f, 1, .11f); return value; }
+const Color &hover() { static const Color value = gray(0, .08f, 1, .06f); return value; }
+const Color &pressed() { static const Color value = gray(0, .12f, 1, .09f); return value; }
+const Color &inverse() { static const Color value = gray(1, 1, 0, .80f); return value; }
 } // namespace color
 
 double displayScale() {
@@ -235,130 +200,6 @@ double textWidth(const Label &label) {
     return label.text().empty() ? 0 : snapUp(label.intrinsicContentSize().width);
 }
 
-SteadyLabel::SteadyLabel(double points, FontWeight weight, const Color &color, TextAlignment alignment)
-    : points_(points), weight_(weight), color_(color), alignment_(alignment) {
-    setUserInteractionEnabled(false);
-}
-
-std::shared_ptr<SteadyLabel> SteadyLabel::create(double points, FontWeight weight, const Color &color, TextAlignment alignment) {
-    return std::make_shared<SteadyLabel>(points, weight, color, alignment);
-}
-
-double SteadyLabel::advance(const std::string &run) const {
-    if (scale_ != displayScale()) {
-        scale_ = displayScale();
-        advances_.clear();
-        cell_ = 0;
-    }
-    for (const auto &[text, width] : advances_) {
-        if (text == run) {
-            return width;
-        }
-    }
-    // Between two digits, or the spaces at its ends would not count
-    const auto wide = [this](const std::string &text) { return label(text, points_, weight_, color_)->intrinsicContentSize().width; };
-    const double width = run == " " ? wide("0 0") - wide("00") : wide(run);
-    advances_.emplace_back(run, width);
-    return width;
-}
-
-std::vector<SteadyLabel::Part> SteadyLabel::split(const std::string &text, double &width) const {
-    advance("0"); // forgets what was measured at another scale
-    if (cell_ == 0) {
-        for (char digit = '0'; digit <= '9'; ++digit) {
-            cell_ = std::max(cell_, snap(advance(std::string(1, digit))));
-        }
-    }
-    std::vector<Part> parts;
-    const auto kind = [](char c) { return c == ' ' ? 0 : c >= '0' && c <= '9' ? 1 : 2; };
-    double x = 0;
-    for (size_t from = 0; from < text.size();) {
-        size_t to = from + 1;
-        while (kind(text[from]) == 2 && to < text.size() && kind(text[to]) == 2) {
-            ++to;
-        }
-        Part part{text.substr(from, to - from), x, 0, kind(text[from]) == 1};
-        part.width = part.digit ? cell_ : advance(part.text);
-        x += part.width;
-        if (kind(text[from]) != 0) {
-            parts.push_back(std::move(part));
-        }
-        from = to;
-    }
-    width = snapUp(x);
-    return parts;
-}
-
-double SteadyLabel::measure(const std::string &text) const {
-    double width = 0;
-    split(text, width);
-    return width;
-}
-
-void SteadyLabel::rebuild() {
-    parts_ = split(text_, width_);
-    while (labels_.size() < parts_.size()) {
-        labels_.push_back(label("", points_, weight_, color_));
-        addSubview(labels_.back());
-    }
-    for (size_t index = 0; index < labels_.size(); ++index) {
-        ui::setText(*labels_[index], index < parts_.size() ? parts_[index].text : "");
-    }
-    setNeedsLayout();
-}
-
-void SteadyLabel::setText(const std::string &text) {
-    if (text_ != text) {
-        text_ = text;
-        rebuild();
-    }
-}
-
-void SteadyLabel::setFont(double points, FontWeight weight) {
-    if (points_ == points && weight_ == weight) {
-        return;
-    }
-    points_ = points;
-    weight_ = weight;
-    scale_ = 0;
-    for (const auto &part : labels_) {
-        part->setFont(Font::systemFont(points, weight));
-    }
-    rebuild();
-}
-
-void SteadyLabel::setAlignment(TextAlignment alignment) {
-    if (std::exchange(alignment_, alignment) != alignment) {
-        setNeedsLayout();
-    }
-}
-
-void SteadyLabel::setTextColor(const Color &color) {
-    if (color_ == color) {
-        return;
-    }
-    color_ = color;
-    for (const auto &part : labels_) {
-        part->setTextColor(color);
-    }
-}
-
-void SteadyLabel::layoutSubviews() {
-    View::layoutSubviews();
-    if (scale_ != displayScale()) {
-        parts_ = split(text_, width_);
-    }
-    const auto size = bounds().size;
-    const double free = size.width - width_, from = alignment_ == TextAlignment::Center ? free / 2 : alignment_ == TextAlignment::Right ? free : 0;
-    // Each at its place at once: a digit that glides there would jitter
-    View::performWithoutAnimation([&] {
-        for (size_t index = 0; index < parts_.size(); ++index) {
-            const double wide = snapUp(advance(parts_[index].text)); // centered on its place, whatever that is wide
-            place(*labels_[index], {snap(from + parts_[index].x + (parts_[index].width - wide) / 2), 0, wide, size.height});
-        }
-    });
-}
-
 void place(View &view, const RectD &frame) {
     const auto size = view.bounds().size;
     const auto center = view.center();
@@ -384,235 +225,122 @@ std::shared_ptr<View> plate(double radius, const Color &color, bool circle) {
     return view;
 }
 
-std::shared_ptr<View> veil(double radius, bool circle) {
-    return plate(radius - kGlassRim, color::veil(), circle);
-}
-
-void placeVeil(View &veil, double width, double height) {
-    place(veil, {kGlassRim, kGlassRim, width - 2 * kGlassRim, height - 2 * kGlassRim});
-}
-
-std::shared_ptr<VisualEffectView> glass(double radius, bool circle, GlassEffectStyle style) {
-    auto view = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(style));
-    view->setCornerRadius(radius, !circle);
+std::shared_ptr<VisualEffectView> glass(double radius) {
+    auto view = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
+    view->setContinuousCornerRadius(radius);
     return view;
 }
 
-IconView::IconView() : image_(std::make_shared<ImageView>()) {
-    setUserInteractionEnabled(false);
-    image_->setTintColor(color::ink());
+void lay(VisualEffectView &glass, const std::shared_ptr<View> &view) {
+    TraitCollection plain;
+    plain.vibrancy = UserInterfaceVibrancy::None;
+    plain.userInterfaceRenderingMode = UserInterfaceRenderingMode::Standard;
+    view->setTraitOverrides(plain); // the content view's own overrides are the effect's
+    glass.contentView()->addSubview(view);
 }
 
-std::shared_ptr<IconView> IconView::create() {
+void lift(View &view) {
+    view.layer()->setShadowColor({0, 0, 0, 1});
+    view.layer()->setShadowOpacity(.14f);
+    view.layer()->setShadowRadius(3);
+    view.layer()->setShadowOffset({0, 1});
+}
+
+std::shared_ptr<View> pill(double radius, bool circle) {
+    auto view = plate(radius, color::pill(), circle);
+    lift(*view);
+    return view;
+}
+
+std::shared_ptr<Badge> Badge::create() {
+    auto view = std::make_shared<Badge>();
+    view->setUserInteractionEnabled(false);
+    view->setHidden(true);
+    view->addSubview(view->plate_ = plate(kHeight / 2, color::ink(), true));
+    view->addSubview(view->label_ = label("", 11, FontWeight::Semibold, color::inverse()));
+    return view;
+}
+
+void Badge::show(const std::string &text, PointD center) {
+    setText(*label_, text);
+    setHidden(text.empty());
+    const double width = std::max(kHeight, textWidth(*label_) + 8);
+    View::performWithoutAnimation([&] {
+        place(*this, {snap(center.x - width / 2), snap(center.y - kHeight / 2), width, kHeight});
+        place(*plate_, {0, 0, width, kHeight});
+        place(*label_, {0, 0, width, kHeight});
+    });
+}
+
+std::shared_ptr<IconView> IconView::create(const Color &tint) {
     auto view = std::make_shared<IconView>();
+    view->setUserInteractionEnabled(false);
+    view->image_->setContentGravity(ipr::ContentGravity::ResizeAspect);
+    view->image_->setTintColor(tint);
     view->addSubview(view->image_); // a view can only take subviews once a shared_ptr owns it
     return view;
 }
 
-void IconView::setSymbol(const std::string &name, double points, ImageSymbolWeight weight) {
-    if (symbol_ == name && points_ == points && !picture_) {
-        return;
-    }
-    symbol_ = name;
-    points_ = points;
-    picture_ = false;
-    image_->setContentGravity(ipr::ContentGravity::Center);
-    image_->setImage(symbol(name, points, weight));
-    setNeedsLayout();
+std::shared_ptr<IconView> IconView::create(const std::string &symbol, double points, ImageSymbolWeight weight) {
+    auto view = create();
+    view->setSymbol(symbol, points, weight);
+    return view;
 }
 
-void IconView::setPicture(std::shared_ptr<const Image> image) {
-    picture_ = true;
+void IconView::setSymbol(const std::string &name, double points, ImageSymbolWeight weight) {
+    if (symbol_ != name || points_ != points) {
+        setImage(symbol(name, points, weight));
+        symbol_ = name;
+        points_ = points;
+    }
+}
+
+void IconView::setImage(std::shared_ptr<const Image> image) {
     symbol_.clear();
-    image_->setContentGravity(ipr::ContentGravity::ResizeAspect);
-    image_->setImage(std::move(image));
-    setNeedsLayout();
+    if (image_->image() != image) {
+        image_->setImage(std::move(image));
+        setNeedsLayout();
+    }
 }
 
 void IconView::setTint(const Color &color) {
-    image_->setTintColor(color);
+    if (image_->tintColor() != color) {
+        image_->setTintColor(color);
+    }
 }
 
 void IconView::layoutSubviews() {
     View::layoutSubviews();
-    const auto size = bounds().size;
-    if (picture_ || !image_->image()) {
-        image_->setFrame({0, 0, size.width, size.height});
-        return;
-    }
-    const auto drawn = image_->image()->size();
-    image_->setFrame({snap((size.width - drawn.width) / 2), snap((size.height - drawn.height) / 2), drawn.width, drawn.height});
-}
-
-OutlineView::OutlineView(double radius, double width) : radius_(radius), width_(width) {
-    setUserInteractionEnabled(false);
-    shape_->setFills(false);
-    shape_->setStroke(ipr::path::StrokeStyle{.width = width});
-    layer()->addSublayer(shape_);
-}
-
-void OutlineView::setColor(const Color &color) {
-    color_ = color;
-    shape_->setStrokeColor(color.components(traitCollection()));
-}
-
-void OutlineView::setRadius(double radius) {
-    if (radius_ != radius) {
-        radius_ = radius;
-        rebuildPath();
+    if (const auto &image = image_->image()) {
+        const auto room = bounds().size, size = image->size();
+        View::performWithoutAnimation([&] {
+            place(*image_, {snap((room.width - size.width) / 2), snap((room.height - size.height) / 2), size.width, size.height});
+        });
     }
 }
 
-void OutlineView::traitCollectionDidChange(const TraitCollection &previous) {
-    View::traitCollectionDidChange(previous);
-    shape_->setStrokeColor(color_.components(traitCollection()));
+std::shared_ptr<View> veil(double radius) {
+    return plate(radius, color::pill());
 }
 
-void OutlineView::rebuildPath() {
-    const auto size = bounds().size;
-    if (size.width <= 0 || size.height <= 0) {
-        return;
-    }
-    if (pathSize_ == size && pathRadius_ == radius_) {
-        return;
-    }
-    pathSize_ = size;
-    pathRadius_ = radius_;
-    shape_->setFrame({0, 0, size.width, size.height});
-    const double inset = width_ / 2;
-    const double w = std::max(0.0, size.width - width_);
-    const double h = std::max(0.0, size.height - width_);
-    const double r = std::clamp(radius_ - inset, 0.0, std::min(w, h) / 2);
-    shape_->setPath(ipr::Path::roundedRectangle({inset, inset, w, h}, r).data());
-}
-
-void OutlineView::layoutSubviews() {
-    View::layoutSubviews();
-    rebuildPath();
-}
-
-ShadowView::ShadowView() {
-    setUserInteractionEnabled(false);
-    layer()->setShadowPathIsBounds(true);
-    layer()->setPunchoutShadow(true);
-}
-
-std::shared_ptr<ShadowView> ShadowView::create(double radius, bool circle) {
+std::shared_ptr<ShadowView> ShadowView::create(double radius) {
     auto view = std::make_shared<ShadowView>();
-    view->setRadius(radius, circle);
+    view->setUserInteractionEnabled(false);
+    view->layer()->setShadowPathIsBounds(true);
+    view->layer()->setPunchoutShadow(true);
+    ui::setRadius(*view, radius);
     view->updateShadow(); // a view only knows its traits once a shared_ptr owns it
     return view;
 }
 
-void ShadowView::setRadius(double radius, bool circle) {
-    ui::setRadius(*this, radius, circle);
-}
-
 void ShadowView::updateShadow() {
-    const bool light = traitCollection().userInterfaceStyle != UserInterfaceStyle::Dark;
-    layer()->setShadowColor(light ? ipr::Color{0.08f, 0.12f, 0.24f, 1} : ipr::Color{0.02f, 0.03f, 0.07f, 1});
-    layer()->setShadowOpacity(light ? 0.13f : 0.36f);
-    layer()->setShadowRadius(10);
-    layer()->setShadowOffset({0, 4});
+    lift(*this);
+    layer()->setShadowOpacity(traitCollection().userInterfaceStyle == UserInterfaceStyle::Dark ? .30f : .14f);
 }
 
 void ShadowView::traitCollectionDidChange(const TraitCollection &previous) {
     View::traitCollectionDidChange(previous);
     updateShadow();
-}
-
-LensView::LensView(Look look)
-    : look_(look), body_(std::make_shared<View>()), rim_(std::make_shared<OutlineView>(0, 1.0)) {
-    setUserInteractionEnabled(false);
-}
-
-std::shared_ptr<LensView> LensView::create(Look look) {
-    auto view = std::make_shared<LensView>(look);
-    view->addSubview(view->body_);
-    view->addSubview(view->rim_);
-    view->setAlpha(0);
-    view->updateLook();
-    return view;
-}
-
-void LensView::setLook(Look look) {
-    if (std::exchange(look_, look) != look) {
-        updateLook();
-    }
-}
-
-void LensView::updateLook() {
-    body_->setBackgroundColor(look_ == Look::Hover    ? color::subtle()
-                              : look_ == Look::Focus  ? color::hover()
-                              : look_ == Look::Accent ? color::accentSoft()
-                              : look_ == Look::Danger ? color::redSoft()
-                                                      : color::accent());
-    if (look_ == Look::Mark) {
-        rim_->setAlpha(0);
-    } else {
-        rim_->setAlpha(1);
-        rim_->setColor(look_ == Look::Accent   ? color::accentRim()
-                       : look_ == Look::Danger ? color::redRim()
-                                               : color::lensRim());
-    }
-}
-
-void LensView::moveTo(const RectD &frame, double radius) {
-    target_ = frame;
-    const ipr::Rect area{0, 0, frame.width, frame.height};
-    setBounds(area);
-    setCenter({frame.x + frame.width / 2, frame.y + frame.height / 2});
-    body_->setBounds(area);
-    body_->setCenter({frame.width / 2, frame.height / 2});
-    rim_->setBounds(area);
-    rim_->setCenter({frame.width / 2, frame.height / 2});
-    rim_->setRadius(radius);
-    if (radius_ != radius) {
-        setRadius(*body_, radius, radius >= capsule(frame.width, frame.height));
-    }
-    radius_ = radius;
-}
-
-void LensView::showAt(const RectD &frame, double radius, bool animated) {
-    const auto move = [&] { moveTo(frame, radius); };
-    const bool fresh = !std::exchange(shown_, true);
-    if (!animated) {
-        View::performWithoutAnimation([&] {
-            move();
-            setAlpha(1);
-            setTransform(ipr::Transform3D::identity);
-        });
-        return;
-    }
-    if (fresh) {
-        View::performWithoutAnimation([&] {
-            move();
-            setTransform(ipr::Transform3D::scale(0.96, 0.96));
-        });
-        easeOut(0.12, [this] {
-            setAlpha(1);
-            setTransform(ipr::Transform3D::identity);
-        });
-        return;
-    }
-    if (target_ != frame || radius_ != radius) {
-        easeOut(kLens, move);
-    }
-}
-
-void LensView::dismiss(bool animated) {
-    if (!std::exchange(shown_, false)) {
-        return;
-    }
-    const auto leave = [this] { setAlpha(0); };
-    animated ? easeOut(0.12, leave) : View::performWithoutAnimation(leave);
-}
-
-void LensView::setPressed(bool pressed) {
-    if (std::exchange(pressed_, pressed) == pressed) {
-        return;
-    }
-    easeOut(kPress, [&] { setTransform(pressed ? ipr::Transform3D::scale(kPressScale, kPressScale) : ipr::Transform3D::identity); });
 }
 
 // ---- Input ----
@@ -622,194 +350,79 @@ Button buttonOf(const Event &event) {
     return mask & 2 ? Button::Right : mask & 4 ? Button::Middle : Button::Left;
 }
 
-namespace {
-bool isInside(const View &view, const Touches &touches) {
-    if (touches.empty()) {
-        return false;
-    }
-    const auto self = std::const_pointer_cast<View>(view.shared_from_this());
-    const auto at = touches.front()->locationInView(self);
-    const auto size = view.bounds().size;
-    // Lenient, because targets on the bar reach past it to the edge of the screen
-    constexpr double kSlop = 14;
-    return at && at->x >= -kSlop && at->y >= -kSlop && at->x <= size.width + kSlop && at->y <= size.height + kSlop;
-}
-} // namespace
-
-Pressable::Pressable(double radius)
-    : backing_(plate(radius, color::clear())), content_(std::make_shared<View>()), resting_(color::clear()),
-      hover_(color::hover()) {
-    content_->setUserInteractionEnabled(false);
+std::shared_ptr<ActionButton> ActionButton::create() {
+    auto button = std::make_shared<ActionButton>();
+    button->setRequiredButtonMask(EventButtonMask::Primary | EventButtonMask::Secondary | EventButtonMask(4));
+    // The pointer interaction tells what is hovered. An effect of its own would move the content along with the pointer.
+    button->setPointerStyleProvider([](uiui::Button &, const auto &, const auto &) { return std::optional<PointerStyle>(); });
+    button->pill_ = pill(0);
+    button->pill_->setAlpha(0);
+    button->content_ = std::make_shared<View>();
+    button->content_->setUserInteractionEnabled(false);
+    button->addSubview(button->pill_);
+    button->addSubview(button->content_);
+    return button;
 }
 
-void Pressable::attach() {
-    insertSubview(backing_, 0);
-    insertSubview(content_, 1);
-    const auto self = std::static_pointer_cast<Pressable>(shared_from_this());
-    auto hover = std::make_shared<HoverGestureRecognizer>();
-    hover->addTarget(self, &Pressable::hoverChanged);
-    addGestureRecognizer(hover);
-    auto wheel = std::make_shared<PanGestureRecognizer>();
-    wheel->setAllowedScrollTypesMask(ScrollTypeMask::All);
-    // The wheel only: a press is the view's own
-    wheel->setShouldReceive([](const PointerEvent &) { return false; });
-    wheel->setShouldBegin([weak = std::weak_ptr<Pressable>(self)] {
-        const auto view = weak.lock();
-        return view && view->onScroll;
-    });
-    wheel->addTarget(self, &Pressable::scrolled);
-    addGestureRecognizer(wheel);
+void ActionButton::seat(const RectD &frame, double radius) const {
+    pill_->setFrame(rect(frame));
+    setRadius(*pill_, radius, radius >= capsule(frame.width, frame.height));
 }
 
-void Pressable::setBackingFrame(std::optional<ipr::Rect> frame) {
-    if (backingFrame_ != frame) {
-        backingFrame_ = frame;
-        setNeedsLayout();
-    }
-}
-
-void Pressable::setResting(const Color &color) {
-    if (!(resting_ == color)) {
-        resting_ = color;
-        updateColor(false);
-    }
-}
-
-void Pressable::setHoverColor(const Color &color) {
-    hover_ = color;
-}
-
-void Pressable::setEngaged(bool engaged) {
-    if (std::exchange(engaged_, engaged) != engaged) {
-        updateColor(true);
-    }
-}
-
-void Pressable::setLensed(bool lensed) {
-    if (std::exchange(lensed_, lensed) != lensed) {
-        updateColor(false);
-    }
-}
-
-RectD Pressable::litFrame() const {
-    const auto lit = backingFrame_.value_or(ipr::Rect{0, 0, target_.width, target_.height});
-    return {target_.x + lit.origin.x, target_.y + lit.origin.y, lit.size.width, lit.size.height};
-}
-
-void Pressable::moveTo(const RectD &frame) {
-    target_ = frame;
-    place(*this, frame);
-}
-
-void Pressable::setEnabled(bool enabled) {
-    if (std::exchange(enabled_, enabled) != enabled) {
-        setAlpha(enabled ? 1 : 0.4);
-        updateColor(false);
-    }
-}
-
-void Pressable::layoutSubviews() {
-    View::layoutSubviews();
-    const auto size = bounds().size;
-    const auto lit = backingFrame_.value_or(ipr::Rect{0, 0, size.width, size.height});
-    // By bounds and center: a view that is scaled, as while it is pressed, refuses a frame
-    place(*backing_, {lit.origin.x, lit.origin.y, lit.size.width, lit.size.height});
-    place(*content_, {0, 0, size.width, size.height});
-}
-
-void Pressable::hoverChanged(HoverGestureRecognizer &recognizer) {
-    const auto state = recognizer.state();
-    const bool inside = state == GestureState::Began || state == GestureState::Changed;
-    if (std::exchange(hovered_, inside) == inside) {
+void ActionButton::choose(bool chosen, double seconds) {
+    if (std::exchange(chosen_, chosen) == chosen) {
         return;
     }
-    updateColor(true);
-    appearanceDidChange();
-    if (onHover) {
-        onHover(inside);
-    }
-}
-
-void Pressable::scrolled(PanGestureRecognizer &recognizer) {
-    // LinuxHost moves content three lines for one notch of a wheel
-    constexpr double kNotch = 52.5;
-    const auto state = recognizer.state();
-    const auto moved = recognizer.translationInView(shared_from_this());
-    if (!moved || state == GestureState::Cancelled || state == GestureState::Failed) {
-        scrolled_ = 0;
-        return;
-    }
-    const double total = std::abs(moved->y) >= std::abs(moved->x) ? moved->y : moved->x;
-    const int steps = int(std::trunc((total - scrolled_) / kNotch * 1.001));
-    if (steps != 0 && onScroll) {
-        scrolled_ += steps * kNotch;
-        onScroll(steps);
-    }
-    if (state == GestureState::Ended) {
-        scrolled_ = 0;
-    }
-}
-
-void Pressable::setPressed(bool pressed) {
-    if (std::exchange(pressed_, pressed) == pressed) {
-        return;
-    }
-    updateColor(true);
-    easeOut(kPress, [&] {
-        const auto transform = pressed ? ipr::Transform3D::scale(kPressScale, kPressScale) : ipr::Transform3D::identity;
-        content_->setTransform(transform);
-        backing_->setTransform(transform);
-    });
-    if (onPress) {
-        onPress(pressed);
-    }
-}
-
-void Pressable::updateColor(bool animated) {
-    const Color &next = !enabled_ || lensed_ ? resting_
-                        : pressed_  ? color::pressed()
-                        : hovered_  ? hover_
-                        : engaged_  ? color::hover()
-                                    : resting_;
-    if (backing_->backgroundColor() == next) {
-        return;
-    }
-    if (animated) {
-        easeOut(0.12, [&] { backing_->setBackgroundColor(next); });
+    const auto change = [this] { pill_->setAlpha(chosen_ ? 1 : 0); };
+    if (seconds > 0) {
+        View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut), change);
     } else {
-        View::performWithoutAnimation([&] { backing_->setBackgroundColor(next); });
+        View::performWithoutAnimation(change);
     }
 }
 
-void Pressable::touchesBegan(const Touches &, const Event &event) {
-    if (!enabled_) {
-        return;
-    }
-    button_ = buttonOf(event);
-    tracking_ = true;
-    setPressed(true);
+void ActionButton::pointerInteractionWillEnterRegion(PointerInteraction &, const std::shared_ptr<PointerRegion> &,
+                                                      PointerInteractionAnimator &) {
+    if (onHover) onHover(true);
 }
 
-void Pressable::touchesMoved(const Touches &touches, const Event &) {
-    if (tracking_) {
-        setPressed(isInside(*this, touches));
+void ActionButton::pointerInteractionWillExitRegion(PointerInteraction &, const std::shared_ptr<PointerRegion> &,
+                                                     PointerInteractionAnimator &) {
+    if (onHover) onHover(false);
+}
+
+void ActionButton::touchesBegan(const Touches &touches, const Event &event) {
+    mouseButton = buttonOf(event);
+    uiui::Button::touchesBegan(touches, event);
+}
+
+bool ActionButton::pointMostlyInside(ipr::Point point, const Event *event) const {
+    const auto size = bounds().size;
+    // The root projects an edge press into the button. Its release still has the actual pointer location.
+    return (point.x >= -reach.left && point.y >= -reach.top && point.x < size.width + reach.right &&
+            point.y < size.height + reach.bottom) || uiui::Button::pointMostlyInside(point, event);
+}
+
+void ActionButton::layoutSubviews() {
+    uiui::Button::layoutSubviews();
+    const auto size = bounds().size;
+    if (content_->bounds().size != size) {
+        content_->setBounds({0, 0, size.width, size.height});
+        content_->setCenter({size.width / 2, size.height / 2});
     }
 }
 
-void Pressable::touchesEnded(const Touches &touches, const Event &) {
-    if (!std::exchange(tracking_, false)) {
-        return;
+void ActionButton::stateDidChange() {
+    uiui::Button::stateDidChange();
+    const bool now = isHighlighted();
+    if (!content_ || std::exchange(down_, now) == now) return;
+    if (now) {
+        View::performWithoutAnimation([this] { content_->setTransform(ipr::Transform3D::scale(.975, .975)); });
+    } else {
+        static const double back = Spring::fromSettlingDuration(.16, 1).duration();
+        View::animateSpring(back, 0, 0, 0, {}, [this] { content_->setTransform(ipr::Transform3D::identity); });
     }
-    setPressed(false);
-    if (isInside(*this, touches) && onTap) {
-        const auto tap = onTap; // it may replace the view
-        tap(button_);
-    }
-}
-
-void Pressable::touchesCancelled(const Touches &, const Event &) {
-    tracking_ = false;
-    setPressed(false);
+    if (onPress) onPress(now);
 }
 
 std::shared_ptr<RootView> RootView::create() {
@@ -905,14 +518,6 @@ void Overlay::ensureHost() {
     if (keyHandler_) {
         host_->setKeyHandler(keyHandler_);
     }
-    std::erase_if(glassProfiles_, [this](const auto &entry) {
-        const auto view = entry.first.lock();
-        if (!view) {
-            return true;
-        }
-        host_->setGlassProfile(view, entry.second);
-        return false;
-    });
     host_->setClosedHandler([this] { later_.run([this] { hide(); }); });
 }
 
@@ -932,26 +537,6 @@ void Overlay::setKeyHandler(std::function<bool(const wayland::KeyInput &)> handl
     keyHandler_ = std::move(handler);
     if (host_) {
         host_->setKeyHandler(keyHandler_);
-    }
-}
-
-void Overlay::setGlassProfile(std::weak_ptr<VisualEffectView> view, wayland::GlassProfile profile) {
-    const auto locked = view.lock();
-    if (!locked) {
-        return;
-    }
-    for (auto &entry : glassProfiles_) {
-        if (entry.first.lock() == locked) {
-            entry.second = profile;
-            if (host_) {
-                host_->setGlassProfile(locked, profile);
-            }
-            return;
-        }
-    }
-    glassProfiles_.emplace_back(std::move(view), profile);
-    if (host_) {
-        host_->setGlassProfile(locked, profile);
     }
 }
 

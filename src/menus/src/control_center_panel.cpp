@@ -1,6 +1,3 @@
-// One sheet of clear glass. What is connected comes first, then what the hand reaches for: light, sound, the
-// screen, power and what arrived. Every line starts its picture at 24 and its name at 56, and ends 24 before the
-// edge. Nothing is painted on the sheet; the lines lie on it directly, and lists open in place.
 #include "os_shell/menus/control_center_panel.hpp"
 
 #include "audio_outputs.hpp"
@@ -8,30 +5,19 @@
 #include "model.hpp"
 #include "panel_surface.hpp"
 
-#include "Scene/ImageContent.h"
-#include "Scene/ShapeLayer.h"
 #include "UiUi/Application/Window.h"
 #include "UiUi/Application/WindowScene.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Gestures/PanGestureRecognizer/PanGestureRecognizer.h"
 #include "UiUi/Gestures/TapGestureRecognizer/TapGestureRecognizer.h"
-#include "UiUi/Interactions/FlexInteraction/FlexInteraction.h"
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
-#include "UiUi/Menus/ContextualAction/ContextualAction.h"
-#include "UiUi/Text/StringLayout/StringLayout.h"
 #include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
-#include "UiUi/Views/BarButtonItem/BarButtonItem.h"
-#include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/CollectionViewCompositionalLayout/CollectionViewCompositionalLayout.h"
 #include "UiUi/Views/CollectionViewDiffableDataSource/CollectionViewDiffableDataSource.h"
 #include "UiUi/Views/CollectionViewListCell/CollectionViewListCell.h"
 #include "UiUi/Views/ContentConfiguration/ContentConfiguration.h"
-#include "UiUi/Views/NavigationBar/NavigationBar.h"
-#include "UiUi/Views/SegmentedControl/SegmentedControl.h"
 #include "UiUi/Views/Slider/Slider.h"
 #include "UiUi/Views/Switch/Switch.h"
-#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
-#include "UiUi/VisualEffects/GlassEffect.h"
 
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -47,413 +33,90 @@
 #include <utility>
 #include <vector>
 
+// One sheet above the end of the bar: the battery and two buttons, what connects, light and sound, how fast the machine
+// runs, and what plays. Networks, devices, notifications and sound outputs open as pages in the same sheet.
 namespace os_shell {
 namespace {
 namespace wl = uiui::wayland;
+namespace tone = menus::tone;
 using namespace uiui;
 using namespace std::chrono_literals;
+using menus::PanelButton;
+using menus::put;
+using menus::SymbolView;
 using std::make_shared;
 using std::shared_ptr;
 
-constexpr int kWidth = 360, kHeight = 544;
-constexpr double kRadius = 32;
-constexpr double kEdge = 24, kName = 56, kEnd = kWidth - kEdge; // where pictures and names start, and values end
-constexpr double kGlyph = 20;
-constexpr double kBarTop = 8, kBar = 54, kFirst = 72; // the navigation bar, and the first line below it
-constexpr double kBottom = 24;
-constexpr double kSwitchWidth = 63, kSwitchHeight = 28;
-constexpr int kBarGap = 12, kScreenEdge = 16; // to the bar, and to the end of the screen
+constexpr double kWidth = menus::kControlWidth, kPad = menus::kControlPad, kEnd = kWidth - kPad;
+constexpr double kMark = kPad + 12, kName = kPad + 38; // the middle of the symbols, and where names begin
+constexpr double kRow = 52, kSwitchWidth = 63, kSwitchHeight = 28;
+constexpr double kPageTop = 70;                        // below the header of a page
+constexpr double kMedia = 48;
 constexpr double kIn = .16, kOut = .11, kTravel = 6;
 constexpr auto kSpinnerDelay = 160ms; // work that is done sooner does not get a spinner
 
 using Run = std::function<void()>;
-enum class Page { Wifi, Bluetooth, Inbox, Audio, Power };
-
-// ---- Color ----
-
-Color rgb(int hex, float alpha = 1) {
-    return {float((hex >> 16) & 255) / 255.f, float((hex >> 8) & 255) / 255.f, float(hex & 255) / 255.f, alpha};
-}
-Color adaptive(int light, int dark, float alpha = 1) {
-    return Color::dynamic([=](const TraitCollection &traits) {
-        return rgb(traits.userInterfaceStyle == UserInterfaceStyle::Dark ? dark : light, alpha);
-    });
-}
-const Color ink = adaptive(0x201b18, 0xfff9f1);
-const Color sub = adaptive(0x483c35, 0xe9dbcd);
-const Color point = adaptive(0x8d3c1c, 0xffc297);
-const Color danger = adaptive(0x942e39, 0xffbdbb);
-const Color support = adaptive(0xe6dccd, 0x413933);
-const Color switchOn = rgb(0xba4b21);
-const Color track = adaptive(0x553528, 0xe7b189);
-const Color thumb = adaptive(0xffffff, 0x201b18);
-const Color groove = adaptive(0x201b18, 0xfff9f1, .19f);
-const Color hovered = adaptive(0x201b18, 0xfff9f1, .05f);
-const Color pressed = adaptive(0x201b18, 0xfff9f1, .09f);
-
-// ---- Type ----
-
-Font face(double size, FontWeight weight) {
-    const char *name = weight == FontWeight::Semibold  ? "Pretendard-SemiBold"
-                       : weight == FontWeight::Regular ? "Pretendard-Regular"
-                                                       : "Pretendard-Medium";
-    if (auto font = Font::named(name, size)) return *font;
-    return Font::systemFont(size, weight);
-}
-struct Type {
-    double size, line;
-    FontWeight weight;
-};
-constexpr Type kMeta{13, 18, FontWeight::Medium}, kLabel{14, 20, FontWeight::Medium}, kStrong{14, 20, FontWeight::Semibold},
-    kControl{15, 22, FontWeight::Medium}, kBody{15, 24, FontWeight::Regular}, kTitleName{16, 24, FontWeight::Semibold},
-    kTitle{24, 32, FontWeight::Semibold};
-
-template <class T = View, class... Args>
-shared_ptr<T> place(View &parent, ipr::Rect frame, Args &&...args) {
-    auto child = make_shared<T>(std::forward<Args>(args)...);
-    if constexpr (requires { child->assemble(); }) child->assemble(); // what needs a view that is already shared
-    child->setFrame(frame);
-    parent.addSubview(child);
-    return child;
-}
-
-double scaleOf(const View &view) {
-    const double scale = view.traitCollection().displayScale;
-    return scale > 0 ? scale : 1;
-}
-
-// ---- Ink that stays readable over anything ----
-
-// One physical pixel around the very glyphs a view draws, for a backdrop nobody can vouch for: where the glass is
-// quiet it melts into it, and where a stroke meets its own tone it keeps the stroke's edge.
-class EdgeSource final : public ipr::ImageSource {
-public:
-    static constexpr size_t kPad = 2;
-    explicit EdgeSource(shared_ptr<const ipr::ImageSource> glyphs) : glyphs_(std::move(glyphs)) {}
-
-    ipr::Size pixelSize() const override {
-        const auto size = glyphs_->pixelSize();
-        return {std::ceil(size.width) + 2 * kPad, std::ceil(size.height) + 2 * kPad};
-    }
-    bool rasterizesOnOwningThread() const override { return glyphs_->rasterizesOnOwningThread(); }
-
-    bool rasterize(size_t width, size_t height, ipr::Size size, std::vector<uint8_t> &pixels) const override {
-        if (size != pixelSize() || double(width) < size.width || double(height) < size.height) return false;
-        const auto w = size_t(size.width) - 2 * kPad, h = size_t(size.height) - 2 * kPad;
-        std::vector<uint8_t> glyphs;
-        if (!glyphs_->rasterize(w, h, glyphs_->pixelSize(), glyphs) || glyphs.size() < w * h * 4) return false;
-        pixels.assign(width * height * 4, 0);
-        for (size_t y = 0; y < h; ++y) {
-            for (size_t x = 0; x < w; ++x) {
-                const unsigned alpha = glyphs[(y * w + x) * 4 + 3];
-                if (!alpha) continue;
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        const auto reach = uint8_t(dx && dy ? alpha * 2 / 3 : alpha);
-                        uint8_t *out = &pixels[((y + kPad + size_t(dy)) * width + x + kPad + size_t(dx)) * 4];
-                        if (reach > out[3]) out[0] = out[1] = out[2] = out[3] = reach;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
-private:
-    shared_ptr<const ipr::ImageSource> glyphs_;
-};
-
-// Shows the edge of `source`, which covers `frame` of the same parent pixel for pixel
-void showEdge(ImageView &edge, const shared_ptr<const ipr::ImageSource> &source, ipr::Rect frame, double scale) {
-    const double pad = double(EdgeSource::kPad) / scale;
-    edge.setImage(source ? Image::fromSource(make_shared<EdgeSource>(source), scale)->withRenderingMode(ImageRenderingMode::AlwaysTemplate)
-                         : nullptr);
-    edge.setFrame({frame.origin.x - pad, frame.origin.y - pad, frame.size.width + 2 * pad, frame.size.height + 2 * pad});
-}
-
-class Words final : public View {
-public:
-    explicit Words(Type type = kLabel, const Color &color = ink, TextAlignment alignment = TextAlignment::Left) {
-        setUserInteractionEnabled(false);
-        edge_->setTintColor(support);
-        edge_->setShouldAdaptToMaterials(false);
-        label_->setShouldAdaptToMaterials(false);
-        label_->setTextAlignment(alignment);
-        setStyle(type, color);
-    }
-    void assemble() {
-        addSubview(edge_);
-        addSubview(label_);
-    }
-
-    void setStyle(Type type, const Color &color) {
-        type_ = type;
-        label_->setFont(face(type.size, type.weight));
-        label_->setTextColor(color);
-        setText(std::string(text_));
-    }
-
-    void setText(std::string text) {
-        text_ = std::move(text);
-        if (lines_ == 1) {
-            label_->setText(text_);
-        } else {
-            ParagraphStyle paragraph;
-            paragraph.alignment = label_->textAlignment();
-            paragraph.lineBreakMode = LineBreakMode::TruncatingTail;
-            paragraph.minimumLineHeight = paragraph.maximumLineHeight = type_.line;
-            label_->setAttributedText(AttributedString(text_, {.font = {}, .foregroundColor = {}, .paragraphStyle = paragraph}));
-        }
-        setNeedsLayout();
-    }
-
-    // Every figure in a cell as wide as the widest, so a value does not move while it counts
-    void setFigures(const std::string &text) {
-        if (text == text_ && label_->attributedText()) return;
-        text_ = text;
-        const Font font = label_->font();
-        const auto width = [&](const std::string &character) {
-            return StringLayout::create(AttributedString(character, {.font = font, .foregroundColor = {}, .paragraphStyle = {}}), traitCollection())
-                ->size().width;
-        };
-        if (figure_ == 0)
-            for (char digit = '0'; digit <= '9'; ++digit) figure_ = std::max(figure_, width(std::string(1, digit)));
-        AttributedString string;
-        for (const char character : text) {
-            const std::string one(1, character);
-            const bool digit = character >= '0' && character <= '9';
-            string.append(one, {.font = {}, .foregroundColor = {}, .paragraphStyle = {}, .kern = digit ? figure_ - width(one) : 0});
-        }
-        label_->setAttributedText(std::move(string));
-        setNeedsLayout();
-    }
-
-    void setLines(size_t lines) {
-        lines_ = lines;
-        label_->setNumberOfLines(lines);
-        setText(std::string(text_));
-    }
-
-    double heightFor(double width) const {
-        if (text_.empty()) return 0;
-        return lines_ == 1 ? type_.line : std::max(type_.line, label_->sizeThatFits({width, 0}).height);
-    }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        label_->setFrame(bounds());
-        label_->layoutIfNeeded();
-        const auto content = std::dynamic_pointer_cast<ipr::ImageContent>(label_->layer()->content());
-        const auto source = content ? content->source() : nullptr;
-        if (source == shown_ && bounds() == shownBounds_) return;
-        shown_ = source;
-        shownBounds_ = bounds();
-        showEdge(*edge_, source, bounds(), scaleOf(*this));
-    }
-
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    shared_ptr<ImageView> edge_ = make_shared<ImageView>();
-    shared_ptr<Label> label_ = make_shared<Label>();
-    shared_ptr<const ipr::ImageSource> shown_;
-    ipr::Rect shownBounds_;
-    Type type_ = kLabel;
-    std::string text_;
-    double figure_ = 0;
-    size_t lines_ = 1;
-};
-
-class Mark final : public View {
-public:
-    enum class Side { Center, Right };
-    explicit Mark(std::string_view name = {}, double points = kGlyph, const Color &color = ink, Side side = Side::Center)
-        : points_(points), side_(side) {
-        setUserInteractionEnabled(false);
-        edge_->setTintColor(support);
-        image_->setTintColor(color);
-        edge_->setShouldAdaptToMaterials(false);
-        image_->setShouldAdaptToMaterials(false);
-        show(name);
-    }
-    void assemble() {
-        addSubview(edge_);
-        addSubview(image_);
-    }
-
-    void show(std::string_view name) {
-        if (name == name_) return;
-        name_ = name;
-        stale_ = true;
-        setNeedsLayout();
-    }
-    void setColor(const Color &color) { image_->setTintColor(color); }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        const double scale = scaleOf(*this);
-        if (!stale_ && scale == scale_ && bounds() == shownBounds_) return;
-        stale_ = false;
-        scale_ = scale;
-        shownBounds_ = bounds();
-        const auto image = Image::systemNamed(name_, ImageSymbolConfiguration::withPointSize(points_, ImageSymbolWeight::Medium)
-                                                         .applying(ImageSymbolConfiguration::withDisplayScale(scale)));
-        image_->setImage(image);
-        if (!image) return edge_->setImage(nullptr);
-        const auto size = image->size();
-        const auto snap = [scale](double value) { return std::round(value * scale) / scale; };
-        const ipr::Rect frame{snap((bounds().size.width - size.width) * (side_ == Side::Right ? 1 : .5)),
-                              snap((bounds().size.height - size.height) / 2), size.width, size.height};
-        image_->setFrame(frame);
-        showEdge(*edge_, image->source(), frame, scale);
-    }
-
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    shared_ptr<ImageView> edge_ = make_shared<ImageView>(), image_ = make_shared<ImageView>();
-    std::string name_;
-    double points_, scale_ = 0;
-    Side side_;
-    bool stale_ = true;
-    ipr::Rect shownBounds_;
-};
+enum class Page { Wifi, Bluetooth, Inbox, Audio };
 
 // ---- What answers to the pointer and the keyboard ----
 
-// A line across the sheet, or a small round button. Its fill is there only under the pointer, and what is written on
-// it never dims. The keyboard's place is a ring outside of it.
-class Target final : public Button {
+// A line across the sheet. The white pill lies behind it under the pointer, and where the keyboard is.
+class Row final : public Button {
 public:
-    static shared_ptr<Target> line(View &parent, ipr::Rect frame, Run action = {}) {
-        auto target = place<Target>(parent, frame);
-        target->inset_ = {12, 2};
-        target->radius_ = 12;
-        target->finish(std::move(action));
-        return target;
-    }
-
-    static shared_ptr<Target> round(View &parent, ipr::Rect frame, std::string_view symbol, double points, Run action) {
-        auto target = place<Target>(parent, frame);
-        target->radius_ = std::min(frame.size.width, frame.size.height) / 2;
-        target->finish(std::move(action));
-        target->mark = place<Mark>(*target, target->bounds(), symbol, points);
-        auto flex = make_shared<FlexInteraction>();
-        flex->setPreferredActivationMode(FlexActivationMode::OnContact);
-        flex->setPreferredVariant(FlexVariant::Small);
-        flex->setGlowEnabled(false);
-        target->addInteraction(flex);
-        return target;
+    static shared_ptr<Row> create(Run action = {}) {
+        auto row = make_shared<Row>();
+        row->pill_ = put(*row, make_shared<View>(), {});
+        row->pill_->setUserInteractionEnabled(false);
+        row->pill_->setBackgroundColor(tone::fill());
+        row->pill_->setHidden(true);
+        menus::setCorner(*row->pill_, 18);
+        menus::lift(*row->pill_);
+        row->setPointerInteractionEnabled(true);
+        row->run(std::move(action));
+        return row;
     }
 
     void run(Run action) {
         active_ = bool(action);
         setAction([run = std::move(action)](const auto &) { if (run) run(); });
-        setUserInteractionEnabled(active_ || keepsInput);
         if (!active_) over_ = false;
-        refresh(0);
+        refresh();
     }
-
     void setFocused(bool focused) {
-        if (focused == bool(ring_)) return;
-        if (!focused) {
-            ring_->removeFromSuperview();
-            ring_.reset();
-            return;
-        }
-        ring_ = place(*this, {});
-        ring_->setUserInteractionEnabled(false);
-        ring_->layer()->addSublayer(outline_);
-        outline_->setFills(false);
-        outline_->setStroke(ipr::path::StrokeStyle{.width = 2});
-        colorRing();
-        setNeedsLayout();
+        focused_ = focused;
+        refresh();
     }
-
-    bool keepsInput = false; // for controls that lie on a line without an action of its own
-    shared_ptr<Mark> mark;
 
     std::optional<PointerStyle> pointerInteractionStyleForRegion(PointerInteraction &, const shared_ptr<PointerRegion> &) override {
         return PointerStyle::systemPointerStyle(); // neither lifted nor enlarged
     }
     void pointerInteractionWillEnterRegion(PointerInteraction &, const shared_ptr<PointerRegion> &, PointerInteractionAnimator &) override {
         over_ = active_;
-        refresh(.08);
+        refresh();
     }
     void pointerInteractionWillExitRegion(PointerInteraction &, const shared_ptr<PointerRegion> &, PointerInteractionAnimator &) override {
         over_ = false;
-        refresh(.11);
+        refresh();
     }
 
 protected:
-    void stateDidChange() override {
-        Button::stateDidChange();
-        refresh(isHighlighted() ? 0 : .11);
-    }
-
     void layoutSubviews() override {
         Button::layoutSubviews();
-        if (!fill_) return;
-        const auto size = bounds().size;
-        fill_->setFrame({inset_.x, inset_.y, size.width - 2 * inset_.x, size.height - 2 * inset_.y});
-        if (!ring_) return;
-        // Two points of room, then a line of two
-        const ipr::Rect ring{0, 0, size.width - 2 * inset_.x + 6, size.height - 2 * inset_.y + 6};
-        ring_->setFrame({inset_.x - 3, inset_.y - 3, ring.size.width, ring.size.height});
-        outline_->setFrame(ring);
-        outline_->setPath(ipr::Path::roundedRectangle(ring, radius_ + 3).data());
-    }
-
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        Button::traitCollectionDidChange(previous);
-        if (ring_) colorRing();
+        pill_->setFrame({12, 1, bounds().size.width - 24, bounds().size.height - 2});
     }
 
 private:
-    void finish(Run action) {
-        fill_ = place(*this, {});
-        fill_->setUserInteractionEnabled(false);
-        fill_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-        fill_->layer()->setCornerRadius(radius_);
-        setPointerInteractionEnabled(true);
-        run(std::move(action));
-    }
-
-    void colorRing() { outline_->setStrokeColor(point.components(traitCollection())); }
-
-    void refresh(double seconds) {
-        if (!fill_) return;
-        const Color &color = active_ && isHighlighted() ? pressed : over_ ? hovered : Color::clear();
-        if (seconds <= 0) return fill_->setBackgroundColor(color);
-        View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut, 1, true, false, false, true),
-                      [this, color] { fill_->setBackgroundColor(color); });
-    }
-
-    shared_ptr<View> fill_, ring_;
-    shared_ptr<ipr::ShapeLayer> outline_ = make_shared<ipr::ShapeLayer>();
-    ipr::Point inset_;
-    double radius_ = 0;
-    bool active_ = false, over_ = false;
+    void refresh() { pill_->setHidden(!over_ && !focused_); }
+    shared_ptr<View> pill_;
+    bool active_ = false, over_ = false, focused_ = false;
 };
 
-shared_ptr<Switch> makeSwitch(View &parent, double x, double height, std::function<void(bool)> changed) {
-    auto view = place<Switch>(parent, {x, (height - kSwitchHeight) / 2, kSwitchWidth, kSwitchHeight});
-    view->setOnTintColor(switchOn);
+shared_ptr<Switch> makeSwitch(View &parent, double height, std::function<void(bool)> changed) {
+    auto view = put(parent, make_shared<Switch>(), {kEnd - kSwitchWidth, (height - kSwitchHeight) / 2, kSwitchWidth, kSwitchHeight});
+    view->setOnTintColor(tone::part());
     view->addAction([run = std::move(changed)](const auto &sender) { run(std::static_pointer_cast<Switch>(sender)->isOn()); },
                     ControlEvent::ValueChanged);
     return view;
-}
-
-shared_ptr<Mark> chevron(View &parent, double height) {
-    return place<Mark>(parent, {kEnd - 12, 0, 12, height}, "chevron.forward", 12, sub, Mark::Side::Right);
 }
 
 // UiUi's slider with its own lens. A press on the bare track goes there as well, which its public interface leaves
@@ -494,7 +157,9 @@ private:
         const auto at = tap.locationInView(shared_from_this());
         const auto rail = trackRectForBounds(bounds());
         if (!at || isTracking() || !isEnabled() || rail.size.width <= 0) return;
-        const double along = std::clamp((at->x - rail.origin.x) / rail.size.width, 0., 1.);
+        // The middle of the thumb goes there, and it stops half its width before either end
+        const double thumb = thumbRectForBounds(bounds(), rail, value()).size.width;
+        const double along = std::clamp((at->x - rail.origin.x - thumb / 2) / std::max(1., rail.size.width - thumb), 0., 1.);
         setValue(float(minimumValue() + along * (maximumValue() - minimumValue())), true);
         sendActionsForControlEvents(ControlEvent::ValueChanged);
     }
@@ -511,7 +176,7 @@ struct Entry {
     Kind kind = Kind::Row;
     std::string id, title, detail, value, symbol;
     shared_ptr<const Image> picture;
-    bool active = false, failed = false, busy = false, on = false;
+    bool active = false, busy = false, on = false;
     Run choose, remove;
     std::function<void(bool)> change;
 };
@@ -530,22 +195,18 @@ public:
 class EntryView final : public View, public ContentView {
 public:
     void build() {
-        line_ = Target::line(*this, {0, 0, kWidth, 56});
-        line_->keepsInput = true;
-        mark_ = place<Mark>(*line_, {});
-        picture_ = place<ImageView>(*line_, {});
+        line_ = put(*this, Row::create(), {0, 0, kWidth, kRow});
+        mark_ = put(*line_, SymbolView::create(), {});
+        picture_ = put(*line_, make_shared<ImageView>(), {});
         picture_->setContentGravity(ipr::ContentGravity::ResizeAspect);
         picture_->setUserInteractionEnabled(false);
-        picture_->setClipsToBounds(true);
-        picture_->layer()->setCornerRadius(6);
-        above_ = place<Words>(*line_, {}, kMeta, sub);
-        title_ = place<Words>(*line_, {});
-        detail_ = place<Words>(*line_, {});
-        value_ = place<Words>(*line_, {}, kLabel, sub, TextAlignment::Right);
-        check_ = place<Mark>(*line_, {}, "checkmark", 16, point, Mark::Side::Right);
-        spinner_ = place<ActivityIndicatorView>(*line_, {});
+        for (const auto &label : {above_, title_, detail_, value_}) line_->addSubview(label);
+        title_->setNumberOfLines(2);
+        detail_->setNumberOfLines(0);
+        check_ = put(*line_, SymbolView::create("checkmark", 15, ImageSymbolWeight::Semibold), {});
+        spinner_ = put(*line_, make_shared<ActivityIndicatorView>(), {});
         spinner_->setHidesWhenStopped(true);
-        spinner_->setColor(ink);
+        spinner_->setColor(tone::ink());
         spinner_->stopAnimating();
     }
 
@@ -565,17 +226,15 @@ public:
         picture_->setImage(entry.picture);
         picture_->setHidden(!entry.picture);
         above_->setText(notice ? entry.value : "");
-        title_->setLines(message ? 0 : 2);
-        title_->setStyle(message ? kBody : notice || entry.active ? kTitleName : kControl, message ? sub : ink);
+        title_->setFont(Font::systemFont(message ? 14 : 15, notice || entry.active || entry.change ? FontWeight::Semibold : FontWeight::Medium));
         title_->setText(entry.title);
-        detail_->setLines(0);
-        detail_->setStyle(notice ? kBody : kLabel, entry.failed ? danger : notice ? ink : sub);
+        detail_->setFont(Font::systemFont(notice ? 14 : 13, FontWeight::Medium));
         detail_->setText(entry.detail);
         value_->setText(notice || entry.busy || entry.active ? "" : entry.value);
         check_->setHidden(!entry.active || entry.busy || notice);
         if (entry.busy != spinner_->isAnimating()) entry.busy ? spinner_->startAnimating() : spinner_->stopAnimating();
         if (entry.change && !toggle_) {
-            toggle_ = makeSwitch(*line_, kEnd - kSwitchWidth, 56, [this](bool on) {
+            toggle_ = makeSwitch(*line_, kRow, [this](bool on) {
                 if (configuration_ && configuration_->entry.change) configuration_->entry.change(on);
             });
         }
@@ -583,10 +242,11 @@ public:
             toggle_->setHidden(!entry.change);
             if (toggle_->isOn() != entry.on) toggle_->setOn(entry.on, window() != nullptr);
         }
-        if (entry.remove && !remove_) remove_ = Target::round(*line_, {}, "xmark", 13, {});
+        if (entry.remove && !remove_)
+            remove_ = put(*line_, PanelButton::round("xmark", 28, 11, {}, PanelButton::Look::Plain), {});
         if (remove_) {
             remove_->setHidden(!entry.remove);
-            remove_->run(entry.remove);
+            remove_->setAction(entry.remove);
         }
         setNeedsLayout();
     }
@@ -603,43 +263,46 @@ protected:
 
 private:
     double arrange(bool apply) const {
-        if (!configuration_) return 56;
+        if (!configuration_) return kRow;
         const Entry &entry = configuration_->entry;
         const bool notice = entry.kind == Entry::Kind::Notice;
-        const double x = entry.symbol.empty() && !entry.picture ? kEdge : kName;
-        const double titleEnd = notice ? kEnd - 40 : entry.change ? kEnd - kSwitchWidth - 12 : entry.active || entry.busy ? kEnd - 28
-                                : entry.value.empty() ? kEnd : kEnd - 52;
-        const double above = above_->heightFor(titleEnd - x), title = title_->heightFor(titleEnd - x),
-                     detail = detail_->heightFor((notice ? kEnd : titleEnd) - x);
-        const double text = above + title + detail;
-        const double height = std::max(notice ? 0. : entry.kind == Entry::Kind::Message ? 48. : 56., std::ceil(text + (notice ? 22 : 12)));
+        const double x = entry.symbol.empty() && !entry.picture ? kPad : kName;
+        const double end = notice ? kEnd - 36 : entry.change ? kEnd - kSwitchWidth - 12 : entry.active || entry.busy ? kEnd - 28
+                           : entry.value.empty() ? kEnd : kEnd - 52;
+        const auto heightOf = [](const Label &label, double width) {
+            return label.text().empty() ? 0 : std::ceil(label.sizeThatFits({width, 1000}).height);
+        };
+        const double above = heightOf(*above_, end - x), title = heightOf(*title_, end - x),
+                     detail = heightOf(*detail_, (notice ? kEnd : end) - x);
+        const double gaps = (above > 0 ? 2 : 0) + (detail > 0 ? 2 : 0), text = above + title + detail + gaps;
+        const double height = std::max(kRow, text + (notice ? 20 : 12));
         if (!apply) return height;
         double y = std::floor((height - text) / 2);
-        const double first = y;
+        const double middle = notice ? y + above + 2 : height / 2;
         line_->setFrame({0, 0, kWidth, height});
-        above_->setFrame({x, y, titleEnd - x, above});
-        y += above;
-        title_->setFrame({x, y, titleEnd - x, title});
-        y += title;
-        detail_->setFrame({x, y, (notice ? kEnd : titleEnd) - x, detail});
-        // A single line has its picture in the middle, a paragraph beside its first words
-        const double middle = notice ? first + above + title_->heightFor(1e6) / 2 : height / 2;
-        const double beside = notice ? first + 21 : middle;
-        mark_->setFrame({kEdge, beside - kGlyph / 2, kGlyph, kGlyph});
-        picture_->setFrame({kEdge - 2, beside - 12, 24, 24});
+        above_->setFrame({x, y, end - x, above});
+        y += above + (above > 0 ? 2 : 0);
+        title_->setFrame({x, y, end - x, title});
+        y += title + (detail > 0 ? 2 : 0);
+        detail_->setFrame({x, y, (notice ? kEnd : end) - x, detail});
+        mark_->setFrame({kMark - 12, middle - 12, 24, 24});
+        picture_->setFrame({kMark - 12, middle - 12, 24, 24});
         value_->setFrame({kEnd - 48, 0, 48, height});
-        check_->setFrame({kEnd - 20, 0, 20, height});
+        check_->setFrame({kEnd - 20, height / 2 - 10, 20, 20});
         spinner_->setFrame({kEnd - 20, height / 2 - 10, 20, 20});
         if (toggle_) toggle_->setFrame({kEnd - kSwitchWidth, (height - kSwitchHeight) / 2, kSwitchWidth, kSwitchHeight});
-        if (remove_) remove_->setFrame({kEnd - 26, 2, 36, 36});
+        if (remove_) remove_->setFrame({kEnd - 25, 5, 28, 28});
         return height;
     }
 
     shared_ptr<const EntryConfiguration> configuration_;
-    shared_ptr<Target> line_, remove_;
-    shared_ptr<Mark> mark_, check_;
+    shared_ptr<Row> line_;
+    shared_ptr<PanelButton> remove_;
+    shared_ptr<SymbolView> mark_, check_;
     shared_ptr<ImageView> picture_;
-    shared_ptr<Words> above_, title_, detail_, value_;
+    shared_ptr<Label> above_ = menus::makeLabel(13, FontWeight::Medium, tone::sub()), title_ = menus::makeLabel(15, FontWeight::Medium),
+                      detail_ = menus::makeLabel(13, FontWeight::Medium, tone::sub()),
+                      value_ = menus::makeLabel(13, FontWeight::Medium, tone::sub(), TextAlignment::Right);
     shared_ptr<ActivityIndicatorView> spinner_;
     shared_ptr<Switch> toggle_;
 };
@@ -651,59 +314,31 @@ shared_ptr<View> EntryConfiguration::makeContentView() const {
     return view;
 }
 
-shared_ptr<BarButtonItem> barItem(const shared_ptr<View> &view) {
-    auto item = make_shared<BarButtonItem>();
-    item->setCustomView(view);
-    item->setHidesSharedBackground(true); // the sheet is the only glass here
-    return item;
-}
-
-shared_ptr<View> barView(double width) {
-    auto view = make_shared<View>();
-    view->setFrame({0, 0, width, 40});
-    return view;
-}
-
 // A list in the place of the first page. Its lines carry the identifiers of the services.
 struct Detail {
     using Source = CollectionViewDiffableDataSource<int, std::string>;
     explicit Detail(Page kind) : page(kind) {}
 
     void build(const shared_ptr<Detail> &self, const std::string &name, Run back) {
-        auto item = controller->navigationItem();
-        item->setHidesBackButton(true);
-        item->setLargeTitleDisplayMode(LargeTitleDisplayMode::Never);
-        auto leading = barView(200);
-        Target::round(*leading, {-10, 0, 40, 40}, "chevron.backward", 17, std::move(back));
-        place<Words>(*leading, {kName - kEdge, 0, 168, 40}, kTitle)->setText(name);
-        item->setLeftBarButtonItem(barItem(leading));
+        auto &root = *controller->view();
+        put(root, PanelButton::round("chevron.backward", 34, 14, std::move(back)), {kPad, 24, 34, 34});
+        auto title = put(root, menus::makeLabel(17, FontWeight::Semibold), {kPad + 46, 30, 160, 22});
+        title->setText(name);
 
         const std::weak_ptr<Detail> weak = self;
         CollectionLayoutListConfiguration layout(CollectionLayoutListAppearance::Plain);
         layout.showsSeparators = false;
         layout.backgroundColor = Color::clear();
-        layout.trailingSwipeActionsConfigurationProvider = [weak](const IndexPath &path) -> std::optional<SwipeActionsConfiguration> {
-            const auto detail = weak.lock();
-            const Entry *entry = detail ? detail->at(path.item) : nullptr;
-            if (!entry || !entry->remove) return std::nullopt;
-            auto action = make_shared<ContextualAction>(
-                ContextualActionStyle::Destructive, "지우기",
-                [remove = entry->remove](ContextualAction &, View &, ContextualAction::Completion done) {
-                    done(true);
-                    remove();
-                });
-            action->backgroundColor = rgb(0x942e39);
-            return SwipeActionsConfiguration{.actions = {action}, .performsFirstActionWithFullSwipe = false};
-        };
-        auto root = controller->view();
-        list = place<CollectionView>(*root, root->bounds(), CollectionViewCompositionalLayout::list(layout));
+        list = put(root, make_shared<CollectionView>(CollectionViewCompositionalLayout::list(layout)),
+                   {0, kPageTop, kWidth, root.bounds().size.height - kPageTop});
         list->setBackgroundColor(Color::clear());
         list->setAllowsSelection(false);
         list->setDelaysContentTouches(false);
+        list->setAlwaysBounceVertical(false);
         list->setShowsHorizontalScrollIndicator(false);
-        list->setContentInset({kFirst - kBarTop - kBar, 0, kBottom, 0});
-        list->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
-        controller->setContentScrollView(list, ScreenEdge::Top);
+        list->setContentInset({0, 0, 16, 0});
+        list->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
+        list->topEdgeEffect().setHidden(true);
         CollectionView::CellRegistration<CollectionViewListCell, std::string> cells(
             [weak](CollectionViewListCell &cell, const IndexPath &path, const std::string &id) {
                 const auto detail = weak.lock();
@@ -716,10 +351,15 @@ struct Detail {
             return view.dequeueConfiguredReusableCell(cells, path, id);
         });
 
-        spinner = make_shared<ActivityIndicatorView>();
+        spinner = put(root, make_shared<ActivityIndicatorView>(), {kEnd - 27, 31, 20, 20});
         spinner->setHidesWhenStopped(true);
-        spinner->setColor(ink);
+        spinner->setColor(tone::ink());
         spinner->stopAnimating();
+    }
+
+    void resize(double height) {
+        controller->view()->setFrame({0, 0, kWidth, height});
+        list->setFrame({0, kPageTop, kWidth, height - kPageTop});
     }
 
     const Entry *at(size_t index) const { return index < order.size() ? &entries.at(order[index]) : nullptr; }
@@ -770,7 +410,7 @@ struct Detail {
     shared_ptr<CollectionView> list;
     shared_ptr<Source> source;
     shared_ptr<ActivityIndicatorView> spinner;
-    shared_ptr<Target> refresh, clear;
+    shared_ptr<PanelButton> refresh, clear;
     std::map<std::string, Entry> entries;
     std::vector<std::string> order;
     std::vector<menus::DetailRow> rows;
@@ -786,25 +426,18 @@ shared_ptr<const Image> imageOf(const os_services::ImagePtr &pixels, double scal
 
 // A line of the first page and what the keyboard does on it
 struct Line {
-    shared_ptr<Target> view;
-    double height = 0, gap = 0; // and the space above it
+    shared_ptr<Row> view;
     bool shown = true;
     Run enter, space;
     std::function<void(int)> adjust;
 };
-enum LineIndex {
-    WifiLine, BluetoothLine, BrightnessLine, VolumeLine, OutputLine, ThemeLine, BatteryLine, NoticesLine, QuietLine, SessionLine,
-    MediaLine, kLines
-};
+// The first three are menus::ConnectionIndex
+enum LineIndex { WifiLine, BluetoothLine, QuietLine, BrightnessLine, VolumeLine, ProfileLine, MediaLine, kLines };
 
 struct ConnectionLine {
-    shared_ptr<Mark> mark, arrow;
-    shared_ptr<Words> title, detail;
+    shared_ptr<SymbolView> mark;
+    shared_ptr<Label> title, detail;
     shared_ptr<Switch> toggle;
-};
-struct LevelLine {
-    shared_ptr<LevelSlider> slider;
-    shared_ptr<Words> value;
 };
 } // namespace
 
@@ -817,6 +450,7 @@ struct ControlCenterPanel::Impl {
         lifetime_.reset();
         busyTimer_.reset();
         goneTimer_.reset();
+        clock_.reset();
         surface_.reset();
     }
 
@@ -825,30 +459,25 @@ struct ControlCenterPanel::Impl {
     os_services::MprisService *media() const { return context_.services.mpris; }
     bool visible() const { return surface_ && surface_->isPresented() && !leaving_; }
 
-    // Beside the bar, with the system's distances to it and to the screen's edges
+    // The surface has the room of the tallest sheet; the sheet itself lies at the end where the bar is
     wl::LayerConfig placement() const {
         const auto prefs = system() ? system()->barPrefs() : os_services::BarPrefs{};
-        auto config = menus::besideBar(wl::panels::controlCenter({kWidth, kHeight}), prefs, false);
-        const int32_t gap = kBarGap + menus::barClearance(prefs);
-        auto &margins = config.margins;
-        if (prefs.edge == "top") margins.top = gap, margins.right = kScreenEdge;
-        else if (prefs.edge == "left") margins.left = gap, margins.bottom = kScreenEdge;
-        else if (prefs.edge == "right") margins.right = gap, margins.bottom = kScreenEdge;
-        else margins.bottom = gap, margins.right = kScreenEdge;
-        return config;
+        const double height = std::min(menus::controlLayout({}).height, menus::roomBesideBar(context_));
+        return menus::besideBar(wl::panels::controlCenter({int32_t(kWidth), int32_t(height)}), prefs, menus::BarEnd::End);
     }
 
     // ---- The surface ----
 
     void makeSurface() {
         surface_ = std::make_unique<menus::PanelSurface>(context_, placement(), [this](View &content) {
-            glass_ = place<VisualEffectView>(content, {0, 0, kWidth, kHeight}, GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
-            glass_->setContinuousCornerRadius(kRadius);
+            glass_ = menus::makeGlass();
+            content.addSubview(glass_.sheet);
         }, std::nullopt);
         busyTimer_ = std::make_unique<wl::Timer>(context_.app.loop(), [this] { showBusy(); });
         goneTimer_ = std::make_unique<wl::Timer>(context_.app.loop(), [this] { gone(); });
+        clock_ = std::make_unique<wl::Timer>(context_.app.loop(), [this] { readPosition(); });
         auto &host = surface_->host();
-        host.setGlassProfile(glass_, wl::GlassProfile::Regular);
+        host.setGlassProfile(glass_.sheet, wl::GlassProfile::Regular);
         host.setAdaptiveAppearance(true);
         // The controls want real hovers, and the pointer on the screen is the compositor's
         host.windowScene()->setPlatformPointerHovers(true);
@@ -858,21 +487,20 @@ struct ControlCenterPanel::Impl {
         host.setKeyHandler([this](const wl::KeyInput &key) { return keyPressed(key); });
         surface_->onClosed = [this] {
             leaving_ = false;
+            clock_->stop();
             endPage();
         };
         surface_->onHidden = [this] { resetNavigation(); };
 
-        // Lines that scroll past end at the sheet's own corners
-        body_ = place(*glass_->contentView(), {0, 0, kWidth, kHeight});
-        body_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-        body_->layer()->setCornerRadius(kRadius);
+        // Pages that slide past end at the sheet's own corners
+        body_ = put(*glass_.body, make_shared<View>(), {});
+        menus::setCorner(*body_, menus::kPanelRadius);
         body_->setClipsToBounds(true);
         home_ = make_shared<ViewController>();
         nav_ = make_shared<NavigationController>();
         auto root = host.contentWindow()->rootViewController();
         root->addChild(nav_);
-        nav_->view()->setFrame({0, kBarTop, kWidth, kHeight - kBarTop});
-        nav_->navigationBar()->setTintColor(ink);
+        nav_->setNavigationBarHidden(true); // every page has its header on the sheet itself
         buildHome();
         nav_->setViewControllers({home_});
         body_->addSubview(nav_->view());
@@ -893,19 +521,20 @@ struct ControlCenterPanel::Impl {
         updateLevels();
         updatePower();
         updateMedia();
-        layoutHome(false);
-        scroll_->setContentOffset(scroll_->minimumContentOffset());
-        readOutputs();
+        layoutHome();
+        for (const auto &button : {settings_, session_, mute_, outputsButton_, theme_, previous_, play_, next_}) button->settle();
+        scroll_->setContentOffset({});
         const bool turning = std::exchange(leaving_, false);
         if (!turning) View::performWithoutAnimation([this] { stand(false); });
         surface_->present();
-        if (turning) surface_->setInputRegion(std::nullopt);
+        readPosition();
         animate(kIn, true);
     }
 
     void close() {
         if (!visible()) return;
         endPage();
+        clock_->stop();
         leaving_ = true;
         // The keyboard and the pointer are free at once
         auto config = surface_->config();
@@ -918,13 +547,13 @@ struct ControlCenterPanel::Impl {
 
     void stand(bool there) {
         const bool below = surface_->config().anchors & wl::AnchorBottom;
-        glass_->setAlpha(there ? 1 : 0);
+        glass_.sheet->setAlpha(there ? 1 : 0);
         body_->setTransform(there ? ipr::Transform3D::identity : ipr::Transform3D::translation(0, below ? kTravel : -kTravel));
     }
 
     void animate(double seconds, bool there) {
         const unsigned turn = ++turn_;
-        View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut, 1, true, false, false, true), [this, there] { stand(there); },
+        View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut, 1, false, false, false, true), [this, there] { stand(there); },
                       [this, there, turn, life = std::weak_ptr(lifetime_)](bool) {
                           if (life.expired() || there || turn != turn_) return;
                           goneTimer_->start(1ns); // not while a frame is being made
@@ -940,26 +569,21 @@ struct ControlCenterPanel::Impl {
     void observe() {
         if (auto *s = system()) {
             const auto levels = [this] { if (visible()) updateLevels(); };
-            const auto power = [this] {
-                if (!visible()) return;
-                updatePower();
-                if (on(Page::Power)) showProfiles();
-            };
+            const auto power = [this] { if (visible()) updatePower(); };
             connections_.on(s->brightnessChanged, levels);
             connections_.on(s->audioChanged, levels);
-            connections_.on(s->themeChanged, levels);
             connections_.on(s->batteryChanged, power);
             connections_.on(s->powerProfileChanged, power);
             connections_.on(s->networkChanged, [this] {
                 if (!visible()) return;
-                errors_[0].clear();
+                errors_[WifiLine].clear();
                 const bool before = std::exchange(networkOn_, system()->network().wifiEnabled);
                 updateConnections();
                 if (on(Page::Wifi) && (before != networkOn_ || !detail_->busy)) reload(false);
             });
             connections_.on(s->bluetoothChanged, [this] {
                 if (!visible()) return;
-                errors_[1].clear();
+                errors_[BluetoothLine].clear();
                 updateConnections();
                 if (on(Page::Bluetooth) && !detail_->busy) reload(false);
             });
@@ -967,14 +591,14 @@ struct ControlCenterPanel::Impl {
                 if (!visible()) return;
                 const bool wifi = reason.find("radio wifi") != std::string::npos;
                 if (!wifi && !reason.starts_with("bluetoothctl power")) return;
-                errors_[wifi ? 0 : 1] = "바꾸지 못했어요. 권한을 확인해 주세요";
+                errors_[wifi ? WifiLine : BluetoothLine] = "바꾸지 못했어요";
                 updateConnections();
             });
         }
         if (media()) connections_.on(media()->changed, [this] { if (visible()) updateMedia(); });
         if (notifications()) connections_.on(notifications()->changed, [this] {
             if (!visible()) return;
-            updateNotices();
+            updateConnections();
             if (on(Page::Inbox)) showNotices();
         });
     }
@@ -991,194 +615,167 @@ struct ControlCenterPanel::Impl {
 
     // ---- The first page ----
 
-    Target &addLine(LineIndex index, double height, double gap, Run enter = {}) {
+    Row &addLine(LineIndex index, double height, Run enter = {}) {
         auto &line = lines_[index];
-        line.height = height;
-        line.gap = gap;
         line.enter = enter;
-        line.view = Target::line(*scroll_, {0, 0, kWidth, height}, {});
-        line.view->keepsInput = true;
-        line.view->run(std::move(enter));
+        line.view = put(*scroll_, Row::create(std::move(enter)), {0, 0, kWidth, height});
         return *line.view;
     }
 
     void buildHome() {
-        auto item = home_->navigationItem();
-        item->setLargeTitleDisplayMode(LargeTitleDisplayMode::Never);
-        auto title = barView(200);
-        place<Words>(*title, {0, 0, 200, 40}, kTitle)->setText("제어 센터");
-        item->setLeftBarButtonItem(barItem(title));
-        auto end = barView(40);
-        settings_ = Target::round(*end, {10, 0, 40, 40}, "gearshape", 20, [this] { settings(); });
-        item->setRightBarButtonItem(barItem(end));
-
-        auto &root = *home_->view();
-        scroll_ = place<ScrollView>(root, {0, 0, kWidth, kHeight - kBarTop});
+        scroll_ = put(*home_->view(), make_shared<ScrollView>(), {});
         scroll_->setShowsHorizontalScrollIndicator(false);
+        scroll_->setAlwaysBounceVertical(false);
         scroll_->setDelaysContentTouches(false);
-        scroll_->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
-        home_->setContentScrollView(scroll_, ScreenEdge::Top);
+        scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
+        scroll_->topEdgeEffect().setHidden(true);
 
-        const auto connection = [this](LineIndex index, Page page, double gap) {
-            auto &row = addLine(index, 56, gap, [this, page] { show(page); });
+        percent_ = put(*scroll_, menus::makeLabel(28, FontWeight::Semibold), {});
+        time_ = put(*scroll_, menus::makeLabel(14, FontWeight::Medium), {});
+        settings_ = put(*scroll_, PanelButton::round("gearshape.fill", 34, 15, [this] { settings(); }), {});
+        session_ = put(*scroll_, PanelButton::round("power", 34, 15, [this] { session(); }), {});
+        charge_ = put(*scroll_, menus::makeProgress(), {});
+
+        for (const auto &[index, page] : {std::pair(WifiLine, Page::Wifi), std::pair(BluetoothLine, Page::Bluetooth), std::pair(QuietLine, Page::Inbox)}) {
+            auto &row = addLine(index, kRow, [this, page] { show(page); });
             auto &view = links_[index];
-            view.mark = place<Mark>(row, {kEdge, 18, kGlyph, kGlyph});
-            view.title = place<Words>(row, {kName, 6, 176, 24}, kTitleName);
-            view.detail = place<Words>(row, {kName, 30, 176, 20}, kLabel, sub);
-            view.toggle = makeSwitch(row, 240, 56, [this, page](bool enabled) { setService(page, enabled); });
-            view.arrow = chevron(row, 56);
+            view.mark = put(row, SymbolView::create(), {kMark - 12, kRow / 2 - 12, 24, 24});
+            view.title = put(row, menus::makeLabel(15, FontWeight::Semibold), {kName, 6, 180, 20});
+            view.detail = put(row, menus::makeLabel(13, FontWeight::Medium, tone::sub()), {kName, 26, 180, 18});
+            view.toggle = makeSwitch(row, kRow, [this, page](bool enabled) { setService(page, enabled); });
             lines_[index].space = [this, index, page] { if (links_[index].toggle->isEnabled()) setService(page, !links_[index].toggle->isOn()); };
-        };
-        connection(WifiLine, Page::Wifi, kFirst - kBarTop - kBar);
-        connection(BluetoothLine, Page::Bluetooth, 0);
+        }
 
-        const auto level = [this](LineIndex index, double gap, float least, std::function<void(double)> change) {
-            auto &row = addLine(index, 48, gap);
-            auto &view = levels_[index - BrightnessLine];
-            view.slider = place<LevelSlider>(row, {64, 0, 208, 48});
-            view.slider->setMinimumValue(least);
-            view.slider->setMinimumTrackTintColor(track);
-            view.slider->setMaximumTrackTintColor(groove);
-            view.slider->setThumbTintColor(thumb);
-            view.slider->prepare();
-            view.slider->addAction([this, index, change](const auto &sender) {
-                const double value = std::static_pointer_cast<LevelSlider>(sender)->settledValue();
-                levels_[index - BrightnessLine].value->setFigures(percent(value));
-                change(value);
-            }, ControlEvent::ValueChanged);
-            view.value = place<Words>(row, {288, 0, 48, 48}, kStrong, ink, TextAlignment::Right);
+        // A sign at either end of a slider. Those that do something are buttons.
+        const auto level = [this](LineIndex index, float least, std::function<void(double)> change) -> Row & {
+            auto &row = addLine(index, 40);
+            auto &slider = sliders_[index - BrightnessLine];
+            slider = put(row, make_shared<LevelSlider>(), {kPad + 30, 0, kEnd - kPad - 64, 40});
+            slider->setMinimumValue(least);
+            slider->setMinimumTrackTintColor(tone::part());
+            slider->prepare();
+            slider->addAction([change](const auto &sender) { change(std::static_pointer_cast<LevelSlider>(sender)->settledValue()); },
+                              ControlEvent::ValueChanged);
             lines_[index].adjust = [this, index, least, change](int step) {
                 const double now = index == BrightnessLine ? system()->brightness().value : system()->audio().volume;
                 change(std::clamp(now + step * .05, double(least), 1.));
             };
-            return &row;
+            return row;
         };
-        auto *light = level(BrightnessLine, 20, .05f, [this](double value) { if (system()) system()->setBrightness(value); });
-        place<Mark>(*light, {kEdge, 14, kGlyph, kGlyph}, "sun.max.fill");
-        auto *sound = level(VolumeLine, 4, 0, [this](double value) { if (system()) system()->setVolume(value); });
-        mute_ = Target::round(*sound, {kEdge - 10, 4, 40, 40}, "speaker.wave.2.fill", kGlyph, [this] { if (system()) system()->toggleMute(); });
-        lines_[VolumeLine].space = [this] { if (system()) system()->toggleMute(); };
+        const auto sign = [](View &row, std::string_view name, double middle, Run action) {
+            return put(row, PanelButton::round(name, 34, 17, std::move(action), PanelButton::Look::Plain), {middle - 17, 3, 34, 34});
+        };
+        auto &light = level(BrightnessLine, .05f, [this](double value) { if (system()) system()->setBrightness(value); });
+        put(light, SymbolView::create("sun.min.fill", 17, ImageSymbolWeight::Semibold), {kPad - 3, 8, 24, 24});
+        const auto turn = [this] { if (system()) system()->setLightMode(!context_.isLight()); };
+        theme_ = sign(light, "sun.max.fill", kEnd - 11, turn);
+        lines_[BrightnessLine].space = turn;
+        auto &sound = level(VolumeLine, 0, [this](double value) { if (system()) system()->setVolume(value); });
+        const auto mute = [this] { if (system()) system()->toggleMute(); };
+        mute_ = sign(sound, "speaker.fill", kPad + 9, mute);
+        outputsButton_ = sign(sound, "speaker.wave.3.fill", kEnd - 11, [this] { show(Page::Audio); });
+        lines_[VolumeLine].space = mute;
+        lines_[VolumeLine].enter = [this] { show(Page::Audio); };
 
-        const auto named = [this](LineIndex index, double height, double gap, std::string_view symbol, Run enter, Type type = kControl) {
-            auto &row = addLine(index, height, gap, std::move(enter));
-            marks_[index] = place<Mark>(row, {kEdge, (height - kGlyph) / 2, kGlyph, kGlyph}, symbol);
-            names_[index] = place<Words>(row, {kName, 0, 176, height}, type);
-            return &row;
-        };
-        auto *output = named(OutputLine, 40, 0, "speaker.wave.2.fill", [this] { show(Page::Audio); });
-        names_[OutputLine]->setFrame({kName, 0, 252, 40});
-        names_[OutputLine]->setText("소리 출력");
-        chevron(*output, 40);
-
-        auto *theme = named(ThemeLine, 48, 20, "circle.lefthalf.filled", {});
-        names_[ThemeLine]->setFrame({kName, 0, 140, 48});
-        theme_ = place<SegmentedControl>(*theme, {kEnd - 128, 8, 128, 32});
-        const auto picture = [](const char *name) {
-            return Image::systemNamed(name, ImageSymbolConfiguration::withPointSize(16, ImageSymbolWeight::Medium));
-        };
-        theme_->setSegments({Segment{"밝게", picture("sun.max.fill")}, Segment{"어둡게", picture("moon.fill")}});
-        theme_->addAction([this](const auto &) {
-            if (const auto selected = theme_->selectedSegmentIndex(); system() && selected) system()->setLightMode(*selected == 0);
+        auto &speed = addLine(ProfileLine, 46);
+        segments_ = put(speed, menus::PanelSegments::create(), {kPad, 6, kEnd - kPad, 34});
+        segments_->addAction([this](const auto &) {
+            if (const auto selected = segments_->selectedSegmentIndex(); selected) setProfile(*selected);
         }, ControlEvent::ValueChanged);
-        lines_[ThemeLine].adjust = [this](int step) { if (system()) system()->setLightMode(step < 0); };
+        lines_[ProfileLine].adjust = [this](int step) {
+            const auto selected = segments_->selectedSegmentIndex();
+            if (selected) setProfile(size_t(std::clamp(int(*selected) + step, 0, int(profiles_.size()) - 1)));
+        };
 
-        auto *battery = named(BatteryLine, 56, 0, "battery.100", {}, kControl);
-        names_[BatteryLine]->setFrame({kName, 7, 176, 22});
-        energy_ = place<Words>(*battery, {kName, 29, 176, 20}, kLabel, sub);
-        profile_ = place<Words>(*battery, {232, 0, 84, 56}, kLabel, sub, TextAlignment::Right);
-        profileArrow_ = chevron(*battery, 56);
-
-        auto *notices = named(NoticesLine, 40, 12, "bell", [this] { show(Page::Inbox); });
-        names_[NoticesLine]->setText("알림");
-        noticeCount_ = place<Words>(*notices, {196, 0, 120, 40}, kLabel, sub, TextAlignment::Right);
-        chevron(*notices, 40);
-
-        // What is left lies below the first view, a scroll away
-        auto *quiet = named(QuietLine, 48, kBottom, "bell.slash", {});
-        names_[QuietLine]->setText("방해 금지");
-        quiet_ = makeSwitch(*quiet, kEnd - kSwitchWidth, 48, [this](bool enabled) { setService(Page::Inbox, enabled); });
-        lines_[QuietLine].space = [this] { setService(Page::Inbox, !quiet_->isOn()); };
-        named(SessionLine, 40, 0, "power", [this] { session(); });
-        names_[SessionLine]->setText("잠금 및 종료");
-
-        auto &player = addLine(MediaLine, 56, 20);
-        cover_ = place<ImageView>(player, {kEdge - 2, 16, 24, 24});
+        auto &player = addLine(MediaLine, kMedia + 8);
+        note_ = put(player, make_shared<View>(), {kPad, 4, kMedia, kMedia});
+        note_->setBackgroundColor(tone::fill());
+        note_->setUserInteractionEnabled(false);
+        menus::setCorner(*note_, 10);
+        put(*note_, SymbolView::create("music.note", 20), note_->bounds());
+        cover_ = put(player, make_shared<ImageView>(), {kPad, 4, kMedia, kMedia});
+        cover_->setUserInteractionEnabled(false);
         cover_->setClipsToBounds(true);
-        cover_->layer()->setCornerRadius(6);
+        menus::setCorner(*cover_, 10);
         cover_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
-        note_ = place<Mark>(player, {kEdge, 18, kGlyph, kGlyph}, "music.note");
-        song_ = place<Words>(player, {kName, 6, 164, 24}, kTitleName);
-        artist_ = place<Words>(player, {kName, 30, 164, 20}, kLabel, sub);
-        previous_ = Target::round(player, {226, 8, 40, 40}, "backward.end.fill", 17, [this] { if (media()) media()->previous(); });
-        play_ = Target::round(player, {266, 8, 40, 40}, "play.fill", 18, [this] { if (media()) media()->playPause(); });
-        next_ = Target::round(player, {306, 8, 40, 40}, "forward.end.fill", 17, [this] { if (media()) media()->next(); });
+        song_ = put(player, menus::makeLabel(15, FontWeight::Semibold), {kPad + 60, 8, 142, 20});
+        artist_ = put(player, menus::makeLabel(13, FontWeight::Medium, tone::sub()), {kPad + 60, 29, 142, 18});
+        const auto button = [&](const char *name, double x, Run action) {
+            return put(player, PanelButton::round(name, 36, 18, std::move(action), PanelButton::Look::Plain), {x, 10, 36, 36});
+        };
+        previous_ = button("backward.fill", kEnd - 102, [this] { if (media()) media()->previous(); });
+        play_ = button("play.fill", kEnd - 66, [this] { if (media()) media()->playPause(); });
+        next_ = button("forward.fill", kEnd - 30, [this] { if (media()) media()->next(); });
         lines_[MediaLine].space = [this] { if (media()) media()->playPause(); };
+        position_ = put(*scroll_, menus::makeProgress(), {});
     }
 
-    static std::string percent(double value) { return std::to_string(std::lround(value * 100)) + "%"; }
+    void setProfile(size_t index) {
+        if (system() && index < profiles_.size()) system()->setPowerProfile(profiles_[index].id);
+    }
 
-    // Lines the machine has nothing to say on give their room back
-    void layoutHome(bool animated) {
-        double y = 0;
-        const auto arrange = [&] {
-            for (auto &line : lines_) {
-                line.view->setHidden(!line.shown);
-                if (!line.shown) continue;
-                y += line.gap;
-                line.view->setFrame({0, y, kWidth, line.height});
-                y += line.height;
+    // Lines the machine has nothing to say on give their room back, and the sheet is as tall as what is left
+    void layoutHome() {
+        const auto at = menus::controlLayout({
+            .battery = battery_, .notices = lines_[QuietLine].shown, .brightness = lines_[BrightnessLine].shown,
+            .volume = lines_[VolumeLine].shown, .profiles = lines_[ProfileLine].shown, .media = lines_[MediaLine].shown});
+        const double room = surface_->config().size.height, height = std::min(at.height, room);
+        View::performWithoutAnimation([&] {
+            const double top = surface_->config().anchors & wl::AnchorBottom ? room - height : 0;
+            glass_.setFrame({0, top, kWidth, height});
+            surface_->setInputRegion(std::vector<wl::Rect>{{0, top, kWidth, height}});
+            body_->setBounds({0, 0, kWidth, height});
+            body_->setCenter({kWidth / 2, height / 2});
+            nav_->view()->setFrame({0, 0, kWidth, height});
+            if (detail_) detail_->resize(height);
+            scroll_->setFrame({0, 0, kWidth, height});
+            scroll_->setContentSize({kWidth, at.height});
+            const double number = menus::textWidth(*percent_);
+            percent_->setFrame({kPad, at.header - 3, number, 36});
+            time_->setFrame({kPad + number + 10, at.header + 6, kEnd - 84 - kPad - number - 10, 20});
+            settings_->setFrame({kEnd - 76, at.header, 34, 34});
+            session_->setFrame({kEnd - 34, at.header, 34, 34});
+            charge_->setHidden(!battery_);
+            charge_->setFrame({kPad, at.charge, kEnd - kPad, 6});
+            const double tops[] = {at.wifi, at.bluetooth, at.quiet, at.brightness, at.volume, at.profiles - 6, at.media - 4};
+            for (size_t i = 0; i < kLines; ++i) {
+                lines_[i].view->setHidden(!lines_[i].shown);
+                lines_[i].view->setFrame({0, tops[i], kWidth, lines_[i].view->bounds().size.height});
             }
-        };
-        if (animated) menus::motion::run(.2, true, arrange);
-        else View::performWithoutAnimation(arrange);
-        scroll_->setContentSize({kWidth, y + kBottom});
+            position_->setHidden(!lines_[MediaLine].shown);
+            position_->setFrame({kPad, at.position, kEnd - kPad, 6});
+        });
     }
 
     void setShown(LineIndex index, bool shown) {
-        if (std::exchange(lines_[index].shown, shown) != shown) layoutHome(visible());
+        if (std::exchange(lines_[index].shown, shown) != shown && visible()) layoutHome();
     }
 
     void updateConnections() {
         const auto network = system() ? system()->network() : os_services::NetworkState{};
         const auto bluetooth = system() ? system()->bluetooth() : os_services::BluetoothState{};
-        networkOn_ = network.wifiEnabled;
-        const auto show = [this](LineIndex index, const char *kind, const char *symbol, const std::string &name, std::string status, bool available, bool on) {
-            auto &view = links_[index];
-            view.mark->show(symbol);
-            view.title->setText(name.empty() ? kind : menus::oneLine(name));
-            const auto &error = errors_[index];
-            view.detail->setStyle(kLabel, error.empty() ? sub : danger);
-            view.detail->setText(error.empty() ? name.empty() ? std::move(status) : kind + (" " + status) : error);
-            view.toggle->setHidden(!available);
-            view.toggle->setEnabled(available);
-            if (view.toggle->isOn() != on) view.toggle->setOn(on, visible());
-        };
-        const bool wifi = network.available && network.wifiEnabled;
-        show(WifiLine, "Wi-Fi", wifi || !network.available ? "wifi" : "wifi.slash", wifi ? network.ssid : "",
-             !network.available ? "사용할 수 없음" : !wifi ? "꺼짐" : network.ssid.empty() ? "연결 안 됨" : "연결됨", network.available, wifi);
-        const auto devices = std::ranges::count_if(bluetooth.devices, &os_services::BluetoothDevice::connected);
-        const bool blue = bluetooth.available && bluetooth.powered;
-        show(BluetoothLine, "블루투스", "bluetooth", blue ? bluetooth.connectedName() : "",
-             !bluetooth.available ? "사용할 수 없음" : !blue ? "꺼짐" : devices == 0 ? "연결 안 됨"
-             : devices == 1 ? "연결됨" : "외 " + std::to_string(devices - 1) + "대 연결됨", bluetooth.available, blue);
-        updateNotices();
-    }
-
-    void updateNotices() {
         const auto *service = notifications();
-        const size_t count = service ? service->history().size() : 0;
-        noticeCount_->setText(count ? std::to_string(count) + "개" : "새 알림 없음");
-        if (quiet_->isOn() != (service && service->dnd())) quiet_->setOn(service && service->dnd(), visible());
-        setShown(NoticesLine, service);
+        networkOn_ = network.wifiEnabled;
+        const auto states = menus::connections(network, bluetooth, service && service->dnd(), service ? service->history().size() : 0);
+        for (size_t i = 0; i < states.size(); ++i) {
+            const auto &state = states[i];
+            auto &view = links_[i];
+            view.mark->show(state.symbol);
+            view.title->setText(state.title);
+            view.detail->setText(errors_[i].empty() ? state.status : errors_[i]);
+            view.toggle->setHidden(!state.available);
+            view.toggle->setEnabled(state.available);
+            if (view.toggle->isOn() != state.on) view.toggle->setOn(state.on, visible());
+        }
         setShown(QuietLine, service);
     }
 
     void setService(Page page, bool enabled) {
         if (page == Page::Wifi && system()) {
-            errors_[0].clear();
+            errors_[WifiLine].clear();
             system()->setWifiEnabled(enabled);
         } else if (page == Page::Bluetooth && system()) {
-            errors_[1].clear();
+            errors_[BluetoothLine].clear();
             system()->setBluetoothEnabled(enabled);
         } else if (page == Page::Inbox && notifications()) {
             notifications()->setDnd(enabled);
@@ -1188,38 +785,36 @@ struct ControlCenterPanel::Impl {
     void updateLevels() {
         const auto audio = system() ? system()->audio() : os_services::AudioState{};
         const auto light = system() ? system()->brightness() : os_services::BrightnessState{};
-        const auto show = [](LevelLine &view, double value, const std::string &text) {
-            if (view.slider->isTracking()) return; // the hand knows better than the last report
-            view.value->setFigures(text);
-            if (std::abs(view.slider->value() - float(value)) > .0005f) view.slider->setValue(float(value));
+        const auto show = [](LevelSlider &slider, double value) {
+            if (slider.isTracking()) return; // the hand knows better than the last report
+            if (std::abs(slider.value() - float(value)) > .0005f) slider.setValue(float(value));
         };
-        show(levels_[0], light.value, percent(light.value));
-        show(levels_[1], std::min(audio.volume, 1.), audio.muted ? "음소거" : percent(audio.volume));
-        mute_->mark->show(menus::volumeSymbol(audio.volume, audio.muted));
-        const bool lightMode = context_.isLight();
-        names_[ThemeLine]->setText(lightMode ? "밝은 화면" : "어두운 화면");
-        const size_t selected = lightMode ? 0 : 1;
-        if (theme_->selectedSegmentIndex() != selected) theme_->setSelectedSegmentIndex(selected, visible());
+        show(*sliders_[0], light.value);
+        show(*sliders_[1], std::min(audio.volume, 1.));
+        mute_->setSymbol(menus::volumeSymbol(audio.volume, audio.muted));
         setShown(BrightnessLine, light.available);
         setShown(VolumeLine, audio.available);
-        setShown(OutputLine, audio.available);
     }
 
     void updatePower() {
         const auto battery = system() ? system()->battery() : os_services::BatteryState{};
         const auto profile = system() ? system()->powerProfile() : os_services::PowerProfileState{};
-        profiles_ = menus::powerProfiles(profile);
+        percent_->setText(battery.available ? std::to_string(battery.percent) + "%" : "전원");
+        time_->setText(menus::batteryTime(battery));
+        charge_->setProgress(float(battery.percent) / 100);
+        battery_ = battery.available;
+        auto next = menus::powerProfiles(profile);
+        if (next != profiles_) {
+            profiles_ = std::move(next);
+            std::vector<Segment> segments;
+            for (const auto &choice : profiles_) segments.push_back({choice.title, nullptr});
+            segments_->setSegments(std::move(segments));
+        }
         const auto active = std::ranges::find(profiles_, profile.active, &menus::PowerProfile::id);
-        const bool choice = !profiles_.empty();
-        marks_[BatteryLine]->show(battery.available ? menus::batterySymbol(battery) : "bolt.fill");
-        names_[BatteryLine]->setText(battery.available ? "배터리 " + std::to_string(battery.percent) + "%" : "전원 모드");
-        energy_->setText(battery.available ? menus::batteryDetail(battery) : "전원 연결됨");
-        profile_->setText(active != profiles_.end() ? active->title : "");
-        profileArrow_->setHidden(!choice);
-        auto &line = lines_[BatteryLine];
-        line.enter = choice ? Run([this] { this->show(Page::Power); }) : Run();
-        line.view->run(line.enter);
-        setShown(BatteryLine, battery.available || choice);
+        const auto selected = active == profiles_.end() ? std::nullopt : std::optional(size_t(active - profiles_.begin()));
+        if (segments_->selectedSegmentIndex() != selected) segments_->setSelectedSegmentIndex(selected, visible());
+        lines_[ProfileLine].shown = !profiles_.empty();
+        if (visible()) layoutHome(); // the number may be wider now
     }
 
     void updateMedia() {
@@ -1231,29 +826,32 @@ struct ControlCenterPanel::Impl {
                 artUrl_ = player->artUrl;
                 const double scale = surface_->displayScale();
                 const bool local = artUrl_.starts_with("file://") || artUrl_.starts_with("/");
-                const auto cover = local ? imageOf(icons_.load(artUrl_, int(std::ceil(24 * scale))), scale) : nullptr;
-                cover_->setImage(cover);
-                note_->setHidden(bool(cover));
+                cover_->setImage(local ? imageOf(icons_.load(artUrl_, int(std::ceil(kMedia * scale))), scale) : nullptr);
+                cover_->setHidden(!cover_->image());
+                note_->setHidden(bool(cover_->image()));
             }
-            play_->mark->show(player->playing() ? "pause.fill" : "play.fill");
+            play_->setSymbol(player->playing() ? "pause.fill" : "play.fill");
             play_->setEnabled(player->playing() ? player->canPause : player->canPlay);
             previous_->setHidden(!player->canGoPrevious);
             next_->setHidden(!player->canGoNext);
         }
         setShown(MediaLine, player);
+        if (visible()) readPosition();
     }
 
-    // The name of the output in use. It is read when the panel opens, and at no other time without being asked.
-    void readOutputs() {
-        if (!lines_[OutputLine].shown) return;
-        if (!outputs_) outputs_ = std::make_unique<menus::AudioOutputs>(context_.app.loop());
-        outputs_->read([this](std::vector<menus::DetailRow> rows) { nameOutput(rows); });
-    }
-
-    void nameOutput(const std::vector<menus::DetailRow> &rows) {
-        const auto active = std::ranges::find(rows, true, &menus::DetailRow::active);
-        names_[OutputLine]->setText(active == rows.end() ? "소리 출력" : active->title);
-        marks_[OutputLine]->show(active == rows.end() ? "speaker.wave.2.fill" : active->symbol);
+    // Players do not announce where they are. They are asked while something plays and the bar is in sight, as often as the
+    // bar moves by a pixel but not more than once a second.
+    void readPosition() {
+        clock_->stop();
+        const auto *player = media() ? media()->active() : nullptr;
+        if (!player || !visible() || detail_) return;
+        if (player->lengthUs <= 0) return position_->setProgress(0);
+        media()->queryPosition([this, life = std::weak_ptr(lifetime_), length = double(player->lengthUs)](int64_t position) {
+            if (!life.expired() && visible()) position_->setProgress(float(std::clamp(double(position) / length, 0., 1.)));
+        });
+        if (!player->playing()) return;
+        const double pixels = (kEnd - kPad) * surface_->displayScale();
+        clock_->start(std::chrono::milliseconds(std::max<int64_t>(1000, int64_t(double(player->lengthUs) / 1000 / pixels))));
     }
 
     // ---- The keyboard ----
@@ -1288,20 +886,18 @@ struct ControlCenterPanel::Impl {
         }
     }
 
-    // -1 is nowhere, and kLines the button in the bar
+    // -1 is nowhere, and after the lines come the two buttons at the top
     void setFocus(int next) {
-        const auto at = [this](int index) -> Target * {
-            return index < 0 ? nullptr : index == kLines ? settings_.get() : lines_[size_t(index)].view.get();
+        const auto mark = [this](int index, bool focused) {
+            if (index < 0) return;
+            if (index >= kLines) (index == kLines ? settings_ : session_)->setFocused(focused);
+            else lines_[size_t(index)].view->setFocused(focused);
         };
-        if (auto *before = at(focus_)) before->setFocused(false);
+        mark(focus_, false);
         focus_ = next;
-        auto *now = at(next);
-        if (!now) return;
-        now->setFocused(true);
-        if (next == kLines) return;
-        const auto center = now->center();
-        const auto size = now->bounds().size;
-        scroll_->scrollRectToVisible({0, center.y - size.height / 2 - 8, size.width, size.height + 16}, false);
+        mark(next, true);
+        if (next >= 0 && next < kLines) menus::reveal(*scroll_, menus::frameOf(*lines_[size_t(next)].view));
+        else if (next >= kLines) scroll_->setContentOffset({});
     }
 
     bool step(int direction) {
@@ -1309,7 +905,7 @@ struct ControlCenterPanel::Impl {
             detail_->moveFocus(detail_->focus < 0 ? 0 : detail_->focus + direction);
             return true;
         }
-        std::vector<int> order{kLines};
+        std::vector<int> order{kLines, kLines + 1};
         for (int index = 0; index < kLines; ++index)
             if (lines_[size_t(index)].shown) order.push_back(index);
         const auto here = std::ranges::find(order, focus_);
@@ -1330,6 +926,7 @@ struct ControlCenterPanel::Impl {
             return true;
         }
         if (focus_ == kLines) settings();
+        else if (focus_ > kLines) session();
         else if (focus_ >= 0) {
             const auto &line = lines_[size_t(focus_)];
             const Run run = enter && line.enter ? line.enter : line.space ? line.space : line.enter;
@@ -1370,7 +967,10 @@ struct ControlCenterPanel::Impl {
         return [this, life = std::weak_ptr(lifetime_)](bool) {
             if (life.expired()) return;
             moving_ = false;
-            if (nav_->topViewController() == home_) detail_.reset();
+            if (nav_->topViewController() == home_) {
+                detail_.reset();
+                readPosition();
+            }
             if (std::exchange(pendingBack_, false) && detail_) back(visible());
         };
     }
@@ -1391,22 +991,18 @@ struct ControlCenterPanel::Impl {
 
     void show(Page page) {
         if (moving_ || !visible() || detail_) return;
-        static constexpr const char *names[] = {"Wi-Fi", "블루투스", "알림", "소리 출력", "전원 모드"};
+        static constexpr const char *names[] = {"Wi-Fi", "블루투스", "알림", "소리 출력"};
+        clock_->stop();
         detail_ = make_shared<Detail>(page);
-        detail_->controller->view()->setFrame({0, 0, kWidth, kHeight - kBarTop});
+        auto &root = *detail_->controller->view();
+        root.setFrame(home_->view()->bounds());
         detail_->build(detail_, names[size_t(page)], [this] { back(); });
-        const auto item = detail_->controller->navigationItem();
         if (page == Page::Inbox) {
-            auto end = barView(76);
-            detail_->clear = Target::round(*end, {-2, 2, 88, 36}, {}, 0, [this] { if (notifications()) notifications()->clear(); });
-            place<Words>(*detail_->clear, {0, 0, 78, 36}, kStrong, point, TextAlignment::Right)->setText("모두 지우기");
-            item->setRightBarButtonItem(barItem(end));
+            detail_->clear = PanelButton::create({.title = "모두 지우기", .symbol = {}, .height = 34}, [this] { if (notifications()) notifications()->clear(); });
+            const double width = detail_->clear->fittingWidth();
+            put(root, detail_->clear, {kEnd - width, 24, width, 34});
         } else if (page == Page::Wifi || page == Page::Audio) {
-            auto end = barView(40);
-            detail_->refresh = Target::round(*end, {10, 0, 40, 40}, "arrow.clockwise", 18, [this] { reload(true); });
-            detail_->spinner->setFrame({20, 10, 20, 20});
-            end->addSubview(detail_->spinner);
-            item->setRightBarButtonItem(barItem(end));
+            detail_->refresh = put(root, PanelButton::round("arrow.clockwise", 34, 14, [this] { reload(true); }), {kEnd - 34, 24, 34, 34});
         }
         reload(true);
         nav_->pushViewController(detail_->controller, true, transition());
@@ -1428,7 +1024,7 @@ struct ControlCenterPanel::Impl {
         if (on(Page::Wifi) && system() && system()->network().available) add("Wi-Fi 사용", networkOn_ ? "wifi" : "wifi.slash", networkOn_, Page::Wifi);
         if (on(Page::Bluetooth) && system() && system()->bluetooth().available)
             add("블루투스 사용", "bluetooth", system()->bluetooth().powered, Page::Bluetooth);
-        if (on(Page::Inbox) && notifications()) add("방해 금지", "bell.slash", notifications()->dnd(), Page::Inbox);
+        if (on(Page::Inbox) && notifications()) add("방해 금지", "moon.fill", notifications()->dnd(), Page::Inbox);
         if (!message.empty()) {
             Entry entry;
             entry.kind = Entry::Kind::Message;
@@ -1450,7 +1046,6 @@ struct ControlCenterPanel::Impl {
         const auto request = ++page.request;
         setBusy(false);
         if (on(Page::Inbox)) return showNotices();
-        if (on(Page::Power)) return showProfiles();
         if (on(Page::Bluetooth)) {
             page.rows = system() ? menus::bluetoothRows(system()->bluetooth()) : std::vector<menus::DetailRow>{};
             return showRows();
@@ -1466,7 +1061,6 @@ struct ControlCenterPanel::Impl {
             if (!page || page->request != request) return;
             setBusy(false);
             page->rows = std::move(rows);
-            if (on(Page::Audio)) nameOutput(page->rows);
             showRows();
         };
         if (on(Page::Audio)) {
@@ -1509,7 +1103,6 @@ struct ControlCenterPanel::Impl {
                 entry.busy = true;
                 entry.detail = on(Page::Audio) ? "바꾸는 중" : row.active ? "연결을 끊는 중" : "연결하는 중";
             } else if (row.id == page.failure) {
-                entry.failed = true;
                 entry.detail = page.needsPassword == row.id ? "암호가 필요해요. 한 번 더 누르면 설정에서 연결할 수 있어요."
                                : on(Page::Audio)            ? "출력을 바꾸지 못했어요. 한 번 더 눌러 주세요."
                                                             : "연결하지 못했어요. 한 번 더 눌러 주세요.";
@@ -1518,21 +1111,6 @@ struct ControlCenterPanel::Impl {
             entries.push_back(std::move(entry));
         }
         page.show(std::move(entries));
-    }
-
-    void showProfiles() {
-        std::vector<Entry> entries;
-        const auto active = system() ? system()->powerProfile().active : std::string();
-        for (const auto &profile : profiles_) {
-            Entry entry;
-            entry.id = profile.id;
-            entry.title = profile.title;
-            entry.active = profile.id == active;
-            if (entry.active) entry.detail = "사용 중";
-            entry.choose = [this, id = profile.id] { if (system()) system()->setPowerProfile(id); };
-            entries.push_back(std::move(entry));
-        }
-        detail_->show(std::move(entries));
     }
 
     void choose(const menus::DetailRow &row) {
@@ -1600,36 +1178,34 @@ struct ControlCenterPanel::Impl {
     ShellContext &context_;
     std::optional<bool> appearance_;
     shared_ptr<int> lifetime_ = make_shared<int>();
-    // Made when the panel first opens, not before
+    // Made when the panel first opens, not before; the outputs when their page does
     std::unique_ptr<menus::PanelSurface> surface_;
     std::unique_ptr<menus::AudioOutputs> outputs_;
-    std::unique_ptr<wl::Timer> busyTimer_, goneTimer_;
+    std::unique_ptr<wl::Timer> busyTimer_, goneTimer_, clock_;
     menus::Connections connections_;
     os_services::IconResolver icons_;
 
-    shared_ptr<VisualEffectView> glass_;
+    menus::Glass glass_;
     shared_ptr<View> body_;
     shared_ptr<NavigationController> nav_;
     shared_ptr<ViewController> home_;
     shared_ptr<Detail> detail_;
     shared_ptr<ScrollView> scroll_;
     std::array<Line, kLines> lines_;
-    std::array<ConnectionLine, 2> links_;
-    std::array<LevelLine, 2> levels_;
-    std::array<shared_ptr<Mark>, kLines> marks_;
-    std::array<shared_ptr<Words>, kLines> names_;
-    std::array<std::string, 2> errors_;
-    shared_ptr<Target> settings_, mute_, previous_, play_, next_;
-    shared_ptr<SegmentedControl> theme_;
-    shared_ptr<Switch> quiet_;
-    shared_ptr<Words> energy_, profile_, noticeCount_, song_, artist_;
-    shared_ptr<Mark> profileArrow_, note_;
+    std::array<ConnectionLine, menus::kConnections> links_;
+    std::array<std::string, menus::kConnections> errors_;
+    std::array<shared_ptr<LevelSlider>, 2> sliders_;
+    shared_ptr<Label> percent_, time_, song_, artist_;
+    shared_ptr<PanelButton> settings_, session_, theme_, mute_, outputsButton_, previous_, play_, next_;
+    shared_ptr<ProgressView> charge_, position_;
+    shared_ptr<menus::PanelSegments> segments_;
+    shared_ptr<View> note_;
     shared_ptr<ImageView> cover_;
     std::vector<menus::PowerProfile> profiles_;
     std::string artUrl_;
     int focus_ = -1;
     unsigned turn_ = 0;
-    bool leaving_ = false, moving_ = false, pendingBack_ = false, networkOn_ = false;
+    bool battery_ = false, leaving_ = false, moving_ = false, pendingBack_ = false, networkOn_ = false;
 };
 
 ControlCenterPanel::ControlCenterPanel(ShellContext &context) : impl_(std::make_unique<Impl>(context)) {}

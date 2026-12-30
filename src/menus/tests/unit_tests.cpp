@@ -132,53 +132,71 @@ void lists(const DesktopAppsService &apps) {
     EQUAL(results[0].id, "1920");
     EQUAL(results.back().title, "AI에게 물어보기: 1280 * 1.5");
 
-    std::vector<AgentTask> tasks(4);
+    // The agent: what it is at, the newest first, then what it finished within the hour
+    constexpr int64_t minute = 60000, now = 1000 * minute;
+    std::vector<AgentTask> tasks(5);
     for (size_t i = 0; i < tasks.size(); ++i) {
         tasks[i].id = std::to_string(i);
         tasks[i].prompt = "작업 " + std::to_string(i);
         tasks[i].status = "done";
-        tasks[i].createdAtMs = 1000 - int64_t(i);
+        tasks[i].createdAtMs = now - 90 * minute;
+        tasks[i].finishedAtMs = now - int64_t(12 + 24 * i) * minute; // 12, 36, 60, ... minutes ago
     }
-    tasks[3].status = "running";
-    auto task = runningTask(tasks);
-    CHECK(task && task->kind == Entry::Kind::Task);
-    EQUAL(task->id, "3");
-    EQUAL(task->detail, "진행 중");
-    tasks[3].currentTool = "read_file";
-    EQUAL(runningTask(tasks)->detail, "read_file");
-    tasks[1].status = "running";
-    task = runningTask(tasks);
-    EQUAL(task->id, "1"); // the newest
-    EQUAL(task->detail, "외 1개 진행 중");
-    tasks[1].status = tasks[3].status = "done";
-    CHECK(!runningTask(tasks) && !runningTask({}));
+    tasks[0].engine = "claude";
+    auto rows = agentRows(tasks, now, 9);
+    EQUAL(rows.size(), 2u);
+    CHECK(rows[0].kind == Entry::Kind::Task && !rows[0].running);
+    EQUAL(rows[0].id, "0");
+    EQUAL(rows[0].detail, "Claude, 12분 전에 끝남");
+    EQUAL(rows[1].detail, "에이전트, 36분 전에 끝남");
+    tasks[1].status = "failed";
+    EQUAL(agentRows(tasks, now)[1].detail, "에이전트, 36분 전에 오류로 멈춤");
+    tasks[1].status = "cancelled";
+    EQUAL(agentRows(tasks, now)[1].detail, "에이전트, 36분 전에 취소됨");
+    for (const size_t i : {3u, 4u}) {
+        tasks[i].status = "running";
+        tasks[i].engine = "codex";
+        tasks[i].finishedAtMs = 0;
+        tasks[i].createdAtMs = now - int64_t(i == 3 ? 3 * minute : 20);
+    }
+    rows = agentRows(tasks, now);
+    EQUAL(rows.size(), 2u);
+    CHECK(rows[0].running && rows[1].running);
+    EQUAL(rows[0].id, "4");
+    EQUAL(rows[0].detail, "Codex, 방금 시작함");
+    EQUAL(rows[1].detail, "Codex, 3분째 작업 중");
+    EQUAL(agentRows(tasks, now, 9).size(), 4u);
+    CHECK(agentRows({}, now).empty());
 }
 
 void quickControls() {
     NetworkState network{true, true, "우리집", 70};
     BluetoothState bluetooth{true, true, {}};
-    auto rows = connections(network, bluetooth, false, {});
+    auto rows = connections(network, bluetooth, false, 0);
     CHECK(rows[Wifi].on);
     EQUAL(rows[Wifi].status, "우리집");
     CHECK(rows[Bluetooth].on);
     EQUAL(rows[Bluetooth].status, "연결 안 됨");
-    CHECK(rows[Inbox].on); // notifications come in
-    EQUAL(rows[Inbox].status, "새 알림 없음");
+    CHECK(!rows[Quiet].on);
+    EQUAL(rows[Quiet].status, "꺼짐");
     bluetooth.devices = {{"00:11:22:33:44:55", "버즈", "audio-headset", true, true, 80}};
     network.ssid.clear();
-    std::vector<Notification> history(1);
-    history[0].appName = "배터리";
-    EQUAL(connections(network, bluetooth, false, history)[Inbox].status, "배터리");
-    history.resize(3);
-    rows = connections(network, bluetooth, false, history);
+    rows = connections(network, bluetooth, true, 3);
     EQUAL(rows[Wifi].status, "연결 안 됨");
-    EQUAL(rows[Bluetooth].status, "버즈");
-    EQUAL(rows[Inbox].status, "배터리 외 2개");
-    rows = connections(network, bluetooth, true, history);
-    CHECK(!rows[Inbox].on);
-    EQUAL(rows[Inbox].status, "방해 금지 · 3개");
-    EQUAL(connections(network, bluetooth, true, {})[Inbox].status, "방해 금지");
-    rows = connections({}, {}, false, {});
+    EQUAL(rows[Bluetooth].status, "버즈, 80%");
+    CHECK(rows[Quiet].on);
+    EQUAL(rows[Quiet].status, "켜짐, 알림 3개");
+    bluetooth.devices[0].battery = -1;
+    EQUAL(connections(network, bluetooth, false, 0)[Bluetooth].status, "버즈");
+    bluetooth.devices.push_back({"66:77:88:99:AA:BB", "키보드", "input-keyboard", true, true, 50});
+    EQUAL(connections(network, bluetooth, false, 0)[Bluetooth].status, "버즈 외 1대");
+    network.wifiEnabled = bluetooth.powered = false;
+    rows = connections(network, bluetooth, false, 0);
+    for (const auto row : {Wifi, Bluetooth}) {
+        CHECK(rows[row].available && !rows[row].on);
+        EQUAL(rows[row].status, "꺼짐");
+    }
+    rows = connections({}, {}, false, 0);
     for (const auto row : {Wifi, Bluetooth}) {
         CHECK(!rows[row].available && !rows[row].on);
         EQUAL(rows[row].status, "사용할 수 없음");
@@ -193,30 +211,32 @@ void quickControls() {
 
     EQUAL(std::string(volumeSymbol(0.5, true)), "speaker.slash.fill");
     EQUAL(std::string(volumeSymbol(0, false)), "speaker.slash.fill");
-    EQUAL(std::string(volumeSymbol(1, false)), "speaker.wave.3.fill");
+    EQUAL(std::string(volumeSymbol(1, false)), "speaker.fill"); // the waves are at the other end
 
     BatteryState battery;
-    EQUAL(std::string(batterySymbol(battery)), "battery.100.bolt"); // a desktop
+    EQUAL(batteryTime(battery), "전원 연결됨"); // a desktop
     battery.available = true;
     battery.percent = 80;
     battery.status = BatteryState::Status::Discharging;
-    for (const auto &[percent, name] : {std::pair(100, "battery.100"), std::pair(82, "battery.75"), std::pair(50, "battery.50"), std::pair(20, "battery.25"), std::pair(5, "battery.0")}) {
-        battery.percent = percent;
-        EQUAL(std::string(batterySymbol(battery)), name);
-    }
-    battery.percent = 80;
+    EQUAL(batteryTime(battery), "배터리 사용 중"); // nobody knows for how long
     battery.watts = 10;
     battery.energyWh = 35;
     battery.energyFullWh = 50;
-    EQUAL(batteryDetail(battery), "10.0W · 3시간 30분");
+    EQUAL(batteryTime(battery), "3시간 30분 남음");
+    battery.energyWh = 30;
+    EQUAL(batteryTime(battery), "3시간 남음");
+    battery.energyWh = 5;
+    EQUAL(batteryTime(battery), "30분 남음");
+    battery.energyWh = 35;
     battery.status = BatteryState::Status::Charging;
-    EQUAL(batteryDetail(battery), "10.0W · 완충까지 1시간 30분");
-    battery.status = BatteryState::Status::Full;
+    EQUAL(batteryTime(battery), "완충까지 1시간 30분");
     battery.watts.reset();
-    EQUAL(batteryDetail(battery), "완충됨");
+    EQUAL(batteryTime(battery), "충전 중");
+    battery.status = BatteryState::Status::Full;
+    EQUAL(batteryTime(battery), "완충됨");
     battery.status = BatteryState::Status::NotCharging;
     battery.onAcPower = true;
-    EQUAL(batteryDetail(battery), "전원 연결됨");
+    EQUAL(batteryTime(battery), "전원 연결됨");
 }
 
 void controlDetails() {
@@ -250,90 +270,69 @@ void controlDetails() {
     for (const char *none : {"", "[", "{}", "[]", "[1, null]"}) CHECK(audioRows(none, "a").empty());
 }
 
-void faderScale() {
-    const FaderScale scale{6, 192};
-    EQUAL(scale.position(0), 6.0);
-    EQUAL(scale.position(1), 198.0);
-    EQUAL(scale.position(7), 198.0);
-    for (const double value : {0.0, 0.25, 0.5, 1.0}) CHECK(std::abs(scale.valueAt(scale.position(value)) - value) < 1e-9);
-    EQUAL(scale.valueAt(-50), 0.0);
-    EQUAL(scale.valueAt(900), 1.0);
-    EQUAL((FaderScale{6, 0}.valueAt(5)), 0.0);
-}
-
 using Rect = uiui::wayland::Rect;
 
 void controlLayouts() {
-    for (const bool media : {false, true}) {
-        const ControlRows at = controlRows(media);
-        EQUAL(at.height, media ? 424.0 : 348.0);
-        // From top to bottom, cleanly ordered with zero overlap
-        const double edges[] = {at.header, at.bentoRow1, at.bentoRow2, at.brightness, at.volume, at.media, at.inbox, at.height};
+    const auto all = controlLayout({});
+    EQUAL(all.height, 514.0);
+    EQUAL(controlLayout({.media = false}).height, all.height - 94);
+    // Every combination runs from top to bottom, and never past the sheet with everything
+    for (unsigned bits = 0; bits < 64; ++bits) {
+        const ControlParts parts{bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8), bool(bits & 16), bool(bits & 32)};
+        const auto at = controlLayout(parts);
+        const double edges[] = {at.header, at.charge, at.wifi, at.bluetooth, at.quiet, at.brightness, at.volume, at.profiles, at.media, at.position};
         CHECK(std::ranges::is_sorted(edges));
-        for (const double edge : {at.header, at.bentoRow1, at.bentoRow2, at.brightness, at.volume, at.media, at.inbox, at.height})
-            EQUAL(std::fmod(edge, 4), 0.0);
-        // Everything above the player never shifts relative to top; inbox stays anchored to bottom edge
-        const ControlRows most = controlRows(true);
-        EQUAL(at.volume, most.volume);
-        EQUAL(at.height - at.inbox, most.height - most.inbox);
-    }
-    EQUAL(pageHeight(0, kDetailRow), kPageHeader + kDetailRow + 10.0); // empty note
-    EQUAL(pageHeight(3, kDetailRow), kPageHeader + 3 * kDetailRow + 10.0);
-    for (const double row : {kDetailRow, kInboxRow}) {
-        double before = 0;
-        for (size_t rows = 1; rows < 40; ++rows) {
-            const double height = pageHeight(rows, row);
-            CHECK(height <= kControlHeight && height >= before);
-            before = height;
-        }
-        EQUAL(std::fmod(before - kPageHeader, row), row / 2); // half of one more
+        CHECK(at.height <= all.height);
+        // The last thing that is there is as far from the bottom as the first is from the top
+        const double last = parts.media ? at.position + 8 : parts.profiles ? at.profiles + 34
+                            : parts.volume ? at.volume + 32 : parts.brightness ? at.brightness + 32 : 0;
+        if (last > 0) EQUAL(at.height - last, kControlPad);
+        else CHECK(at.height > at.quiet);
     }
 }
 
 void startLayouts() {
-    EQUAL(kStartWidth, 648.0);
-    // Two rows of pins + section title + first row of all apps + partial peek of second row
-    const double secondAllRow = kStartField + 6 + 2 * (kAppTileHeight + kStartGap) + 28 + (kAppTileHeight + kStartGap);
-    CHECK(kStartCard > secondAllRow + 12 && kStartCard < secondAllRow + kAppTileHeight - 24);
-    // Everything that was found is in sight, however much that is
-    EQUAL(startResultsHeight(kStartResults), kStartCard);
-    EQUAL(startResultsHeight(0), kStartField + 8 + 44 + 10);
-    CHECK(startResultsHeight(1) < startResultsHeight(2));
+    using enum StartSection;
+    EQUAL(startLeft(1280), 124); // the agent's panel begins at 752, a gap of 8 from there
+    EQUAL(startLeft(1000), 8);
+    // The approved sheet: twelve pins and two tasks
+    const std::vector<StartGroup> groups{{Pinned, 12}, {Task, 2}};
+    EQUAL(startHeight(groups, 900), kStartPageTop + 2 * kAppTileHeight + kStartSectionGap + kStartSectionTitle + 2 * kStartRow + kStartFoot);
+    EQUAL(startHeight(groups, kStartHeight), kStartHeight);
+    EQUAL(startHeight({}, 900), kStartPageTop + 4 * kStartRow + kStartFoot); // never less than four results take
+    EQUAL(startPageHeight({}), 0.0);
+    // The items cover the width between the margins, and one follows the other
+    EQUAL(startItem(groups, 0).x, kStartPad);
+    EQUAL(startItem(groups, 5).x + startItem(groups, 5).width, kStartWidth - kStartPad);
+    EQUAL(startItem(groups, 6).y, kAppTileHeight);
+    EQUAL(startItem(groups, 12).y, 2 * kAppTileHeight + kStartSectionGap + kStartSectionTitle);
+    EQUAL(startItem(groups, 13).y + kStartRow, startPageHeight(groups));
+    CHECK(startItem(groups, 14) == Rect{});
 }
 
 void arrowKeys() {
-    // 0 1 2 3 / 4 5 and then 6 7 8 9 / 10
-    const std::vector<size_t> sections{6, 5};
-    const auto step = [&](size_t from, Direction direction) { return int(gridStep(sections, 4, from, direction).value_or(99)); };
+    // 0 ... 5 / 6 7, then 8 / 9, then 10 ... 15 / 16
+    const std::vector<StartGroup> groups{{StartSection::Pinned, 8}, {StartSection::Task, 2}, {StartSection::All, 7}};
+    const auto step = [&](size_t from, Direction direction) { return int(gridStep(groups, from, direction).value_or(99)); };
     using enum Direction;
-    EQUAL(step(1, Down), 5);
-    EQUAL(step(3, Down), 5); // the row below is shorter
-    EQUAL(step(4, Down), 6); // on to the next section
-    EQUAL(step(5, Down), 7);
+    EQUAL(step(1, Down), 7);
+    EQUAL(step(4, Down), 7); // the row below is shorter
+    EQUAL(step(7, Down), 8); // on to the next section
+    EQUAL(step(8, Down), 9);
     EQUAL(step(9, Down), 10);
-    EQUAL(step(10, Down), 99);
-    EQUAL(step(4, Up), 0);
-    EQUAL(step(8, Up), 5);
+    EQUAL(step(15, Down), 16);
+    EQUAL(step(16, Down), 99);
+    EQUAL(step(12, Up), 9);
+    EQUAL(step(8, Up), 6);
+    EQUAL(step(6, Up), 0);
     EQUAL(step(2, Up), 99);
-    EQUAL(step(3, Right), 4); // in reading order
-    EQUAL(step(5, Right), 6);
-    EQUAL(step(6, Left), 5);
+    EQUAL(step(5, Right), 6); // in reading order
+    EQUAL(step(7, Right), 8);
+    EQUAL(step(10, Left), 9);
     EQUAL(step(0, Left), 99);
-    EQUAL(step(10, Right), 99);
-    EQUAL(int(gridStep({0, 3}, 4, 0, Up).value_or(99)), 99); // no pins
-    CHECK(!gridStep({}, 4, 0, Down));
-}
-
-void toasts() {
-    CHECK(toastRects({}, 336).empty());
-    const auto rects = toastRects({80, 64}, 336);
-    EQUAL(rects.size(), 2u);
-    CHECK((rects[0] == uiui::wayland::Rect{0, 0, 336, 80}));
-    CHECK((rects[1] == uiui::wayland::Rect{0, 80 + kCardGap, 336, 64}));
-    // The gap belongs to the window below
-    CHECK(rects[0].y + rects[0].height < rects[1].y);
-    // Four of the tallest toasts fit; what does not gets no input either
-    CHECK(toastRects({86, 86, 86, 86}, 336).back().y + 86 <= 400); // as many as the service shows at once
+    EQUAL(step(16, Right), 99);
+    EQUAL(int(gridStep({{StartSection::Pinned, 0}, {StartSection::All, 3}}, 0, Up).value_or(99)), 99); // no pins
+    CHECK(!gridStep({}, 0, Down));
 }
 
 // Where the compositor puts a surface on a 1280x800 output of which `zone` is reserved at the bar's edge
@@ -354,29 +353,31 @@ void placement() {
     using namespace uiui::wayland;
     struct Case {
         const char *edge;
-        bool autoHide, centered;
+        bool autoHide;
+        BarEnd end;
         uint32_t anchors;
         Margins margins;
     };
+    using enum BarEnd;
     // The bar's own measures
-    constexpr int32_t deep = os_shell::bar::barDepth(false), side = os_shell::bar::barDepth(true), end = os_shell::bar::kEndMargin;
+    constexpr int32_t deep = os_shell::bar::barDepth(false), side = os_shell::bar::barDepth(true);
     const Case cases[] = {
-        {"bottom", true, true, AnchorBottom, {.top = 0, .right = 0, .bottom = deep + 8, .left = 0}},
-        {"bottom", true, false, AnchorBottom | AnchorRight, {.top = 0, .right = end, .bottom = deep + 8, .left = 0}},
-        {"bottom", false, true, AnchorBottom, {.top = 0, .right = 0, .bottom = 8, .left = 0}},
-        {"bottom", false, false, AnchorBottom | AnchorRight, {.top = 0, .right = end, .bottom = 8, .left = 0}},
-        {"top", true, true, AnchorTop, {.top = deep + 8, .right = 0, .bottom = 0, .left = 0}},
-        {"top", true, false, AnchorTop | AnchorRight, {.top = deep + 8, .right = end, .bottom = 0, .left = 0}},
-        {"top", false, true, AnchorTop, {.top = 8, .right = 0, .bottom = 0, .left = 0}},
-        {"top", false, false, AnchorTop | AnchorRight, {.top = 8, .right = end, .bottom = 0, .left = 0}},
-        {"left", true, true, AnchorLeft, {.top = 0, .right = 0, .bottom = 0, .left = side + 8}},
-        {"left", true, false, AnchorBottom | AnchorLeft, {.top = 0, .right = 0, .bottom = end, .left = side + 8}},
-        {"left", false, true, AnchorLeft, {.top = 0, .right = 0, .bottom = 0, .left = 8}},
-        {"left", false, false, AnchorBottom | AnchorLeft, {.top = 0, .right = 0, .bottom = end, .left = 8}},
-        {"right", true, true, AnchorRight, {.top = 0, .right = side + 8, .bottom = 0, .left = 0}},
-        {"right", true, false, AnchorBottom | AnchorRight, {.top = 0, .right = side + 8, .bottom = end, .left = 0}},
-        {"right", false, true, AnchorRight, {.top = 0, .right = 8, .bottom = 0, .left = 0}},
-        {"right", false, false, AnchorBottom | AnchorRight, {.top = 0, .right = 8, .bottom = end, .left = 0}},
+        {"bottom", true, Start, AnchorBottom | AnchorLeft, {.top = 0, .right = 0, .bottom = deep + 8, .left = 8}},
+        {"bottom", true, End, AnchorBottom | AnchorRight, {.top = 0, .right = 8, .bottom = deep + 8, .left = 0}},
+        {"bottom", false, Start, AnchorBottom | AnchorLeft, {.top = 0, .right = 0, .bottom = 8, .left = 8}},
+        {"bottom", false, End, AnchorBottom | AnchorRight, {.top = 0, .right = 8, .bottom = 8, .left = 0}},
+        {"top", true, Start, AnchorTop | AnchorLeft, {.top = deep + 8, .right = 0, .bottom = 0, .left = 8}},
+        {"top", true, End, AnchorTop | AnchorRight, {.top = deep + 8, .right = 8, .bottom = 0, .left = 0}},
+        {"top", false, Start, AnchorTop | AnchorLeft, {.top = 8, .right = 0, .bottom = 0, .left = 8}},
+        {"top", false, End, AnchorTop | AnchorRight, {.top = 8, .right = 8, .bottom = 0, .left = 0}},
+        {"left", true, Start, AnchorTop | AnchorLeft, {.top = 8, .right = 0, .bottom = 0, .left = side + 8}},
+        {"left", true, End, AnchorBottom | AnchorLeft, {.top = 0, .right = 0, .bottom = 8, .left = side + 8}},
+        {"left", false, Start, AnchorTop | AnchorLeft, {.top = 8, .right = 0, .bottom = 0, .left = 8}},
+        {"left", false, End, AnchorBottom | AnchorLeft, {.top = 0, .right = 0, .bottom = 8, .left = 8}},
+        {"right", true, Start, AnchorTop | AnchorRight, {.top = 8, .right = side + 8, .bottom = 0, .left = 0}},
+        {"right", true, End, AnchorBottom | AnchorRight, {.top = 0, .right = side + 8, .bottom = 8, .left = 0}},
+        {"right", false, Start, AnchorTop | AnchorRight, {.top = 8, .right = 8, .bottom = 0, .left = 0}},
+        {"right", false, End, AnchorBottom | AnchorRight, {.top = 0, .right = 8, .bottom = 8, .left = 0}},
     };
     // To the bar's inner side, which is as far from the screen's edge whether it reserves that or not
     const auto gap = [](const std::string &edge, const Rect &r) {
@@ -386,9 +387,9 @@ void placement() {
         const BarPrefs prefs{.edge = c.edge, .autoHide = c.autoHide};
         const int depth = prefs.edge == "left" || prefs.edge == "right" ? side : deep, zone = c.autoHide ? 0 : depth;
         EQUAL(barClearance(prefs), c.autoHide ? depth : 0);
-        const auto panel = c.centered ? panels::startMenu({int32_t(kStartWidth), int32_t(kStartHeight)})
-                                      : panels::controlCenter({int32_t(kControlWidth), int32_t(kControlHeight)});
-        const auto config = besideBar(panel, prefs, c.centered);
+        const auto panel = c.end == Start ? panels::startMenu({int32_t(kStartWidth), int32_t(kStartHeight)})
+                                          : panels::controlCenter({int32_t(kControlWidth), int32_t(controlLayout({}).height)});
+        const auto config = besideBar(panel, prefs, c.end);
         EQUAL(config.anchors, c.anchors);
         CHECK(config.margins == c.margins);
         CHECK(config.size == panel.size && config.nameSpace == panel.nameSpace);
@@ -397,7 +398,7 @@ void placement() {
         CHECK(on.x >= 8 && on.y >= 8 && on.x + on.width <= 1272 && on.y + on.height <= 792);
 
         // Toasts stay in their corner, and only leave it for a bar at the top or the right
-        const auto toasts = clearOfBar(panels::notifications({328, 380}), prefs);
+        const auto toasts = clearOfBar(panels::notifications({360, 380}), prefs);
         EQUAL(toasts.anchors, uint32_t(AnchorTop | AnchorRight));
         EQUAL(toasts.margins.top, c.autoHide && prefs.edge == "top" ? deep + 8 : 8);
         EQUAL(toasts.margins.right, c.autoHide && prefs.edge == "right" ? side + 8 : 8);
@@ -510,11 +511,9 @@ int main() {
     lists(apps);
     quickControls();
     controlDetails();
-    faderScale();
     controlLayouts();
     startLayouts();
     arrowKeys();
-    toasts();
     placement();
     words();
     lazyInitAndCaches(apps);

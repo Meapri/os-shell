@@ -5,27 +5,27 @@
 
 namespace os_shell::agent {
 
-// What a task ran, in the order it ran it. A line too long for its row opens to all of it.
-class ToolList final : public std::enable_shared_from_this<ToolList> {
+// What a task ran, in the order it ran it, behind one line that says how much that was.
+class ToolList final {
     public:
-    static std::shared_ptr<ToolList> create();
-    const std::shared_ptr<uiui::ScrollView> &view() const { return scroll_; }
-    void present(const os_services::AgentTask &task, ipr::Rect frame);
-    void page(int direction);
+    explicit ToolList(Action toggled);
+    const ViewPtr &view() const { return view_; }
+    // The height it needs, 0 for a task that used no tools. Another task's log starts closed.
+    double present(const os_services::AgentTask &task, double width);
 
     private:
     struct Entry {
-        std::string icon, name, detail;
-        bool failed = false;
+        std::string name, detail;
         bool operator==(const Entry &) const = default;
     };
     void rebuild();
 
-    std::shared_ptr<uiui::ScrollView> scroll_;
+    ViewPtr view_, rows_;
+    ButtonPtr toggle_;
     std::string taskId_;
     std::vector<Entry> entries_;
-    std::optional<size_t> open_;
-    double width_ = 0;
+    bool open_ = false, built_ = false;
+    double width_ = 0, height_ = 0;
 };
 
 } // namespace os_shell::agent

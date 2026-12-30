@@ -2,7 +2,7 @@
 // and without any video memory while it is.
 #pragma once
 
-#include "UiUi/Views/ProgressView/ProgressView.h"
+#include "UiUi/Views/Slider/Slider.h"
 #include "os_shell/core/ui_helpers.hpp"
 
 #include <string>
@@ -12,6 +12,12 @@ namespace os_shell::core {
 class OsdPanel final : public PanelInterface {
 public:
     static constexpr double kDefaultDuration = 1.6;
+    static constexpr int kWidth = 272, kHeight = 48;
+
+    // From the bottom of the screen: one gap above the bar, whether that is hidden or not
+    static int bottomMargin(const os_services::BarPrefs &bar) {
+        return kScreenMargin + (bar.edge == "bottom" ? kBarHeight + kGlassGap : 0);
+    }
 
     explicit OsdPanel(ShellContext &context);
     ~OsdPanel() override;
@@ -35,10 +41,10 @@ private:
 
     ShellContext &context_;
     std::unique_ptr<uiui::LinuxHost> host_;
-    std::shared_ptr<uiui::VisualEffectView> card_;
+    std::shared_ptr<GlassCard> card_;
     std::shared_ptr<uiui::ImageView> icon_;
     std::shared_ptr<uiui::Label> title_, readout_;
-    std::shared_ptr<uiui::ProgressView> bar_;
+    std::shared_ptr<uiui::Slider> level_;
     uiui::wayland::Timer timer_;
     std::string symbol_ = "speaker.wave.2.fill";
     double duration_ = kDefaultDuration;

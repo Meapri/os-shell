@@ -5,8 +5,6 @@
 
 namespace os_shell::core {
 
-uiui::Color support(bool light); // ui_helpers.cpp
-
 namespace {
 
 using uiui::wayland::Rect;
@@ -38,7 +36,7 @@ const Zone *findZone(std::string_view key) {
     return nullptr;
 }
 
-constexpr double kLine = 2, kPixel = 2.0 / 3, kInnerRadius = 20;
+constexpr double kRadius = 20;
 
 } // namespace
 
@@ -64,41 +62,34 @@ std::optional<Rect> snapZoneRect(std::string_view name, Size output, os_services
     return Rect{left, top, right - left, bottom - top};
 }
 
-// The outline of the place itself, to the pixel, and nothing in it: no glass, no tag, no travel from the last
-// zone. It ends exactly on the edge. The line lies on whatever the desktop shows there, so the opposite tone runs
-// along both its sides, one physical pixel wide.
+std::optional<Rect> snapPreviewRect(std::string_view zone, Size output, os_services::Insets insets, bool bubbleLeft) {
+    auto rect = snapZoneRect(zone, output, insets, bubbleLeft);
+    if (!rect || zone == "bubble") return rect;
+    if (rect->width <= 2 * kScreenMargin || rect->height <= 2 * kScreenMargin) return std::nullopt;
+    return Rect{rect->x + kScreenMargin, rect->y + kScreenMargin, rect->width - 2 * kScreenMargin,
+                rect->height - 2 * kScreenMargin};
+}
+
+// One sheet of glass and nothing on it. It does not travel from the last zone.
 class SnapPreviewPanel::RootView final : public uiui::View {
 public:
     const Zone *zone = nullptr;
     os_services::Insets reserved;
     bool bubbleLeft = false;
 
-    void build() {
-        addSubview(ground_);
-        addSubview(line_);
-    }
+    void build() { addSubview(sheet_); }
 
 protected:
     void layoutSubviews() override {
         View::layoutSubviews();
         const auto [w, h] = bounds().size;
-        const auto rect = zone ? snapZoneRect(zone->key, {int(w), int(h)}, reserved, bubbleLeft) : std::nullopt;
-        ground_->setHidden(!rect);
-        line_->setHidden(!rect);
-        if (!rect) return;
-        const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-        const auto edge = [&](double x) { return std::round(x * scale) / scale; };
-        const double left = edge(rect->x), top = edge(rect->y);
-        const ipr::Rect box{left, top, edge(rect->x + rect->width) - left, edge(rect->y + rect->height) - top};
-        ground_->setFrame(box);
-        line_->setFrame({left + kPixel, top + kPixel, box.size.width - kPixel * 2, box.size.height - kPixel * 2});
+        const auto rect = zone ? snapPreviewRect(zone->key, {int(w), int(h)}, reserved, bubbleLeft) : std::nullopt;
+        sheet_->setHidden(!rect);
+        if (rect) sheet_->setFrame({rect->x, rect->y, rect->width, rect->height});
     }
 
 private:
-    const std::shared_ptr<OutlineView> line_ =
-        std::make_shared<OutlineView>(kInnerRadius + kLine, kLine, ink(ShellPalette::accent));
-    const std::shared_ptr<OutlineView> ground_ =
-        std::make_shared<OutlineView>(kInnerRadius + kLine + kPixel, kLine + kPixel * 2, ink(support));
+    const std::shared_ptr<GlassCard> sheet_ = makeCompositorGlassCard(kRadius);
 };
 
 SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context) {
@@ -120,6 +111,7 @@ SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context) {
         return controller;
     });
     host_->surface().setInputRegion(std::vector<Rect>{});
+    host_->setAdaptiveAppearance(true);
     setAppearance(context.isLight());
 }
 

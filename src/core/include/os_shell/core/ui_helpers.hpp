@@ -1,7 +1,9 @@
-// What every panel is built from: glass the compositor draws, neutral ink, icons and a plain pressable view.
+// What every panel is built from: glass the compositor draws, neutral ink on it, and uiui's own label, symbol and
+// button.
 #pragma once
 
 #include "UiUi/Gestures/HoverGestureRecognizer/HoverGestureRecognizer.h"
+#include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/ImageView/ImageView.h"
 #include "UiUi/Views/Label/Label.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
@@ -12,10 +14,6 @@
 #include <string>
 #include <string_view>
 
-namespace ipr {
-class ShapeLayer;
-} // namespace ipr
-
 namespace os_shell::core {
 
 // The pixels of a service's icon as a UiUi image that is `scale` pixels per point. Null for a null or
@@ -23,19 +21,51 @@ namespace os_shell::core {
 // avoiding a permanent duplicate BGRA8 copy in CPU RAM.
 std::shared_ptr<const uiui::Image> rgbaImageToUiUi(const os_services::ImagePtr &img, double scale = 1.0);
 
+// ---- Measures ----
+
+inline constexpr int kBarHeight = 48;
+inline constexpr int kScreenMargin = 8; // from glass to the edge of the screen
+inline constexpr int kGlassGap = 8;     // from one piece of glass to the next
+inline constexpr double kPillInset = 4; // from the edge of glass to a pill on it
+
+// ---- Tones ----
+
+// Greys only. `light` is the glass, not the theme: what is behind it decides.
+namespace tone {
+uiui::Color ink(bool light);
+uiui::Color sub(bool light);   // smaller writing
+uiui::Color part(bool light);  // what is neither writing nor a sign: the filled part of a line
+uiui::Color pill(bool light);  // what is chosen lies on it
+uiui::Color faint(bool light); // what could be chosen
+} // namespace tone
+
+// A tone that follows the glass it is on
+uiui::Color ink(uiui::Color (*tone)(bool light));
+
+// The shadow that tells a white pill from white glass
+inline constexpr float kPillShadowOpacity = .14f;
+inline constexpr double kPillShadowRadius = 3, kPillShadowOffset = 1;
+
 // ---- Glass ----
 
 // Untinted glass. Directly on a panel's transparent background, with nothing drawn below it, LinuxHost gives
 // it to lumen-glass and hides UiUi's own material in exactly those frames. Fade it with View::setAlpha: the
-// compositor fades with it and rebuilds no blur. Content goes into contentView().
-std::shared_ptr<uiui::VisualEffectView> makeCompositorGlassCard(
-    double radius, uiui::GlassEffectStyle style = uiui::GlassEffectStyle::Clear
-);
+// compositor fades with it and rebuilds no blur.
+class GlassCard final : public uiui::VisualEffectView {
+public:
+    explicit GlassCard(uiui::GlassEffectStyle style);
+    // Where everything on the glass goes. The backdrop belongs to the compositor, so UiUi's vibrancy would have
+    // nothing to sample: in here it is off, and colors are drawn as they are.
+    const std::shared_ptr<uiui::View> &content() const { return content_; }
 
-void applyPanelProfile(
-    uiui::LinuxHost &host,
-    const std::shared_ptr<uiui::VisualEffectView> &card,
-    uiui::wayland::GlassProfile profile
+protected:
+    void layoutSubviews() override;
+
+private:
+    const std::shared_ptr<uiui::View> content_ = std::make_shared<uiui::View>();
+};
+std::shared_ptr<GlassCard> makeCompositorGlassCard(
+    double radius, uiui::GlassEffectStyle style = uiui::GlassEffectStyle::Regular
 );
 
 // Lets PanelHoverRecognizer work in this panel. UiUi drops every hover of a scene that does not draw the
@@ -49,86 +79,59 @@ public:
     bool wantsHoverEventsWhilePointerIsLocked() const override { return true; }
 };
 
-// A thin veil between the glass and what is written on it. LumenGlass alone leaves white text on dark glass
-// over a white window at 2:1; with it every palette ink but the muted one stays above 5:1 over anything.
-// Add it before the text, and give it the card's size with setFrame.
-std::shared_ptr<uiui::View> makeTextVeil(double radius);
-
-// ---- Ink ----
-
-// A ShellPalette color that follows the panel's appearance: ink(ShellPalette::inkPrimary). It is a fixed
-// color in each appearance and never vibrant, so it stays readable over transparent surfaces.
-uiui::Color ink(uiui::Color (*color)(bool light));
+// ---- Writing and signs ----
 
 std::shared_ptr<uiui::Label> makeLabel(
     double pointSize,
     uiui::FontWeight weight,
-    uiui::Color (*color)(bool light),
+    uiui::Color (*tone)(bool light) = tone::ink,
     uiui::TextAlignment alignment = uiui::TextAlignment::Left
 );
 
-// An SF symbol drawn in one palette color, centered in its frame. Unknown names show nothing.
-std::shared_ptr<uiui::ImageView> makeSymbolView(
-    std::string_view name, double pointSize, uiui::Color (*color)(bool light),
-    uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium
+// An SF symbol as a template. Null for an unknown name.
+std::shared_ptr<const uiui::Image> symbolImage(
+    std::string_view name, double pointSize, uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Semibold
 );
-void setSymbol(
-    uiui::ImageView &view, std::string_view name, double pointSize,
-    uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium
-);
+std::shared_ptr<uiui::ImageView> makeSymbolView(uiui::Color (*tone)(bool light) = tone::ink);
+// Shows an image in its own size around a point, on whole pixels
+void placeImage(uiui::ImageView &view, std::shared_ptr<const uiui::Image> image, ipr::Point center);
 
-// ---- Views ----
+// ---- Buttons ----
 
-// A rounded outline without a filling, inside its bounds.
-class OutlineView final : public uiui::View {
+// uiui's button on glass. All of it takes clicks, of both mouse buttons; what is seen of it may be smaller.
+class PillButton final : public uiui::Button {
 public:
-    OutlineView(double radius, double width, uiui::Color color);
-    void setOutlineColor(uiui::Color color);
+    enum class Fill { None, Faint, Pill };
 
-protected:
-    void layoutSubviews() override;
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
-
-private:
-    void update();
-    std::shared_ptr<ipr::ShapeLayer> shape_;
-    double radius_, width_;
-    uiui::Color color_;
-};
-
-// A rounded view that knows whether the pointer is over it, and takes clicks of both buttons.
-class PressableView : public uiui::View {
-public:
-    static std::shared_ptr<PressableView> create(double cornerRadius);
+    static std::shared_ptr<PillButton> create(double cornerRadius);
 
     // Set before the first event. A handler may change this view, but must not remove it: post that.
     std::function<void()> onPrimary, onSecondary;
     std::function<void(bool hovered)> onHover;
 
-    struct Fill {
-        uiui::Color rest = uiui::Color::clear();
-        uiui::Color hovered = uiui::Color::clear();
-        uiui::Color pressed = uiui::Color::clear();
-    };
+    void setImage(std::shared_ptr<const uiui::Image> image); // either an image
+    void setText(std::string text);                          // or a word
     void setFill(Fill fill);
-    // Shows the hovered filling also without the pointer
-    void setLit(bool lit);
+    Fill fill() const { return fill_; }
+    // What the filling covers, in bounds. All of it at first.
+    void setFillInsets(uiui::ButtonInsets insets);
+
     bool isHovered() const { return hovered_; }
-    // Forgets the pointer, for a view that disappears under it
+    // Forgets the pointer, for a button that disappears under it
     void resetInteraction();
 
-    void touchesBegan(const uiui::Touches &touches, const uiui::Event &event) override;
-    void touchesMoved(const uiui::Touches &touches, const uiui::Event &event) override;
-    void touchesEnded(const uiui::Touches &touches, const uiui::Event &event) override;
-    void touchesCancelled(const uiui::Touches &touches, const uiui::Event &event) override;
+protected:
+    ipr::Rect backgroundRectForBounds(ipr::Rect bounds) const override;
+    bool beginTracking(const std::shared_ptr<uiui::Touch> &touch, const uiui::Event &event) override;
+    void layoutSubviews() override;
 
 private:
+    void apply(const std::function<void(uiui::ButtonConfiguration &)> &change);
     void hoverDidChange(uiui::HoverGestureRecognizer &recognizer);
-    void updateFill();
 
-    Fill fill_;
-    bool hovered_ = false, pressed_ = false, lit_ = false, inside_ = false;
-    uiui::EventButtonMask button_ = uiui::EventButtonMask::None;
+    Fill fill_ = Fill::None;
+    uiui::ButtonInsets fillInsets_{};
+    bool hovered_ = false, secondary_ = false;
 };
 
 // ---- Outputs ----

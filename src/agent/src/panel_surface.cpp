@@ -18,7 +18,10 @@ using os_services::AgentTask;
 
 namespace {
 constexpr int margin = 12; // for what the glass bends outside of its edge
-}
+constexpr double kEnter = .18, kLeave = .12;
+constexpr double kTravel = 8; // what is on the glass comes up by; the glass itself stays put
+const std::string kCopied = "복사했습니다";
+} // namespace
 
 // No clipboard daemon of our own. wl-copy takes ownership of a complete
 // answer, including fenced blocks and newlines, asynchronously on its stdin.
@@ -32,8 +35,8 @@ struct PanelSurface::Clipboard {
     }
 };
 
-PanelSurface::PanelSurface(ShellContext &context, Style style)
-    : ctx(context), service(context.services.agent), style_(style), light_(context.isLight()) {}
+PanelSurface::PanelSurface(ShellContext &context)
+    : ctx(context), service(context.services.agent), light_(context.isLight()) {}
 
 PanelSurface::~PanelSurface() { shutdown(); }
 
@@ -49,40 +52,52 @@ wayland::Size PanelSurface::outputSize() const {
     return {1280, 800};
 }
 
-bool PanelSurface::prepare(wayland::LayerConfig config) {
+bool PanelSurface::prepare(wayland::LayerConfig config, std::optional<int> left) {
     if (!life_) return false;
-    if (host_) return true;
-    width = config.size.width;
-    maxHeight = config.size.height;
     // Leave space for the outer refraction. Only the glass itself takes input.
+    config.anchors = wayland::AnchorBottom | (left ? wayland::AnchorLeft : 0u);
+    config.margins = {0, 0, kAboveBar - margin, left ? *left - margin : 0};
+    config.exclusiveZone = -1; // measured from the edge of the screen, not from the bar
+    config.keyboard = wayland::KeyboardInteractivity::Exclusive;
+    const auto size = config.size;
     config.size.width += margin * 2;
     config.size.height += margin * 2;
-    if (config.anchors & wayland::AnchorTop) config.margins.top -= margin;
-    config.exclusiveZone = 0; // inside of what the bar reserves
-    config.keyboard = wayland::KeyboardInteractivity::Exclusive;
+    if (host_ && host_->isShown()) return true;
+    width = size.width;
+    maxHeight = size.height;
+    if (host_) {
+        // The screen may have changed since.
+        if (config != host_->surface().layerConfig()) host_->surface().setLayerConfig(config);
+        return true;
+    }
     host_ = LinuxHost::createPanel(ctx.app, config, ctx.makeBackend(), [this] {
         root = std::make_shared<ViewController>();
         auto canvas = std::make_shared<View>();
         root->setView(canvas);
         glass_ = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
-        glass_->setContinuousCornerRadius(style_.radius);
+        glass_->setContinuousCornerRadius(kRadius);
         glass_->setFrame({margin, margin, width, maxHeight});
         canvas->addSubview(glass_);
         sheet = place(glass_->contentView(), std::make_shared<View>(), {0, 0, width, maxHeight});
-        sheet->setTintColor(ink::point());
-        field = makeField(style_.fieldSize);
-        field->setOnChange([this](LinuxTextField &) { draftChanged(); });
+        // The backdrop is the compositor's: uiui's own vibrancy would have nothing to sample.
+        TraitCollection plain;
+        plain.vibrancy = UserInterfaceVibrancy::None;
+        plain.userInterfaceRenderingMode = UserInterfaceRenderingMode::Standard;
+        sheet->setTraitOverrides(plain);
+        sheet->setTintColor(ink::primary());
+        field = makeField();
         field->setOnSubmit([this](LinuxTextField &) {
             if (visible_ && !asking && (!task() || !task()->running())) submit();
         });
-        hint = InkText::create(font(style_.fieldSize), ink::sub());
-        spinner = std::make_shared<ActivityIndicatorView>();
-        spinner->setColor(ink::primary());
-        spinner->setHidesWhenStopped(true);
-        send = InkButton::create({.icon = "arrow.up", .color = ink::sub()}, [this] {
+        spinner = makeSpinner();
+        send = makeButton(ButtonConfiguration::Style::Filled, {}, "arrow.up", kComposer, [this] {
             if (task() && task()->running()) cancelTask();
             else if (!asking) submit();
         });
+        noticeIcon_ = makeIcon("info.circle", 14);
+        noticeText_ = makeLabel(font(13));
+        for (const ViewPtr &part : {ViewPtr(field), ViewPtr(send), ViewPtr(noticeIcon_), ViewPtr(noticeText_)})
+            sheet->addSubview(part);
         build();
         return root;
     });
@@ -99,34 +114,24 @@ bool PanelSurface::prepare(wayland::LayerConfig config) {
     return true;
 }
 
-void PanelSurface::placeEditor(const ViewPtr &parent, ipr::Rect frame) {
-    constexpr double button = 40;
-    const auto [origin, size] = frame;
-    const ipr::Rect text{origin.x, origin.y, size.width - button - 12, size.height};
-    place(parent, hint, text);
-    place(parent, field, text);
-    place(parent, send, {origin.x + size.width - button, origin.y + (size.height - button) / 2, button, button});
+void PanelSurface::placeComposer(double x, double y, double width) {
+    field->setFrame({x, y, width - kComposer - kEdge, kComposer});
+    send->setFrame({x + width - kComposer, y, kComposer, kComposer});
+    const bool stops = task() && task()->running();
+    if (stops != sendStops_) setIcon(send, stops ? "stop.fill" : "arrow.up", kComposer);
+    sendStops_ = stops;
 }
 
-void PanelSurface::setHint(const std::string &text) {
-    hint->setText(text);
-}
+void PanelSurface::setHint(const std::string &text) { field->setPlaceholder(text); }
 
-void PanelSurface::draftChanged() {
-    hint->setHidden(!field->displayText().empty());
-    updateSend();
-}
-
-// Filled only when pressing it does something: sending a draft, or stopping what runs.
-void PanelSurface::updateSend() {
-    const bool running = task() && task()->running();
-    const bool ready = !os_services::trim(field->displayText()).empty();
-    const std::string state = asking ? "ellipsis" : running ? "stop.fill" : ready && online() ? "arrow.up" : "";
-    if (state == sendState_ && !send->look().icon.empty()) return;
-    sendState_ = state;
-    send->setLook({.icon = state.empty() ? "arrow.up" : state, .color = ink::sub(), .iconSize = 18,
-                   .solid = running || state == "arrow.up"});
-    send->setEnabled(!state.empty() && !asking);
+double PanelSurface::placeNotice(const std::string &message, double x, double bottom, double width) {
+    noticeIcon_->setHidden(message.empty());
+    noticeText_->setHidden(message.empty());
+    if (message.empty()) return 0;
+    noticeText_->setText(message);
+    placeIcon(noticeIcon_, {x, bottom - 17, 17, 17});
+    noticeText_->setFrame({x + 24, bottom - 17, width - 24, 17});
+    return 17 + 12;
 }
 
 void PanelSurface::show() {
@@ -148,12 +153,12 @@ void PanelSurface::show() {
     if (entering) {
         if (!host_->isShown()) {
             glass_->setAlpha(.01);
-            View::performWithoutAnimation([&] { sheet->setFrame({0, style_.travel, width, maxHeight}); });
+            View::performWithoutAnimation([&] { sheet->setFrame({0, kTravel, width, sheet->bounds().size.height}); });
         }
         host_->show();
-        fade_ = View::animate(style_.enter, 0, AnimationCurve::EaseOut, [&] { glass_->setAlpha(1); });
-        travel_ = View::animate(style_.enter, 0, AnimationCurve::EaseOut,
-                                [&] { sheet->setFrame({0, 0, width, maxHeight}); });
+        fade_ = View::animate(kEnter, 0, AnimationCurve::EaseOut, [&] { glass_->setAlpha(1); });
+        travel_ = View::animate(kEnter, 0, AnimationCurve::EaseOut,
+                                [&] { sheet->setFrame({0, 0, width, sheet->bounds().size.height}); });
     } else {
         glass_->setAlpha(1);
     }
@@ -164,19 +169,20 @@ void PanelSurface::show() {
 void PanelSurface::update() {
     if (!visible_) return;
     refresh();
-    const bool running = task() && task()->running();
-    setBusy(spinner, running && !spinner->superview()->isHidden());
-    draftChanged();
     loadAnswer();
 }
 
 void PanelSurface::resizeSheet(double height, bool animate) {
-    const ipr::Rect frame{margin, margin, width, std::min(maxHeight, height)};
-    host_->surface().setInputRegion(std::vector<wayland::Rect>{{margin, margin, width, frame.size.height}});
+    height = std::min(maxHeight, std::ceil(height));
+    const ipr::Rect frame{margin, margin + maxHeight - height, width, height};
+    host_->surface().setInputRegion(std::vector<wayland::Rect>{{margin, frame.origin.y, width, height}});
     if (glass_->bounds().size == frame.size) return;
     resize_.cancel();
     auto grow = [&] {
         glass_->setFrame(frame);
+        // Wherever it is on its way in.
+        const double top = sheet->center().y - sheet->bounds().size.height / 2;
+        sheet->setFrame({0, top, width, height});
         glass_->layoutIfNeeded();
     };
     if (animate && host_->isShown()) resize_ = View::animate(.16, 0, AnimationCurve::EaseOut, grow);
@@ -200,8 +206,8 @@ void PanelSurface::hide() {
     if (!visible_) return;
     suspend();
     fade_.cancel();
-    fade_ = View::animate(style_.leave, 0, AnimationCurve::EaseOut, [&] { glass_->setAlpha(0); });
-    closeTimer_->start(std::chrono::milliseconds(std::lround(style_.leave * 1000) + 15));
+    fade_ = View::animate(kLeave, 0, AnimationCurve::EaseOut, [&] { glass_->setAlpha(0); });
+    closeTimer_->start(std::chrono::milliseconds(std::lround(kLeave * 1000) + 15));
 }
 
 void PanelSurface::finishHide() {
@@ -263,7 +269,6 @@ void PanelSurface::loadAnswer() {
 void PanelSurface::setDraft(const std::string &text) {
     field->setText(text);
     host_->textInputStateDidChange();
-    draftChanged();
 }
 
 void PanelSurface::ask(os_services::AgentAsk question) {
@@ -310,6 +315,8 @@ void PanelSurface::clearNotice() {
     notice.clear();
 }
 
+bool PanelSurface::copied() const { return notice == kCopied; }
+
 void PanelSurface::notify(std::string message) {
     notice = std::move(message);
     if (visible_) {
@@ -336,7 +343,7 @@ void PanelSurface::copyText(std::string_view text) {
     const auto source = "/proc/" + std::to_string(getpid()) + "/fd/" + std::to_string(fd);
     clipboard_->runner.run({"sh", "-c", "exec wl-copy --type 'text/plain;charset=utf-8' < \"$1\"", "copy", source},
         [this, buffer, life = lifetime()](const auto &result) {
-            if (!life.expired() && visible_) notify(result.ok() ? "복사했습니다" : "복사하지 못했습니다");
+            if (!life.expired() && visible_) notify(result.ok() ? kCopied : "복사하지 못했습니다");
         });
 }
 
@@ -362,7 +369,6 @@ bool PanelSurface::handleKey(const wayland::KeyInput &event) {
             field->resignFirstResponder();
             host_->textInputStateDidChange();
             field->becomeFirstResponder();
-            draftChanged();
             return true;
         }
         hide();

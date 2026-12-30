@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <functional>
 #include <utility>
 
@@ -110,20 +109,29 @@ std::vector<Entry> startMenuResults(std::string_view query, const DesktopAppsSer
     return out;
 }
 
-std::optional<Entry> runningTask(const std::vector<AgentTask> &tasks) {
-    const AgentTask *newest = nullptr;
-    size_t count = 0;
-    for (const AgentTask &task : tasks) {
-        if (!task.running()) continue;
-        ++count;
-        if (!newest || task.createdAtMs > newest->createdAtMs) newest = &task;
+std::vector<Entry> agentRows(const std::vector<AgentTask> &tasks, int64_t nowMs, size_t limit) {
+    constexpr int64_t recent = 60 * 60000;
+    std::vector<const AgentTask *> shown;
+    for (const AgentTask &task : tasks)
+        if (task.running() || (task.finishedAtMs > 0 && nowMs - task.finishedAtMs < recent)) shown.push_back(&task);
+    std::ranges::stable_sort(shown, [](const AgentTask *a, const AgentTask *b) {
+        if (a->running() != b->running()) return a->running();
+        return a->running() ? a->createdAtMs > b->createdAtMs : a->finishedAtMs > b->finishedAtMs;
+    });
+    if (shown.size() > limit) shown.resize(limit);
+    std::vector<Entry> out;
+    for (const AgentTask *task : shown) {
+        std::string who = task->engine.empty() ? "에이전트" : task->engine;
+        if (who[0] >= 'a' && who[0] <= 'z') who[0] = char(who[0] - 32);
+        const int64_t minutes = std::max<int64_t>(0, nowMs - task->createdAtMs) / 60000;
+        const std::string what = task->running() ? minutes < 1 ? "방금 시작함" : std::to_string(minutes) + "분째 작업 중"
+                                 : ago(task->finishedAtMs, nowMs) + (task->status == "done"        ? "에 끝남"
+                                                                     : task->status == "cancelled" ? "에 취소됨"
+                                                                                                   : "에 오류로 멈춤");
+        out.push_back({.kind = Entry::Kind::Task, .id = task->id, .title = oneLine(task->title()), .detail = who + ", " + what,
+                       .icon = {}, .running = task->running()});
     }
-    if (!newest) return {};
-    return Entry{.kind = Entry::Kind::Task, .id = newest->id, .title = oneLine(newest->title()),
-                 .detail = count > 1                       ? "외 " + std::to_string(count - 1) + "개 진행 중"
-                           : !newest->currentTool.empty() ? oneLine(newest->currentTool)
-                                                          : "진행 중",
-                 .icon = "progress.indicator"};
+    return out;
 }
 
 static Entry windowEntry(const HyprWindow &window, const DesktopApp *app) {
@@ -174,16 +182,46 @@ std::vector<Entry> launcherResults(
 
 // ---- Start menu ----
 
-double startResultsHeight(size_t apps) {
-    constexpr double row = 44;
-    // The field, the apps, a divider gap, the AI row, and the action bar
-    if (apps == 0) return kStartField + 8 + row + 10;
-    return kStartField + 8 + double(apps) * row + kGroupGap + row + 8 + kStartFoot;
+namespace {
+// Above the first item of a group, and below the last one
+double headOf(StartSection section) { return section == StartSection::Task ? kStartSectionTitle : 0; }
+double groupHeight(const StartGroup &group) {
+    const size_t columns = columnsOf(group.section), rows = (group.count + columns - 1) / columns;
+    return headOf(group.section) + double(rows) * (columns > 1 ? kAppTileHeight : kStartRow);
+}
+} // namespace
+
+uiui::wayland::Rect startItem(const std::vector<StartGroup> &groups, size_t index) {
+    double y = 0;
+    for (const StartGroup &group : groups) {
+        const size_t columns = columnsOf(group.section);
+        if (index < group.count) {
+            y += headOf(group.section);
+            if (columns == 1) return {kStartPad, y + double(index) * kStartRow, kStartWidth - 2 * kStartPad, kStartRow};
+            return {kStartPad + double(index % columns) * kAppTile, y + double(index / columns) * kAppTileHeight, kAppTile, kAppTileHeight};
+        }
+        index -= group.count;
+        y += groupHeight(group) + (columns > 1 ? kStartSectionGap : 0);
+    }
+    return {};
 }
 
-std::optional<size_t> gridStep(const std::vector<size_t> &sections, size_t columns, size_t from, Direction direction) {
+double startPageHeight(const std::vector<StartGroup> &groups) {
+    double y = 0;
+    for (size_t i = 0; i < groups.size(); ++i)
+        y += groupHeight(groups[i]) + (columnsOf(groups[i].section) > 1 && i + 1 < groups.size() ? kStartSectionGap : 0);
+    return y;
+}
+
+double startHeight(const std::vector<StartGroup> &groups, double most) {
+    // Never less than four results take
+    const double page = std::max(startPageHeight(groups), 4 * kStartRow);
+    return std::min(kStartPageTop + page + kStartFoot, most);
+}
+
+std::optional<size_t> gridStep(const std::vector<StartGroup> &groups, size_t from, Direction direction) {
     size_t count = 0;
-    for (const size_t section : sections) count += section;
+    for (const auto &group : groups) count += group.count;
     if (from >= count) return {};
     if (direction == Direction::Left) return from > 0 ? std::optional(from - 1) : std::nullopt;
     if (direction == Direction::Right) return from + 1 < count ? std::optional(from + 1) : std::nullopt;
@@ -192,9 +230,9 @@ std::optional<size_t> gridStep(const std::vector<size_t> &sections, size_t colum
     };
     std::vector<Row> rows;
     size_t at = 0, here = 0;
-    for (const size_t section : sections) {
-        for (const size_t end = at + section; at < end;) {
-            const size_t last = std::min(at + columns, end) - 1;
+    for (const auto &group : groups) {
+        for (const size_t end = at + group.count; at < end;) {
+            const size_t last = std::min(at + columnsOf(group.section), end) - 1;
             if (from >= at && from <= last) here = rows.size();
             rows.push_back({at, last});
             at = last + 1;
@@ -209,68 +247,47 @@ std::optional<size_t> gridStep(const std::vector<size_t> &sections, size_t colum
 // ---- Control center ----
 
 std::array<Connection, kConnections> connections(
-    const NetworkState &network, const BluetoothState &bluetooth, bool dnd, const std::vector<Notification> &history
+    const NetworkState &network, const BluetoothState &bluetooth, bool dnd, size_t notices
 ) {
-    const std::string device = bluetooth.connectedName(), count = std::to_string(history.size()) + "개";
-    std::string news = "새 알림 없음";
-    if (dnd) news = history.empty() ? "방해 금지" : "방해 금지 · " + count;
-    else if (!history.empty()) {
-        news = history.front().appName.empty() ? "알림" : oneLine(history.front().appName);
-        if (history.size() > 1) news += " 외 " + std::to_string(history.size() - 1) + "개";
+    const bool wifi = network.available && network.wifiEnabled, blue = bluetooth.available && bluetooth.powered;
+    std::string device = blue ? oneLine(bluetooth.connectedName()) : "";
+    const auto connected = std::ranges::count_if(bluetooth.devices, &BluetoothDevice::connected);
+    if (!device.empty() && connected > 1) device += " 외 " + std::to_string(connected - 1) + "대";
+    else if (!device.empty()) {
+        const auto one = std::ranges::find_if(bluetooth.devices, &BluetoothDevice::connected);
+        if (one != bluetooth.devices.end() && one->battery >= 0) device += ", " + std::to_string(one->battery) + "%";
     }
     return {{
-        {network.wifiEnabled ? "wifi" : "wifi.slash", "Wi-Fi",
+        {wifi || !network.available ? "wifi" : "wifi.slash", "Wi-Fi",
          !network.available     ? "사용할 수 없음"
-         : !network.wifiEnabled ? "꺼짐"
+         : !wifi                ? "꺼짐"
          : network.ssid.empty() ? "연결 안 됨"
-                                : network.ssid,
-         network.wifiEnabled, network.available},
+                                : oneLine(network.ssid),
+         wifi, network.available},
         {"bluetooth", "블루투스",
          !bluetooth.available ? "사용할 수 없음"
-         : !bluetooth.powered ? "꺼짐"
+         : !blue              ? "꺼짐"
          : device.empty()     ? "연결 안 됨"
                               : device,
-         bluetooth.powered, bluetooth.available},
-        {dnd ? "bell.slash" : "bell", "알림", news, !dnd, true},
+         blue, bluetooth.available},
+        {"moon.fill", "방해 금지", std::string(dnd ? "켜짐" : "꺼짐") + (notices ? ", 알림 " + std::to_string(notices) + "개" : ""), dnd, true},
     }};
 }
 
 const char *volumeSymbol(double volume, bool muted) {
-    if (muted || volume <= 0.005) return "speaker.slash.fill";
-    return volume < 0.34 ? "speaker.wave.1.fill" : volume < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill";
+    return muted || volume <= 0.005 ? "speaker.slash.fill" : "speaker.fill";
 }
 
-const char *batterySymbol(const BatteryState &battery) {
-    if (!battery.available || battery.charging()) return "battery.100.bolt";
-    return battery.percent > 87   ? "battery.100"
-           : battery.percent > 62 ? "battery.75"
-           : battery.percent > 37 ? "battery.50"
-           : battery.percent > 10 ? "battery.25"
-                                  : "battery.0";
-}
-
-std::string batteryDetail(const BatteryState &battery) {
-    using Status = BatteryState::Status;
-    std::string out;
-    const auto append = [&out](const std::string &part) { out += (out.empty() ? "" : " · ") + part; };
-    if (battery.watts && *battery.watts >= 0.05) {
-        char watts[24];
-        std::snprintf(watts, sizeof watts, "%.1fW", *battery.watts);
-        append(watts);
-    }
-    if (battery.status == Status::Full) {
-        append("완충됨");
-    } else if (const auto minutes = battery.minutesLeft()) {
+std::string batteryTime(const BatteryState &battery) {
+    if (!battery.available) return "전원 연결됨";
+    if (battery.status == BatteryState::Status::Full) return "완충됨";
+    if (const auto minutes = battery.minutesLeft()) {
         const int hours = *minutes / 60, rest = *minutes % 60;
         std::string time = hours ? std::to_string(hours) + "시간" : "";
         if (rest || !hours) time += (hours ? " " : "") + std::to_string(rest) + "분";
-        append(battery.charging() ? "완충까지 " + time : time);
-    } else if (battery.charging()) {
-        append("충전 중");
-    } else if (battery.onAcPower) {
-        append("전원 연결됨");
+        return battery.charging() ? "완충까지 " + time : time + " 남음";
     }
-    return out;
+    return battery.charging() ? "충전 중" : battery.onAcPower ? "전원 연결됨" : "배터리 사용 중";
 }
 
 std::vector<DetailRow> wifiRows(std::vector<WifiNetwork> networks) {
@@ -339,47 +356,31 @@ std::vector<DetailRow> audioRows(std::string_view sinksJson, std::string_view de
     return rows;
 }
 
-double FaderScale::position(double value) const { return start + std::clamp(value, 0.0, 1.0) * length; }
-
-double FaderScale::valueAt(double x) const { return length > 0 ? std::clamp((x - start) / length, 0.0, 1.0) : 0; }
-
-ControlRows controlRows(bool media) {
-    ControlRows at{};
-    double y = 8;
-    at.header = y;
-    y += kControlHeader + 8;
-    at.bentoRow1 = y;
-    y += kBentoHeight + 8;
-    at.bentoRow2 = y;
-    y += kBentoHeight + 8;
-    at.brightness = y;
-    y += kFaderRow + 8;
-    at.volume = y;
-    y += kFaderRow + 8;
-    at.media = y;
-    if (media) y += kMediaRow + 8;
-    at.inbox = y;
-    y += kInboxPill + 8;
-    at.height = y;
+ControlLayout controlLayout(const ControlParts &parts) {
+    ControlLayout at{};
+    double y = kControlPad;
+    const auto next = [&y](double &line, bool shown, double step) {
+        line = y;
+        if (shown) y += step;
+    };
+    next(at.header, true, 48);
+    next(at.charge, parts.battery, 24);
+    next(at.wifi, true, 52);
+    next(at.bluetooth, true, 52);
+    next(at.quiet, parts.notices, 52);
+    y += 10;
+    next(at.brightness, parts.brightness, 44);
+    next(at.volume, parts.volume, 44);
+    const bool levels = parts.brightness || parts.volume;
+    y += levels ? 12 : 0;
+    double end = y - (levels ? 24 : 10);
+    next(at.profiles, parts.profiles, 58);
+    if (parts.profiles) end = at.profiles + 34;
+    next(at.media, parts.media, 62);
+    at.position = y;
+    if (parts.media) end = y + 8;
+    at.height = end + kControlPad;
     return at;
-}
-
-double pageHeight(size_t rows, double row) {
-    constexpr double end = 10, room = kControlHeight - kPageHeader;
-    const double most = (std::floor(room / row - 0.5) + 0.5) * row;
-    return kPageHeader + std::min(double(std::max<size_t>(rows, 1)) * row + end, most);
-}
-
-// ---- Toasts ----
-
-std::vector<uiui::wayland::Rect> toastRects(const std::vector<double> &heights, double width) {
-    std::vector<uiui::wayland::Rect> out;
-    double y = 0;
-    for (const double height : heights) {
-        out.push_back({0, y, width, height});
-        y += height + kCardGap;
-    }
-    return out;
 }
 
 // ---- Placement ----
@@ -398,25 +399,19 @@ uiui::wayland::LayerConfig clearOfBar(uiui::wayland::LayerConfig config, const B
     return config;
 }
 
-uiui::wayland::LayerConfig besideBar(
-    uiui::wayland::LayerConfig config, const BarPrefs &prefs, bool centered
-) {
+uiui::wayland::LayerConfig besideBar(uiui::wayland::LayerConfig config, const BarPrefs &prefs, BarEnd end) {
     using namespace uiui::wayland;
     constexpr int32_t gap = 8;
-    // In line with the end of the bar
-    const int32_t end = centered ? 0 : bar::kEndMargin;
-    if (prefs.edge == "top") {
-        config.anchors = centered ? AnchorTop : AnchorTop | AnchorRight;
-        config.margins = {.top = gap, .right = end, .bottom = 0, .left = 0};
-    } else if (prefs.edge == "left") {
-        config.anchors = centered ? AnchorLeft : AnchorBottom | AnchorLeft;
-        config.margins = {.top = 0, .right = 0, .bottom = end, .left = gap};
-    } else if (prefs.edge == "right") {
-        config.anchors = centered ? AnchorRight : AnchorBottom | AnchorRight;
-        config.margins = {.top = 0, .right = gap, .bottom = end, .left = 0};
+    const bool side = prefs.edge == "left" || prefs.edge == "right", start = end == BarEnd::Start;
+    config.margins = {};
+    if (side) {
+        config.anchors = (prefs.edge == "left" ? AnchorLeft : AnchorRight) | (start ? AnchorTop : AnchorBottom);
+        (prefs.edge == "left" ? config.margins.left : config.margins.right) = gap;
+        (start ? config.margins.top : config.margins.bottom) = gap;
     } else {
-        config.anchors = centered ? AnchorBottom : AnchorBottom | AnchorRight;
-        config.margins = {.top = 0, .right = end, .bottom = gap, .left = 0};
+        config.anchors = (prefs.edge == "top" ? AnchorTop : AnchorBottom) | (start ? AnchorLeft : AnchorRight);
+        (prefs.edge == "top" ? config.margins.top : config.margins.bottom) = gap;
+        (start ? config.margins.left : config.margins.right) = gap;
     }
     return clearOfBar(std::move(config), prefs);
 }

@@ -13,10 +13,8 @@ namespace {
 using os_services::HyprWindow;
 using os_services::MenuItem;
 
-constexpr int kTooltipRoom = 44;       // beside a horizontal bar
+constexpr int kTooltipRoom = 44;       // beside a horizontal bar: kGap, a tooltip and 2 to spare
 constexpr int kTooltipRoomSide = 260;  // beside a rail, where tooltips lie across
-constexpr double kPopupGap = 8;
-constexpr double kScreenGap = 12;
 
 double clampTo(double value, double low, double high) {
     return std::max(low, std::min(value, high));
@@ -273,7 +271,7 @@ const MenuItem *menuLevel(const MenuItem &root, const std::vector<int> &path) {
 }
 
 double menuRowHeight(const MenuRow &row) {
-    return row.kind == MenuRow::Kind::Separator ? 8 : 32;
+    return row.kind == MenuRow::Kind::Separator ? 13 : 38;
 }
 
 double menuHeight(const std::vector<MenuRow> &rows) {
@@ -299,14 +297,23 @@ int stepMenuRow(const std::vector<MenuRow> &rows, int from, int direction) {
 PointD popupOrigin(BarEdge edge, const RectD &anchor, SizeD size, SizeD output) {
     PointD at;
     if (edge == BarEdge::Left || edge == BarEdge::Right) {
-        at.x = edge == BarEdge::Left ? anchor.right() + kPopupGap : anchor.x - kPopupGap - size.width;
+        at.x = edge == BarEdge::Left ? anchor.right() + kGap : anchor.x - kGap - size.width;
         at.y = anchor.y + anchor.height / 2 - size.height / 2;
     } else {
         at.x = anchor.x + anchor.width / 2 - size.width / 2;
-        at.y = edge == BarEdge::Top ? anchor.bottom() + kPopupGap : anchor.y - kPopupGap - size.height;
+        at.y = edge == BarEdge::Top ? anchor.bottom() + kGap : anchor.y - kGap - size.height;
     }
-    return {std::round(clampTo(at.x, kScreenGap, std::max(kScreenGap, output.width - kScreenGap - size.width))),
-            std::round(clampTo(at.y, kScreenGap, std::max(kScreenGap, output.height - kScreenGap - size.height)))};
+    constexpr double margin = kEndMargin;
+    return {std::round(clampTo(at.x, margin, std::max(margin, output.width - margin - size.width))),
+            std::round(clampTo(at.y, margin, std::max(margin, output.height - margin - size.height)))};
+}
+
+PointD menuOrigin(PointD at, SizeD size, SizeD output) {
+    const auto along = [](double from, double length, double room) {
+        const double start = from + length > room - kEndMargin ? from - length : from;
+        return std::round(clampTo(start, kEndMargin, std::max(double(kEndMargin), room - kEndMargin - length)));
+    };
+    return {along(at.x, size.width, output.width), along(at.y, size.height, output.height)};
 }
 
 // ---- Spatial ring ----

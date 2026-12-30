@@ -9,14 +9,6 @@
 #include "UiUi/Animation/Spring.h"
 #include "UiUi/Gestures/HoverGestureRecognizer/HoverGestureRecognizer.h"
 #include "UiUi/Gestures/PanGestureRecognizer/PanGestureRecognizer.h"
-#include "UiUi/Interactions/FlexInteraction/FlexInteraction.h"
-#include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
-#include "UiUi/Text/AttributedString/AttributedString.h"
-#include "UiUi/Views/Button/Button.h"
-#include "UiUi/Views/ImageView/ImageView.h"
-#include "UiUi/Views/Label/Label.h"
-#include "UiUi/Views/ProgressView/ProgressView.h"
-#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include "UiUi/VisualEffects/GlassEffect.h"
 
 #include <algorithm>
@@ -27,19 +19,21 @@
 #include <utility>
 #include <vector>
 
-// Every toast is one sheet of the compositor's Regular glass, and nothing is painted on the sheet: the desktop's color
-// runs through it. Words begin at 24, or at 56 beside an app's icon, and end 24 before the other edge.
+// Every toast is one sheet of the compositor's Regular glass, 360 wide and 8 from the next: an icon of 40, a title, up
+// to three lines, and at the lower right what can be done.
 namespace os_shell {
 namespace {
 using namespace uiui;
 using namespace std::chrono_literals;
+using menus::PanelButton;
+using menus::put;
 using os_services::Notification;
 using os_services::NotificationService;
 namespace wl = uiui::wayland;
 
-constexpr double kWidth = 360, kRadius = 24, kGap = 12, kMargin = 16;
-constexpr double kInset = 24, kBesideIcon = 56, kRight = kWidth - kInset;
-constexpr double kPicture = 56, kAction = 36;
+constexpr double kWidth = 360, kRadius = 28, kGap = menus::kMargin, kMargin = menus::kMargin;
+constexpr double kInset = 18, kIcon = 40, kText = 70, kRight = kWidth - 20;
+constexpr double kPicture = 56, kAction = 30, kClose = 28;
 constexpr size_t kShown = 3;
 // The surface reaches the screen's edge, and leaves room on the left for a card that is dragged away. Only the cards
 // take the pointer.
@@ -48,37 +42,7 @@ constexpr wl::Size kSurface{int(kLeft + kWidth + kMargin), 744};
 
 constexpr double kEnter = .16, kLeave = .11, kRise = 8;
 
-// ---- Color and type ----
-
-Color rgb(unsigned hex, float alpha = 1) {
-    return {float(hex >> 16) / 255, float((hex >> 8) & 255) / 255, float(hex & 255) / 255, alpha};
-}
-
-// By what lies behind the words: bright, dark
-Color tone(unsigned bright, unsigned dark, float alpha = 1) {
-    return Color::dynamic([=](const TraitCollection &traits) {
-        return rgb(traits.userInterfaceStyle == UserInterfaceStyle::Dark ? dark : bright, alpha);
-    });
-}
-
-Color ink(float alpha = 1) { return tone(0x201B18, 0xFFF9F1, alpha); }
-Color sub() { return tone(0x483C35, 0xE9DBCD); }
-Color danger() { return tone(0x942E39, 0xFFBDBB); }
-
-struct Type {
-    const char *face;
-    FontWeight weight;
-    double size, line;
-
-    Font font() const { return Font::named(face, size).value_or(Font::systemFont(size, weight)); }
-};
-constexpr Type kMeta{"Pretendard-Medium", FontWeight::Medium, 13, 18};
-constexpr Type kMetaStrong{"Pretendard-SemiBold", FontWeight::Semibold, 13, 18};
-constexpr Type kStrong{"Pretendard-SemiBold", FontWeight::Semibold, 14, 20};
-constexpr Type kBody{"Pretendard-Regular", FontWeight::Regular, 15, 24};
-constexpr Type kName{"Pretendard-SemiBold", FontWeight::Semibold, 16, 24};
-
-// "오후 2:41", when it came. It never has to be counted on.
+// "오후 2:41", when it came: true for as long as the toast stays
 std::string clockTime(int64_t wallMs) {
     const std::time_t seconds = wallMs / 1000;
     std::tm local{};
@@ -87,99 +51,6 @@ std::string clockTime(int64_t wallMs) {
     std::snprintf(minutes, sizeof minutes, "%02d", local.tm_min);
     return (local.tm_hour < 12 ? "오전 " : "오후 ") + std::to_string((local.tm_hour + 11) % 12 + 1) + ":" + minutes;
 }
-
-std::shared_ptr<Label> makeText(
-    const std::string &text, const Type &type, const Color &color, size_t lines = 1, TextAlignment alignment = TextAlignment::Left
-) {
-    auto label = std::make_shared<Label>();
-    label->setUserInteractionEnabled(false);
-    label->setFont(type.font());
-    label->setTextColor(color); // on glass the default would turn vibrant, whatever the text's own attributes say
-    label->setNumberOfLines(lines);
-    TextAttributes style;
-    style.paragraphStyle = ParagraphStyle{
-        .alignment = alignment, .lineBreakMode = LineBreakMode::TruncatingTail,
-        .lineSpacing = lines > 1 ? std::max(0.0, type.line - label->font().lineHeight()) : 0};
-    label->setAttributedText(AttributedString(text, style));
-    return label;
-}
-
-double widthOf(const Label &label) { return std::ceil(label.sizeThatFits({}).width); }
-
-// ---- Buttons ----
-
-// Its fill answers the pointer and the finger; what is written on it stays as it is.
-class ToastButton final : public Button {
-public:
-    struct Fill {
-        Color rest, hover, pressed;
-    };
-
-    ToastButton(ButtonConfiguration style, Fill fill, double margin = 0) : fill_(std::move(fill)), margin_(margin) {
-        setAutomaticallyUpdatesConfiguration(false);
-        enablePointerInteractionWhenCreated();
-        style.backgroundColor = fill_.rest;
-        setConfiguration(std::move(style));
-    }
-
-    std::shared_ptr<PointerEffect> pointerEffectWithPreview(TargetedPreview preview) override {
-        auto hover = PointerHoverEffect::effectWithPreview(std::move(preview));
-        hover->setPrefersScaledContent(false);
-        hover->setPrefersShadow(false);
-        hover->setPreferredTintMode(PointerEffectTintMode::None);
-        return hover;
-    }
-
-    void pointerInteractionWillEnterRegion(
-        PointerInteraction &interaction, const std::shared_ptr<PointerRegion> &region, PointerInteractionAnimator &animator
-    ) override {
-        Button::pointerInteractionWillEnterRegion(interaction, region, animator);
-        hovered_ = true;
-        paint();
-    }
-
-    void pointerInteractionWillExitRegion(
-        PointerInteraction &interaction, const std::shared_ptr<PointerRegion> &region, PointerInteractionAnimator &animator
-    ) override {
-        Button::pointerInteractionWillExitRegion(interaction, region, animator);
-        hovered_ = false;
-        paint();
-    }
-
-    // The target can be larger than what is seen of it
-    ipr::Rect backgroundRectForBounds(ipr::Rect bounds) const override {
-        return {bounds.origin.x + margin_, bounds.origin.y + margin_, bounds.size.width - 2 * margin_, bounds.size.height - 2 * margin_};
-    }
-
-    // A title that is wider than its button is cut within it
-    ipr::Rect titleRectForContentRect(ipr::Rect content) const override {
-        const auto title = Button::titleRectForContentRect(content);
-        return title.size.width > content.size.width ? content : title;
-    }
-
-protected:
-    void stateDidChange() override {
-        Button::stateDidChange();
-        paint();
-    }
-
-private:
-    void paint() {
-        const int now = isHighlighted() ? 2 : hovered_ ? 1 : 0;
-        if (now == painted_ || !configuration()) return;
-        painted_ = now;
-        auto style = *configuration();
-        style.backgroundColor = now == 2 ? fill_.pressed : now == 1 ? fill_.hover : fill_.rest;
-        setConfiguration(style);
-    }
-
-    Fill fill_;
-    double margin_;
-    bool hovered_ = false;
-    int painted_ = 0;
-};
-
-// ---- A toast ----
 
 // What is seen of a picture that was fitted into a square
 os_services::RgbaImage cropped(const os_services::RgbaImage &image) {
@@ -202,14 +73,14 @@ os_services::RgbaImage cropped(const os_services::RgbaImage &image) {
 
 bool isFile(const std::string &path) { return path.starts_with('/') || path.starts_with("file:"); }
 
-class Toast final : public VisualEffectView {
+class Toast final : public View {
 public:
     enum class Phase { Waiting, Entering, Resting };
 
     Toast(ShellContext &context, NotificationService &service, uint32_t id)
-        : VisualEffectView(GlassEffect::effectWithStyle(GlassEffectStyle::Regular)), context_(context), service_(service), id_(id) {
-        setContinuousCornerRadius(kRadius);
-    }
+        : glass(menus::makeGlass(kRadius)), context_(context), service_(service), id_(id) {}
+
+    const menus::Glass glass;
 
     uint32_t id() const { return id_; }
     bool shows(const Notification &note) const {
@@ -217,6 +88,7 @@ public:
     }
 
     void attach() {
+        addSubview(glass.sheet);
         auto pan = std::make_shared<PanGestureRecognizer>();
         pan->setHysteresis(7);
         pan->setMaximumNumberOfTouches(1);
@@ -231,61 +103,63 @@ public:
         value_ = note.progress;
         summary_ = note.summary;
         body_ = note.body;
-        if (sheet_) sheet_->removeFromSuperview();
-        time_ = nullptr;
+        if (content_) content_->removeFromSuperview();
         buttons_.clear();
         actions_.clear();
         for (const auto &action : note.actions)
             if (action.key != "default") actions_.push_back(action);
 
-        sheet_ = std::make_shared<View>();
-        contentView()->addSubview(sheet_);
+        content_ = std::make_shared<View>();
+        glass.body->addSubview(content_);
         const auto whole = std::make_shared<Button>();
         whole->setAction([this, opens = note.hasDefaultAction](auto) {
             if (opens) service_.invokeAction(id_);
             else service_.dismissToast(id_);
         });
-        sheet_->addSubview(whole);
+        content_->addSubview(whole);
 
         const auto app = menus::oneLine(note.appName);
-        auto title = menus::oneLine(note.summary), text = menus::oneLine(note.body);
-        if (title == app && !text.empty()) title.clear();
+        auto title = menus::oneLine(note.summary), text = std::string(menus::trimmed(note.body));
+        if (title.empty()) title = app.empty() ? "알림" : app;
         if (text == title) text.clear();
 
-        const double left = addIcon(note, scale);
-        addSource(app.empty() ? "알림" : app, note, left);
-        const double pictured = addPicture(note, scale);
-        const double width = kRight - left - (pictured > 0 ? kPicture + 12 : 0);
+        const bool pictured = addIcon(note, scale);
+        const double picture = addPicture(note, scale);
+        const double width = kRight - kText - (picture > 0 ? kPicture + 12 : 0);
 
-        double y = 40;
-        if (!title.empty()) y += write(title, kName, ink(), 2, left, y, width) + 4;
-        if (!text.empty()) y += write(text, kBody, ink(), 3, left, y, width);
-        else if (!title.empty()) y -= 4;
-        y = std::max(y, pictured);
+        // Whose it is only when no icon says so
+        std::string when = clockTime(note.receivedMs);
+        if (note.urgency == Notification::Urgency::Critical) when = "긴급, " + when;
+        if (!pictured && !app.empty() && title != app) when = app + ", " + when;
+        time_ = menus::makeLabel(13, FontWeight::Medium, menus::tone::sub(), TextAlignment::Right);
+        time_->setText(when);
+        const double timeWidth = std::min(menus::textWidth(*time_), 150.);
+        put(*content_, time_, {kRight - timeWidth, 17, timeWidth, 18});
+        write(title, 15, FontWeight::Semibold, 1, 16, kRight - kText - timeWidth - 12);
 
+        double y = 37;
+        if (!text.empty()) y += write(text, 14, FontWeight::Medium, 3, y, width);
+        y = std::max({y, picture, kInset + kIcon - 4});
         if (value_ >= 0) {
-            y += 8;
-            auto bar = std::make_shared<ProgressView>();
-            bar->setUserInteractionEnabled(false);
-            bar->setTrackTintColor(ink(.21f));
-            bar->setProgressTintColor(ink());
+            const auto bar = put(*content_, menus::makeProgress(), {kText, y + 14, kRight - kText - 52, 6});
             bar->setProgress(float(std::clamp(value_, 0, 100)) / 100);
-            bar->setFrame({left, y + 8, kRight - left - 60, 4});
-            sheet_->addSubview(bar);
-            write(std::to_string(value_) + "%", kStrong, ink(), 1, kRight - 48, y, 48, TextAlignment::Right);
-            y += 20;
+            const auto percent = menus::makeLabel(13, FontWeight::Medium, menus::tone::sub(), TextAlignment::Right);
+            percent->setText(std::to_string(value_) + "%");
+            put(*content_, percent, {kRight - 44, y + 8, 44, 18});
+            y += 26;
         }
+        height_ = std::ceil(y) + 18;
         if (!actions_.empty()) {
-            actionX_ = left;
-            actionY_ = y + 12;
-            y = actionY_ + kAction;
+            actionY_ = std::ceil(y) + 6;
+            height_ = actionY_ + kAction + 12;
             showActions(0);
         }
-        height_ = y + 20;
         setBounds({0, 0, kWidth, height_});
-        sheet_->setFrame({0, 0, kWidth, height_});
-        whole->setFrame(sheet_->bounds());
-        addClose();
+        glass.setFrame({0, 0, kWidth, height_});
+        content_->setFrame({0, 0, kWidth, height_});
+        whole->setFrame(content_->bounds());
+        close_ = put(*content_, PanelButton::round("xmark", kClose, 11, [this] { service_.dismissToast(id_); }),
+                     {kWidth - 12 - kClose, 12, kClose, kClose});
         reveal(false);
     }
 
@@ -294,14 +168,6 @@ public:
         hovered_ = inside;
         reveal(true);
     }
-
-    // One filled button on the screen: that of the newest toast that has any
-    void setLeading(bool leading) {
-        if (leading == leading_) return;
-        leading_ = leading;
-        if (!buttons_.empty()) showActions(first_);
-    }
-    bool hasActions() const { return !actions_.empty(); }
 
     double height() const { return height_; }
 
@@ -316,56 +182,34 @@ public:
     }
 
 private:
-    double write(
-        const std::string &text, const Type &type, const Color &color, size_t lines, double x, double y, double width,
-        TextAlignment alignment = TextAlignment::Left
-    ) {
-        const auto label = makeText(text, type, color, lines, alignment);
-        // Whole lines, as many as it needs in this width
-        const double height = lines == 1 ? type.line : type.line * std::clamp(std::round(label->sizeThatFits({width, 1000}).height / type.line), 1.0, double(lines));
-        label->setFrame({x, y, width, height});
-        sheet_->addSubview(label);
+    // As many whole lines as it needs in this width. Returns their height.
+    double write(const std::string &text, double points, FontWeight weight, size_t lines, double y, double width) {
+        const auto label = menus::makeLabel(points, weight);
+        label->setNumberOfLines(lines);
+        label->setText(text);
+        const double height = lines == 1 ? 20 : std::ceil(label->sizeThatFits({width, 1000}).height);
+        put(*content_, label, {kText, y, width, height});
         return height;
     }
 
-    // Returns where the words begin: beside the icon, or in its place when there is none
-    double addIcon(const Notification &note, double scale) {
-        auto *apps = context_.services.apps;
-        if (!apps) return kInset;
+    // False when the bell stands in for the app
+    bool addIcon(const Notification &note, double scale) {
         std::vector<std::string> names;
         for (const auto &name : {note.appIcon, isFile(note.imagePath) ? std::string() : note.imagePath, note.desktopEntry,
                                  note.appName, os_services::toLowerAscii(note.appName)})
             if (!name.empty()) names.push_back(name);
-        const auto art = apps->icons().loadFirst(names, int(std::ceil(24 * scale)));
+        auto *apps = context_.services.apps;
+        const auto art = apps ? apps->icons().loadFirst(names, int(std::ceil(kIcon * scale))) : nullptr;
         const auto image = art ? menus::imageFromRgba(*art, scale) : nullptr;
-        if (!image) return kInset;
-        auto icon = std::make_shared<ImageView>(image);
+        const ipr::Rect frame{kInset, kInset, kIcon, kIcon};
+        if (!image) {
+            put(*content_, menus::SymbolView::create("bell.fill", 24), frame);
+            return false;
+        }
+        const auto icon = put(*content_, std::make_shared<ImageView>(image), frame);
         icon->setUserInteractionEnabled(false);
         icon->setContentGravity(ipr::ContentGravity::ResizeAspect);
-        icon->setFrame({20, 14, 24, 24}); // its middle beside that of the source
-        sheet_->addSubview(icon);
-        return kBesideIcon;
-    }
-
-    void addSource(const std::string &app, const Notification &note, double left) {
-        const double y = 16;
-        double right = 304; // the close button's
-        const auto time = makeText(clockTime(note.receivedMs), kMeta, sub(), 1, TextAlignment::Right);
-        const auto source = makeText(app, kMeta, sub());
-        const bool urgent = note.urgency == Notification::Urgency::Critical;
-        const auto word = urgent ? makeText("긴급", kMetaStrong, danger()) : nullptr;
-        const double tail = urgent ? 8 + widthOf(*word) : 0, whole = widthOf(*source) + tail;
-        if (left + whole + 12 <= kRight - widthOf(*time)) {
-            time->setFrame({kRight - widthOf(*time), y, widthOf(*time), 18});
-            sheet_->addSubview(time);
-            time_ = time;
-        }
-        const double width = std::min(widthOf(*source), right - left - tail);
-        source->setFrame({left, y, width, 18});
-        sheet_->addSubview(source);
-        if (!urgent) return;
-        word->setFrame({left + width + 8, y, widthOf(*word), 18});
-        sheet_->addSubview(word);
+        return true;
     }
 
     // What came along with it, at the right in its own proportions. Returns where it ends, 0 without one.
@@ -380,85 +224,50 @@ private:
         const auto image = menus::imageFromRgba(seen, scale);
         if (!image) return 0;
         const double width = seen.width / scale, height = seen.height / scale;
-        auto picture = std::make_shared<ImageView>(image);
+        const auto picture = put(*content_, std::make_shared<ImageView>(image), {kRight - width, 42, width, height});
         picture->setUserInteractionEnabled(false);
-        picture->setFrame({kRight - width, 44, width, height});
-        menus::setCorner(*picture, 8);
+        menus::setCorner(*picture, 10);
         picture->setClipsToBounds(true);
-        sheet_->addSubview(picture);
-        return 44 + height;
-    }
-
-    void addClose() {
-        ButtonConfiguration style;
-        style.image = menus::symbol("xmark", 12, ImageSymbolWeight::Semibold);
-        if (!style.image) style.title = "×";
-        style.contentInsets = {};
-        style.cornerRadius = 14;
-        style.foregroundColor = ink();
-        // 36 to hit, 28 to see, as far from the edge as its corner
-        close_ = std::make_shared<View>();
-        close_->setFrame({312, 8, 36, 36});
-        auto button = std::make_shared<ToastButton>(style, ToastButton::Fill{ink(.09f), ink(.16f), ink(.24f)}, 4);
-        button->setFrame({0, 0, 36, 36});
-        button->setAction([this](auto) { service_.dismissToast(id_); });
-        close_->addSubview(button);
-        auto flex = std::make_shared<FlexInteraction>();
-        flex->setPreferredActivationMode(FlexActivationMode::OnContact);
-        flex->setPreferredVariant(FlexVariant::Small);
-        close_->addInteraction(flex);
-        sheet_->addSubview(close_);
+        return 42 + height;
     }
 
     // The time gives its place to the close button.
     void reveal(bool animated) {
         const auto change = [this] {
-            if (time_) time_->setAlpha(hovered_ ? 0 : 1);
+            time_->setAlpha(hovered_ ? 0 : 1);
             close_->setAlpha(hovered_ ? 1 : 0);
         };
         close_->setUserInteractionEnabled(hovered_);
-        if (animated) View::animate(hovered_ ? .08 : .11, 0, AnimationOptions(AnimationCurve::EaseOut, 1, false, false, false, true), change);
+        if (animated) menus::ease(hovered_ ? .08 : .11, change);
         else change();
     }
 
-    // Two at a time; the rest is behind one more button, so a long list does not make the toast grow.
+    // Two at a time from the right, the first one on the white fill. The rest is behind one more button, so a long list
+    // does not make the toast grow.
     void showActions(size_t first) {
-        first_ = first;
         for (const auto &button : buttons_) button->removeFromSuperview();
         buttons_.clear();
         const bool more = actions_.size() > 2;
         const size_t count = std::min(actions_.size() - first, size_t(2));
-        const double widest = (kRight - actionX_ - (more ? kAction + 8 : 0) - double(count - 1) * 8) / double(count);
-        const ToastButton::Fill quiet{ink(.09f), ink(.14f), ink(.20f)};
-        double x = actionX_;
-        const auto add = [&](ButtonConfiguration style, const ToastButton::Fill &fill, double width, auto action) {
-            style.cornerRadius = kAction / 2;
-            auto button = std::make_shared<ToastButton>(style, fill);
-            if (width <= 0) width = std::clamp(std::ceil(button->sizeThatFits({widest, kAction}).width / 2) * 2, 64.0, std::floor(widest));
-            button->setFrame({x, actionY_, width, kAction});
-            button->setAction(std::move(action));
-            sheet_->addSubview(button);
+        const double room = kRight - kText + 14 - (more ? kAction + 4 : 0) - double(count - 1) * 4;
+        double end = kRight;
+        const auto add = [&](const std::shared_ptr<PanelButton> &button, double width) {
+            put(*content_, button, {end - width, actionY_, width, kAction});
             buttons_.push_back(button);
-            x += width + 8;
+            end -= width + 4;
         };
         for (size_t i = first; i < first + count; ++i) {
             const auto &action = actions_[i];
-            const bool filled = leading_ && i == first;
-            ButtonConfiguration style;
-            style.title = menus::oneLine(action.label.empty() ? action.key : action.label);
-            style.titleFont = kStrong.font();
-            style.contentInsets = {0, 16, 0, 16};
-            style.foregroundColor = filled ? tone(0xFFFFFF, 0x201B18) : ink();
-            add(style, filled ? ToastButton::Fill{tone(0xBA4B21, 0xFFC297), tone(0xAC431C, 0xFFCDA9), tone(0x9C3C18, 0xF5B585)} : quiet,
-                0, [this, key = action.key](auto) { service_.invokeAction(id_, key); });
+            const auto button = PanelButton::create(
+                {.title = menus::oneLine(action.label.empty() ? action.key : action.label), .symbol = {}, .height = kAction,
+                 .look = i == first ? PanelButton::Look::Fill : PanelButton::Look::Plain, .inset = 18},
+                [this, key = action.key] { service_.invokeAction(id_, key); });
+            add(button, std::clamp(button->fittingWidth(), 60., std::floor(room / double(count))));
         }
-        if (!more) return;
-        ButtonConfiguration style;
-        style.image = menus::symbol("ellipsis", 16);
-        if (!style.image) style.title = "…";
-        style.contentInsets = {};
-        style.foregroundColor = ink();
-        add(style, quiet, kAction, [this, next = first + count](auto) { showActions(next >= actions_.size() ? 0 : next); });
+        if (more)
+            add(PanelButton::round("ellipsis", kAction, 15,
+                                   [this, next = first + count] { showActions(next >= actions_.size() ? 0 : next); },
+                                   PanelButton::Look::Plain), kAction);
     }
 
     // Follows the finger and gives way less and less. A flick, or half of the way, sends it off.
@@ -488,12 +297,13 @@ private:
     int64_t received_ = 0;
     int value_ = -1;
     std::string summary_, body_;
-    std::shared_ptr<View> sheet_, time_, close_;
+    std::shared_ptr<View> content_;
+    std::shared_ptr<Label> time_;
+    std::shared_ptr<PanelButton> close_;
     std::vector<os_services::NotificationAction> actions_;
-    std::vector<std::shared_ptr<View>> buttons_;
-    size_t first_ = 0;
-    double height_ = 0, actionX_ = 0, actionY_ = 0, dragged_ = 0;
-    bool hovered_ = false, leading_ = false;
+    std::vector<std::shared_ptr<PanelButton>> buttons_;
+    double height_ = 0, actionY_ = 0, dragged_ = 0;
+    bool hovered_ = false;
 };
 
 // ---- The stack ----
@@ -583,7 +393,7 @@ public:
             if (!cards_.empty() && y + card->height() > available()) break;
             if (stays) old.erase(found);
             else {
-                panel_->host().setGlassProfile(card, wl::GlassProfile::Regular);
+                panel_->host().setGlassProfile(card->glass.sheet, wl::GlassProfile::Regular);
                 addSubview(card);
             }
             card->to = y;
@@ -598,10 +408,7 @@ public:
 
         // One that has grown pushes the ones below at once.
         const Toast *above = nullptr;
-        bool leads = false;
         for (const auto &card : cards_) {
-            card->setLeading(!leads && card->hasActions());
-            leads |= card->hasActions();
             if (card->phase == Toast::Phase::Waiting) {
                 card->y = card->to;
                 continue;
@@ -754,13 +561,13 @@ struct NotificationsPanel::Impl {
     std::shared_ptr<Stack> stack;
     std::unique_ptr<menus::PanelSurface> panel;
     // Takes the surface down when the compositor sends no frames to fade in
-    wl::Timer deadline;
+    std::unique_ptr<wl::Timer> deadline;
     std::optional<bool> light;
     bool allowed = true;
     int inset = 0, notes = 0, prefs = 0, icons = 0;
 
     explicit Impl(ShellContext &ctx)
-        : context(ctx), service(ctx.services.notifications), deadline(ctx.app.loop(), [this] { hideEmpty(); }) {
+        : context(ctx), service(ctx.services.notifications) {
         if (!service) return;
         notes = service->changed.connect([this] {
             // A button can change the service while its own view handles the click.
@@ -800,7 +607,7 @@ struct NotificationsPanel::Impl {
     bool shown() const { return panel && panel->isPresented() && !stack->isEmpty(); }
 
     void hideEmpty() {
-        deadline.stop();
+        deadline->stop();
         if (panel && panel->isPresented() && stack->isEmpty()) panel->dismiss();
     }
 
@@ -809,16 +616,18 @@ struct NotificationsPanel::Impl {
         if (service->toasts().empty()) {
             if (!shown()) return;
             stack->refresh();
-            deadline.start(400ms);
+            deadline->start(400ms);
             return;
         }
-        deadline.stop();
         if (!panel) build();
+        deadline->stop();
         stack->refresh();
         if (!panel->isPresented()) panel->present();
     }
 
+    // With the first toast, not before
     void build() {
+        deadline = std::make_unique<wl::Timer>(context.app.loop(), [this] { hideEmpty(); });
         stack = std::make_shared<Stack>(context, *service);
         // The sheets come and go by themselves, the surface as a whole does not move.
         panel = std::make_unique<menus::PanelSurface>(context, config(), [this](View &parent) {
@@ -859,7 +668,7 @@ void NotificationsPanel::setVisible(bool visible) {
     impl_->allowed = visible;
     if (visible) impl_->update();
     else if (impl_->panel) {
-        impl_->deadline.stop();
+        impl_->deadline->stop();
         impl_->panel->hideNow();
         impl_->stack->clear();
     }

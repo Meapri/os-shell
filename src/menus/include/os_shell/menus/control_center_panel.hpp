@@ -6,9 +6,10 @@
 
 namespace os_shell {
 
-// Win+A: one card of glass, 360 points wide. Rows for what connects, for light and sound, for how the machine looks and
-// runs, and for the machine itself. A row with an arrow turns the card into that page: networks, devices, sound outputs
-// or the notifications. Escape goes back, and then closes.
+// Win+A: one sheet of glass, 360 points wide, 8 above the bar and 8 from the end of the screen. The battery, what connects,
+// light and sound, how fast the machine runs, and what plays. The lines for Wi-Fi, Bluetooth and notifications open as
+// pages of the same sheet, and so do the sound outputs from the speaker beside the volume. The sun beside the brightness
+// turns the theme. Escape goes back, and then closes.
 class ControlCenterPanel final : public PanelInterface {
 public:
     // Created hidden. `context` and what it points to must outlive the panel.

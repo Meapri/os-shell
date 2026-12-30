@@ -9,12 +9,12 @@ neutral() { # LABEL X Y   red, green and blue differ by no more than rounding, a
 start agent os-shell-agent-harness; sleep .6; m0=$(gpu); inject move 20 20
 neutral "the backdrop" 50 700; say agent quick 1.5; say agent quick-hide .5 # its first frame takes longer
 for t in light dark; do
-    theme $t; say agent quick 1; neutral "Quick Agent, $t" 700 206; neutral "its field, $t" 800 153; say agent quick-hide .5
-    say agent hub 1; neutral "Agent Hub, $t" 220 500; neutral "its page, $t" 700 600; say agent hub-hide .5
+    theme $t; say agent quick 1; neutral "Quick Agent, $t" 1080 605; neutral "its field, $t" 1060 690; neutral "its send button, $t" 1106 670; say agent quick-hide .5
+    say agent hub 1; neutral "Agent Hub, $t" 220 600; neutral "its page, $t" 1000 500; say agent hub-hide .5
 done
 echo "GPU memory"
 ticker; say agent hub .5; open=; for _ in 1 2 3 4 5 6; do open="$open $(gpu)"; sleep .3; done; say agent hub-hide .6; m1=$(gpu)
 for _ in 1 2 3 4 5; do say agent hub .5; say agent hub-hide .4; say agent quick .5; say agent quick-hide .4; done; m2=$(gpu)
-expect "reopening holds on to nothing more ($m1, then $m2 KiB)" $((m2 <= m1 + 1024))
+expect "reopening holds on to nothing more ($m1, then $m2 KiB)" $((m2 <= m1 + 2048)) # the driver hands out and takes back 2 MiB at a time
 echo "        KiB: $m0 before the first panel, hub open$open, hidden $m2"
 say agent quit .5; saw agent "exit 0" "clean exit"

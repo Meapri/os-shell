@@ -2,6 +2,7 @@
 # A scripted engine that speaks Claude Code's stream-json, for os-agentd in the tests.
 #   기다려   keeps running until it is cancelled
 #   실패     fails
+#   왜 실패  a short answer with a diff
 #   길게     a long answer, word by word
 prompt=$(cat)
 resumed=; for a in "$@"; do [ "$last" = --resume ] && resumed=$a; last=$a; done
@@ -13,6 +14,10 @@ text() { printf '{"type":"stream_event","event":{"type":"content_block_delta","i
 use() { echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"$1\",\"input\":{\"command\":\"$2\"}}]}}"; }
 result() { echo "{\"type\":\"result\",\"session_id\":\"$session\",\"is_error\":${2:-false},\"result\":\"$1\"}"; }
 case $prompt in
+*왜*실패*)
+    use Read 'src/tile_cache.cpp'; sleep .1; use Bash 'cmake --build build --target tile_cache 2>&1 | tail -n 40'; sleep .1
+    text 'tile_cache.cpp가 std::mutex를 쓰는데 헤더가 빠져 있어요. 4번째 줄을 추가하면 돼요.\n\n```diff\n@@ -3,2 +3,3 @@\n #include <memory>\n+#include <mutex>\n #include <vector>\n```'
+    result '' ;;
 *실패*) use Bash 'false'; result '엔진이 작업을 끝내지 못했어요' true; exit 1 ;;
 *기다려*) text '확인하고 '; use Bash 'hyprctl clients -j'; exec sleep 60 ;;
 *길게*)

@@ -21,6 +21,7 @@ until_saw() { # PATTERN SECONDS LABEL   takes snapshots until one matches
 }
 shot() { grim -s 1.5 ${2:+-g "$2"} "$O/$1.png"; }
 layers() { hyprctl layers | grep -c "namespace: $1"; }
+gone() { local n; for n in $(seq 15); do [ $(layers os-) = 0 ] && break; sleep .1; done; expect "no surface" $(( $(layers os-) == 0 )); } # once faded out
 fds() { ls -l /proc/$pid_agent/fd | grep -c socket; }
 address() { hyprctl clients -j | python3 -c 'import json,sys; print(next((c["address"] for c in json.load(sys.stdin) if c["class"]==sys.argv[1]), ""))' "$1"; }
 mapped() { local n; for n in $(seq 50); do [ -n "$(address "$1")" ] && break; sleep .1; done; sleep .5; } # CLASS   waits for the window
@@ -38,4 +39,12 @@ is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "wanted $2, got $3"; fi; 
 lumen() { # STAT   a number of the glass plugin's
     hyprctl eval "local f = io.open('/tmp/lumen', 'w'); f:write(tostring(hl.plugin.lumen_glass.stats().$1)); f:close()" > /dev/null; cut -d. -f1 /tmp/lumen
 }
-row() { echo $(( 90 + 52 + $1 * 64 + 30 )); } # INDEX   the middle of a task in the hub, from the top
+# Where things are at 1280x800 points. The Quick Agent's sheet is 752..1156 wide and the hub's 90..1190; both end at 736.
+row() { echo $(( 152 + $1 * 56 )); } # INDEX   the middle of a task in the hub, from the top; at x=200
+PLUS="802 686" FIELD="950 686" SEND="1106 686"                       # the Quick Agent's composer
+WINDOW="1097 440" CLIPBOARD="1097 528"                               # its switches, while + is open
+CLAUDE="938 623" CODEX="1014 623"                                    # and engines
+HUB_NEW="325 97" HUB_FIELD="900 686" HUB_SEND="1140 686"             # the hub's, with or without a space beside it
+lane() { echo "$([ $1 = deep ] && echo 900 || echo 820) $(( 736 - $2 + 41 ))"; } # fast|deep HEIGHT   the sheet's
+IDLE=224 CHOOSING=428 ANSWERED=500                                   # the sheet's heights
+glass_clean() { is "no GL errors" 0 "$(lumen gl_errors)"; is "nothing refused" 0 "$(lumen rejected)"; is "no plates" 0 "$(lumen plates)"; is "every fill worked" 0 "$(lumen fill_failures)"; }

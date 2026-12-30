@@ -25,7 +25,7 @@ is "empty: hidden at once" "$(field bubbles shown)$(field bubbles mapped)$(field
 is "popLastBubble has nothing left" "$(ctl popLastBubble 2>&1)" "error there is no bubble"
 echo "a full strip"
 for app in org.kde.kate org.kde.konsole firefox kitty mpv org.kde.dolphin; do window $app "$app" 445566; ctl parkActiveToBubble > /dev/null; done; sleep .5
-is "seven or more windows stay in the strip" "$(field bubbles size)" 60x320
+is "seven or more windows stay in the strip" "$(field bubbles size)" 64x320
 crop bubbles-full "1130,240 150x320" 2; theme dark; crop bubbles-full-dark "1130,240 150x320" 2
 AFTER=.5 inject move 1246 524 click; crop bubbles-page2 "1130,240 150x320" 2
 say "edge right" .5; crop bubbles-left "0,240 150x320" 2

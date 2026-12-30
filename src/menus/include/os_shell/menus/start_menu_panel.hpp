@@ -6,8 +6,9 @@
 
 namespace os_shell {
 
-// Win: one card of glass. A field, and below it the pinned apps and then all of them on one page that scrolls. What is
-// typed turns the page into the best six apps and the agent, with what the selected app can do below them.
+// Win: one sheet of glass, 620 points wide, 8 above the bar. The pinned apps and what the agent is doing, or all apps; at
+// the foot a field and three buttons. What is typed turns the page into the best apps and the agent, with what the
+// selected app can do below them.
 //
 // Return opens the selected app and Shift+Return hands the query to the agent. A right click opens an app as a floating
 // mini-window. Tab goes to all apps and back.

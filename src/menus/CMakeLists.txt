@@ -9,7 +9,6 @@ add_library(os_shell_menus STATIC
     src/audio_outputs.cpp
     src/calculator.cpp
     src/control_center_panel.cpp
-    src/glass_controls.cpp
     src/kit.cpp
     src/launcher_panel.cpp
     src/model.cpp

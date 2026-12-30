@@ -1,5 +1,5 @@
-echo "Every line of text as it is drawn, against what it stands on, from a black page behind the glass to a white one"
-T=${LOOK:-dark}
+# Sourced by the contrast scenes: a page of any gray behind the panels, and the contrast of every line on them.
+T=${LOOK:-dark} # the glass goes by the page behind it, whatever this is
 /tmp/hanul-ime 2> $O/ime.log & daemon
 mkfifo /tmp/page; exec {page}<>/tmp/page
 DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent kitty -o background='#000000' -o cursor_blink_interval=0 -o update_check_interval=0 \
@@ -23,18 +23,8 @@ print(int(worst[0] >= 4.5), f"at least {worst[0]:.1f}:1 ({worst[1]}, on #{worst[
 P
 sweep() { # WHAT BOX...   a box is "LABEL X Y W H" in points
     local what=$1 c good text; shift
-    for c in 000000 404040 808080 b0b0b0 ffffff; do
-        echo "#$c" >&$page; sleep 1.2; grim -s 1.5 -t ppm /tmp/page.ppm; python3 -I /tmp/reads.py "$@" > /tmp/reads 2>> $O/low-$T.txt
+    for c in 000000 404040 808080 b0b0b0 ffffff; do # the glass takes its time from white to black
+        echo "#$c" >&$page; sleep $([ $c = 000000 ] && echo 2.5 || echo 1.2); grim -s 1.5 -t ppm /tmp/page.ppm; python3 -I /tmp/reads.py "$@" > /tmp/reads 2>> $O/low-$T.txt
         read -r good text < /tmp/reads; expect "$what over #$c: $text" $good; cp /tmp/page.ppm $O/contrast-${what// /-}-$c-$T.ppm
     done
 }
-say agent quick 1; until_saw "quick visible=1" 8 "Quick Agent"; sleep .6
-sweep line "placeholder 348 143 160 22" "window pill 345 196 40 20" "selection pill 415 196 50 20" "engine 858 196 74 20"
-inject move 892 206 click; inject move 20 20; sleep .5
-sweep options "label 348 200 60 20" "chosen 447 200 40 20" "context 597 200 44 20" "engine 513 240 40 20" "lane 499 280 34 20" "done 908 324 26 20"
-inject type '<Hangul>rlfrp tjfaudgo wnj<Enter>'; until_saw "quick .*activity=\[완료 · 도구 3회" 14 "an answer"; sleep .5
-sweep conversation "question 830 202 88 20" "heading 348 245 86 20" "answer 348 276 110 20" "code 362 396 136 20" "marker 348 504 12 20" "status 352 600 28 20" "action 402 600 28 20" "way to the hub 460 600 90 20" "engine 858 600 74 20"
-say agent "ask 실패하는 작업" .6; say agent quick-hide .5; say agent hub 1.2; inject move 20 20
-one=$(pixel 280 $(row 0)); two=$(pixel 280 $(row 1)); expect "the shown task is marked in the list (#$one, not #$two)" $(( 16#$one != 16#$two ))
-sweep hub "title 120 106 58 22" "new task 296 106 40 20" "chosen task 122 152 80 18" "its detail 136 176 58 16" "engine chip 286 175 40 18" "task 122 216 80 18" "detail 136 240 44 16" "question 376 108 110 24" "status badge 392 142 50 20" "error 400 186 130 22" "placeholder 372 667 110 20"
-say agent quit .5; saw agent "exit 0" "clean exit"

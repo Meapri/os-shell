@@ -1,11 +1,6 @@
 #include "os_shell/core/window_corner_controls.hpp"
 
-#include "Path/Path.h"
-#include "Scene/ShapeLayer.h"
-#include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
-#include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/HomeGrabber/LumaDodgePillView.h"
-#include "UiUi/Views/LiquidLens/LiquidLensView.h"
 #include "os_shell/core/snap_preview_panel.hpp"
 
 #include <algorithm>
@@ -16,14 +11,9 @@
 
 namespace os_shell::core {
 
-uiui::Color support(bool light); // ui_helpers.cpp
-
 namespace {
 
 using namespace std::chrono_literals;
-using uiui::Button;
-using uiui::ButtonConfiguration;
-using uiui::Color;
 using uiui::View;
 using uiui::wayland::Rect;
 using uiui::wayland::Size;
@@ -38,12 +28,10 @@ constexpr double kGripWidth = 28, kGripHeight = 3, kGripInset = 16;
 
 // Left to right, on either corner: what a button means never depends on the side it is on.
 constexpr double kSegments[] = {35, 36, 35};
-constexpr double kPillInset = 3;
 
 // 12 | 90 | 8 | 90 | 12. Four pictures of the work area in its real proportions, a line of text below them.
 constexpr double kMargin = 12, kPictureGap = 8, kPictureWidth = 90, kPictureHeight = 54, kCaptionTop = 132;
 constexpr double kPaneGap = 3, kPaneRadius = 8;
-constexpr double kHandleWidth = 14, kHandleHeight = 8.0 / 3;
 
 struct Destination {
     const char *key;
@@ -76,82 +64,7 @@ double scaleOf(const View &view) {
     return scale > 0 ? scale : 1;
 }
 
-ipr::Rect inset(const ipr::Rect &r, double by) {
-    return {r.origin.x + by, r.origin.y + by, r.size.width - by * 2, r.size.height - by * 2};
-}
-
 uiui::AnimationOptions fade() { return {uiui::AnimationCurve::EaseOut, 1, false, false, false, true}; }
-
-// UiUi's button is the one that is pressed: tracking, dragging off, cancellation and the action. What it looks
-// like lies above and below it, so that a symbol keeps its own ground and a lens has room between them.
-std::shared_ptr<Button> makeButton(double radius, std::function<void()> action) {
-    auto button = std::make_shared<Button>();
-    ButtonConfiguration config;
-    config.contentInsets = {};
-    config.cornerRadius = radius;
-    button->setConfiguration(std::move(config));
-    button->setAction([action = std::move(action)](const auto &) { action(); });
-    button->setPointerStyleProvider([](Button &button, auto, auto shape) {
-        auto effect = uiui::PointerHoverEffect::effectWithPreview(uiui::TargetedPreview(button.shared_from_this()));
-        effect->setPreferredTintMode(uiui::PointerEffectTintMode::None);
-        effect->setPrefersScaledContent(false);
-        effect->setPrefersShadow(false);
-        return uiui::PointerStyle::styleWithEffect(effect, shape);
-    });
-    return button;
-}
-
-// One place a window can go. At rest an outline. The one meant is a window: heavier, tinted, with a handle on top.
-class PaneView final : public View {
-public:
-    PaneView() {
-        setUserInteractionEnabled(false);
-        for (const auto &shape : {ground_, line_}) {
-            shape->setFills(false);
-            layer()->addSublayer(shape);
-        }
-        layer()->addSublayer(handle_);
-        handle_->setCornerRadius(kHandleHeight / 2);
-        layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-        layer()->setCornerRadius(kPaneRadius);
-    }
-    void setMeant(bool meant) {
-        if (meant == meant_) return;
-        meant_ = meant;
-        setNeedsLayout();
-    }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        const auto &traits = traitCollection();
-        const double pixel = 1 / scaleOf(*this);
-        const double width = meant_ ? 2 : pixel * 2;
-        const auto outline = [&](ipr::ShapeLayer &shape, double inset, double stroke, const Color &color) {
-            const auto box = core::inset(bounds(), inset + stroke / 2);
-            shape.setFrame(bounds());
-            shape.setStroke(ipr::path::StrokeStyle{.width = stroke});
-            shape.setStrokeColor(color.components(traits));
-            shape.setPath(ipr::Path::roundedRectangle(box, std::max(0., kPaneRadius - inset - stroke / 2)).data());
-        };
-        outline(*ground_, 0, width + pixel * 2, ink(support));
-        outline(*line_, pixel, width, ink(meant_ ? ShellPalette::accent : ShellPalette::inkPrimary));
-        setBackgroundColor(meant_ ? ink(ShellPalette::accent).withAlphaComponent(.12f) : Color::clear());
-        handle_->setCompositesInParent(meant_);
-        handle_->setFrame({std::round((bounds().size.width - kHandleWidth) / 2 / pixel) * pixel, 6, kHandleWidth, kHandleHeight});
-        handle_->setBackgroundColor(ink(ShellPalette::accent).components(traits));
-    }
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    const std::shared_ptr<ipr::ShapeLayer> ground_ = std::make_shared<ipr::ShapeLayer>();
-    const std::shared_ptr<ipr::ShapeLayer> line_ = std::make_shared<ipr::ShapeLayer>();
-    const std::shared_ptr<ipr::Layer> handle_ = std::make_shared<ipr::Layer>();
-    bool meant_ = false;
-};
 
 const os_services::HyprMonitor *monitorFor(const os_services::HyprlandService &hypr,
                                            const os_services::HyprWindow &window) {
@@ -190,27 +103,18 @@ CornerControlsLayout CornerControlsLayout::make(const Rect &window, Size output,
 
 class WindowCornerControlsPanel::RootView final : public uiui::View {
 public:
-    struct Segment {
-        std::shared_ptr<View> fill = std::make_shared<View>();
-        std::shared_ptr<uiui::ImageView> symbol;
-        std::shared_ptr<Button> button;
-    };
     struct Pane {
-        std::shared_ptr<PaneView> view = std::make_shared<PaneView>();
-        std::shared_ptr<Button> button;
+        std::shared_ptr<PillButton> button = PillButton::create(kPaneRadius);
         std::string size;
     };
 
-    const std::shared_ptr<uiui::VisualEffectView> tray =
-        makeCompositorGlassCard(Layout::kPillHeight / 2.0, uiui::GlassEffectStyle::Clear);
-    const std::shared_ptr<uiui::LiquidLensView> lens = std::make_shared<uiui::LiquidLensView>();
+    std::array<std::shared_ptr<PillButton>, 3> controls;
     const std::shared_ptr<View> body = std::make_shared<View>(); // what is on the popover
-    const std::shared_ptr<uiui::Label> title = makeLabel(14, uiui::FontWeight::Semibold, ShellPalette::inkPrimary);
+    const std::shared_ptr<View> screen = std::make_shared<View>(); // under the window in the middle
+    const std::shared_ptr<uiui::Label> title = makeLabel(14, uiui::FontWeight::Semibold);
     const std::shared_ptr<uiui::Label> sizeLabel =
-        makeLabel(13, uiui::FontWeight::Medium, ShellPalette::inkSecondary, uiui::TextAlignment::Right);
-    std::array<Segment, 3> controls;
+        makeLabel(13, uiui::FontWeight::Medium, tone::sub, uiui::TextAlignment::Right);
     std::array<Pane, std::size(kDestinations)> panes;
-    const std::shared_ptr<View> screen = std::make_shared<OutlineView>(kPaneRadius, 2.0 / 3, ink(ShellPalette::hairline));
     std::function<void()> move, leave;
     ipr::Point pointer;
     int highlighted = -1, selected = -1; // under the pointer
@@ -230,29 +134,18 @@ public:
 
     void lightControl(int key) {
         if (key == highlighted) return;
-        const int before = std::exchange(highlighted, key);
-        for (const int i : {before, key}) {
-            if (i < 0) continue;
-            View::animate(i == key ? .08 : .11, 0, fade(), [&] { fillSegment(i, false); });
-            if (i == kClose) controls[kClose].symbol->setTintColor(ink(key == kClose ? ShellPalette::red : ShellPalette::inkPrimary));
+        highlighted = key;
+        for (int i = 0; i < int(controls.size()); ++i) {
+            controls[size_t(i)]->setFill(i == key ? PillButton::Fill::Pill : PillButton::Fill::None);
         }
-    }
-
-    // Only a real contact lifts the lens. UiUi holds it for the shortest press and lowers it by itself.
-    void press(int key, bool down) {
-        fillSegment(key, down);
-        if (down) {
-            const auto &fill = controls[size_t(key)].fill;
-            const auto size = fill->bounds().size;
-            lens->setLensGeometry(fill->center(), size, {size.width + 6, size.height + 4});
-        }
-        lens->setLifted(down);
     }
 
     void select(int index) {
         selected = index;
         const int meant = index >= 0 ? index : current;
-        for (int i = 0; i < int(panes.size()); ++i) panes[size_t(i)].view->setMeant(i == meant);
+        for (int i = 0; i < int(panes.size()); ++i) {
+            panes[size_t(i)].button->setFill(i == meant ? PillButton::Fill::Pill : PillButton::Fill::Faint);
+        }
         title->setText(meant >= 0 ? kDestinations[meant].title : "창 배치");
         sizeLabel->setText(meant >= 0 ? panes[size_t(meant)].size : "");
     }
@@ -281,7 +174,6 @@ public:
             const double y0 = snap(originY + zone->y * scale + (shares && !topEdge ? kPaneGap / 2 : 0));
             const double x1 = snap(originX + (zone->x + zone->width) * scale - (shares && !rightEdge ? kPaneGap / 2 : 0));
             const double y1 = snap(originY + (zone->y + zone->height) * scale - (shares && !bottomEdge ? kPaneGap / 2 : 0));
-            panes[i].view->setFrame({x0, y0, x1 - x0, y1 - y0});
             // The targets meet halfway and reach half the gap around their picture. The center takes all of its own.
             const double midX = originX + (area->x + area->width / 2) * scale, midY = originY + (area->y + area->height / 2) * scale;
             const double reach = kPictureGap / 2;
@@ -289,6 +181,7 @@ public:
             const double right = shares && !rightEdge ? midX : cellX + kPictureWidth + reach;
             const double bottom = shares && !bottomEdge ? midY : cellY + kPictureHeight + reach;
             panes[i].button->setFrame({left, top, right - left, bottom - top});
+            panes[i].button->setFillInsets({y0 - top, x0 - left, bottom - y1, right - x1});
             panes[i].size = std::to_string(int(zone->width)) + " × " + std::to_string(int(zone->height));
             const auto near = [](double a, double b) { return std::abs(a - b) <= 2; };
             if (window && near(window->x - output.x, zone->x) && near(window->y - output.y, zone->y) &&
@@ -303,13 +196,6 @@ public:
             }
         }
         if (window && window->maximized) current = int(std::size(kDestinations)) - 1;
-    }
-
-private:
-    void fillSegment(int key, bool down) {
-        controls[size_t(key)].fill->setBackgroundColor(
-            down ? ink(ShellPalette::inkPrimary).withAlphaComponent(.09f)
-                 : key == highlighted ? ink(ShellPalette::surfaceHover) : Color::clear());
     }
 };
 
@@ -353,46 +239,19 @@ void WindowCornerControlsPanel::build() {
         grip_ = grip;
         root_->addSubview(grip_);
 
-        pill_ = root_->tray;
+        pill_ = makeCompositorGlassCard(Layout::kPillHeight / 2.0);
         pill_->setHidden(true);
         root_->addSubview(pill_);
-        const auto &content = root_->tray->contentView();
-        const auto layerOf = [&] {
-            auto view = std::make_shared<View>();
-            view->setUserInteractionEnabled(false);
-            view->setFrame({0, 0, Layout::kPillWidth, Layout::kPillHeight});
-            content->addSubview(view);
-            return view;
-        };
-        const auto fills = layerOf(), pocket = layerOf();
-        // A lens has a shadow. None of it may fall on the window behind the pill.
-        pocket->layer()->setCornerRadius(Layout::kPillHeight / 2.0);
-        pocket->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-        pocket->setClipsToBounds(true);
-        auto &lens = root_->lens;
-        lens->setFrame(pocket->bounds());
-        lens->setRestingBackgroundColor(Color::clear());
-        lens->setRestingShadow(uiui::LiquidLensRestingShadow{});
-        lens->setLiftedContainerView(pocket);
-        pocket->addSubview(lens);
-
+        double x = 0;
         const auto control = [&](int key, const char *symbol, std::function<void()> action) {
-            auto &segment = root_->controls[size_t(key)];
-            segment.fill->setUserInteractionEnabled(false);
-            segment.fill->layer()->setCornerRadius(Layout::kPillHeight / 2.0 - kPillInset);
-            segment.fill->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-            fills->addSubview(segment.fill);
-            segment.button = makeButton(Layout::kPillHeight / 2.0 - kPillInset, std::move(action));
-            const std::weak_ptr<RootView> weak = root_;
-            segment.button->addAction([weak, key](const auto &control) {
-                if (const auto root = weak.lock()) root->press(key, control->isHighlighted());
-            }, uiui::ControlEvent::TouchDown | uiui::ControlEvent::TouchDragEnter | uiui::ControlEvent::TouchDragExit);
-            segment.button->addAction([weak, key](const auto &) {
-                if (const auto root = weak.lock()) root->press(key, false);
-            }, uiui::ControlEvent::TouchUpInside | uiui::ControlEvent::TouchUpOutside | uiui::ControlEvent::TouchCancel);
-            content->addSubview(segment.button);
-            segment.symbol = makeSymbolView(symbol, kSymbol, ShellPalette::inkPrimary);
-            segment.symbol->setUserInteractionEnabled(false);
+            auto &button = root_->controls[size_t(key)];
+            button = PillButton::create(Layout::kPillHeight / 2.0 - kPillInset);
+            button->setFrame({x, 0, kSegments[key], Layout::kPillHeight});
+            button->setFillInsets({kPillInset, kPillInset, kPillInset, kPillInset});
+            button->setImage(symbolImage(symbol, kSymbol));
+            button->onPrimary = std::move(action);
+            pill_->content()->addSubview(button);
+            x += kSegments[key];
         };
         control(kPark, "minus", [this] {
             act([](auto &hypr, const auto &address) { hypr.parkToBubble(address); });
@@ -401,45 +260,36 @@ void WindowCornerControlsPanel::build() {
         control(kClose, "xmark", [this] {
             act([](auto &hypr, const auto &address) { hypr.closeWindow(address); });
         });
-        double x = 0;
-        for (size_t i = 0; i < root_->controls.size(); x += kSegments[i++]) {
-            const auto &segment = root_->controls[i];
-            const ipr::Rect box{x, 0, kSegments[i], Layout::kPillHeight};
-            segment.button->setFrame(box);
-            segment.symbol->setFrame(box);
-            segment.fill->setFrame(inset(box, kPillInset));
-            content->addSubview(segment.symbol);
-        }
-        popover_ = makePopover();
-        popover_->setHidden(true);
-        root_->addSubview(popover_);
+        buildPopover();
         auto controller = std::make_shared<uiui::ViewController>();
         controller->setView(root_);
         return controller;
     });
     enableHover(*host_);
     host_->surface().setCursor(uiui::wayland::CursorShape::Pointer);
-    applyPanelProfile(*host_, root_->tray, uiui::wayland::GlassProfile::Clear);
-    applyPanelProfile(*host_, popoverGlass_, uiui::wayland::GlassProfile::Regular);
+    host_->setAdaptiveAppearance(true);
     setAppearance(context_.isLight());
 }
 
-std::shared_ptr<View> WindowCornerControlsPanel::makePopover() {
-    popoverGlass_ = makeCompositorGlassCard(20, uiui::GlassEffectStyle::Regular);
+void WindowCornerControlsPanel::buildPopover() {
+    popover_ = makeCompositorGlassCard(20);
+    popover_->setHidden(true);
+    root_->addSubview(popover_);
     const auto &body = root_->body;
     body->setFrame({0, 0, Layout::kPopoverWidth, Layout::kPopoverHeight});
-    popoverGlass_->contentView()->addSubview(body);
+    popover_->content()->addSubview(body);
+    root_->screen->setUserInteractionEnabled(false);
+    root_->screen->setBackgroundColor(ink(tone::faint));
+    root_->screen->layer()->setCornerRadius(kPaneRadius);
+    root_->screen->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
     body->addSubview(root_->screen);
     for (size_t i = 0; i < std::size(kDestinations); ++i) {
-        auto &pane = root_->panes[i];
-        pane.button = makeButton(kPaneRadius, [this, key = kDestinations[i].key] { snap(key); });
-        body->addSubview(pane.button);
-        body->addSubview(pane.view);
+        const auto &button = root_->panes[i].button;
+        button->onPrimary = [this, key = kDestinations[i].key] { snap(key); };
+        body->addSubview(button);
     }
-    caption_ = root_->title;
-    body->addSubview(caption_);
+    body->addSubview(root_->title);
     body->addSubview(root_->sizeLabel);
-    return popoverGlass_;
 }
 
 void WindowCornerControlsPanel::sync() {
@@ -552,7 +402,7 @@ void WindowCornerControlsPanel::updateLayoutIcon() {
     const int filled = window && isFilled(*window);
     if (!root_ || filled == layoutFilled_) return;
     layoutFilled_ = filled;
-    setSymbol(*root_->controls[kLayout].symbol, filled ? "square.on.square" : "square", kSymbol);
+    root_->controls[kLayout]->setImage(symbolImage(filled ? "square.on.square" : "square", kSymbol));
 }
 
 void WindowCornerControlsPanel::pointerDidMove() {
@@ -563,7 +413,7 @@ void WindowCornerControlsPanel::pointerDidMove() {
     int key = -1;
     if (contains(layout_.pill, point)) {
         for (int i = 0; i < int(root_->controls.size()); ++i) {
-            if (holds(*root_->controls[size_t(i)].button, {point.x - layout_.pill.x, point.y - layout_.pill.y})) key = i;
+            if (holds(*root_->controls[size_t(i)], {point.x - layout_.pill.x, point.y - layout_.pill.y})) key = i;
         }
     }
     const bool inMenu = popoverOpen_ && contains(layout_.popover, point);
@@ -620,8 +470,7 @@ void WindowCornerControlsPanel::collapse(bool disarm) {
     popoverOpen_ = false;
     openedFor_.clear();
     root_->lightControl(-1);
-    root_->lens->forceUnliftWithoutAnimations();
-    for (const auto &segment : root_->controls) segment.button->cancelTouchTracking();
+    for (const auto &button : root_->controls) button->cancelTouchTracking();
     for (const auto &pane : root_->panes) pane.button->cancelTouchTracking();
     grip_->setHidden(false);
     updateInputRegion();

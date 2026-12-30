@@ -61,8 +61,9 @@ void report(const char *name, uiui::LinuxHost *host) {
     auto &surface = host->surface();
     const auto &stats = surface.stats();
     std::printf(
-        "%s shown=%d mapped=%d glass=%s presents=%llu updates=%llu images=%zu size=%dx%d scale=%.2f %s\n", name,
-        host->isShown(), surface.isMapped(), kGlass[int(surface.glass().state())], (unsigned long long)stats.presents,
+        "%s shown=%d mapped=%d glass=%s tone=%s presents=%llu updates=%llu images=%zu size=%dx%d scale=%.2f %s\n", name,
+        host->isShown(), surface.isMapped(), kGlass[int(surface.glass().state())],
+        host->effectiveAppearance() == uiui::UserInterfaceStyle::Dark ? "dark" : "light", (unsigned long long)stats.presents,
         (unsigned long long)stats.updates,
         dynamic_cast<uiui::wayland::IprVulkanSurfaceBackend &>(surface.output()).windowOutput().swapchainImageCount(),
         surface.size().width, surface.size().height, surface.scale(), surface.glass().lastError().c_str()

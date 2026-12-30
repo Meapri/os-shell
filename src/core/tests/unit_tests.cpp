@@ -2,7 +2,9 @@
 // are scripts, and the socket is in a scratch directory.
 #include "Scene/ImageContent.h"
 #include "check.hpp"
+#include "os_shell/core/edge_bubbles_panel.hpp"
 #include "os_shell/core/ipc_server.hpp"
+#include "os_shell/core/osd_panel.hpp"
 #include "os_shell/core/shell_commands.hpp"
 #include "os_shell/core/snap_preview_panel.hpp"
 #include "os_shell/core/ui_helpers.hpp"
@@ -454,6 +456,11 @@ TEST(snap_zones) {
     CHECK(!snapZoneRect("none", screen, {}));
     CHECK(!snapZoneRect("middle", screen, {}));
     CHECK(!snapZoneRect("left", {0, 0}, {}));
+    // The glass keeps the margin of all glass; the place of the bubbles has it already
+    CHECK_EQ(snapPreviewRect("left", screen, {}).value_or(Rect{}), (Rect{8, 8, 624, 784}));
+    CHECK_EQ(snapPreviewRect("maximize", screen, {0, 0, 0, 64}).value_or(Rect{}), (Rect{8, 8, 1264, 720}));
+    CHECK_EQ(snapPreviewRect("bubble", screen, {}), snapZoneRect("bubble", screen, {}));
+    CHECK(!snapPreviewRect("none", screen, {}));
     CHECK(isSnapPreviewZone("none"));
     CHECK(!isSnapPreviewZone("middle"));
 }
@@ -509,8 +516,15 @@ TEST(silk) {
         for (size_t i = 0; i < pixels.size(); i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2];
         return sum / double(pixels.size() / 4 * 3);
     };
-    CHECK(mean(light) > 205 && mean(light) < 250);
-    CHECK(mean(dark) > 10 && mean(dark) < 60);
+    CHECK(mean(light) > 140 && mean(light) < 190);
+    CHECK(mean(dark) > 20 && mean(dark) < 60);
+    bool neutral = true;
+    for (const auto *pixels : {&light, &dark}) {
+        for (size_t i = 0; i < pixels->size(); i += 4) {
+            neutral = neutral && (*pixels)[i] == (*pixels)[i + 1] && (*pixels)[i] == (*pixels)[i + 2];
+        }
+    }
+    CHECK(neutral);
     bool opaque = true;
     for (size_t i = 3; i < light.size(); i += 4) opaque = opaque && light[i] == 255 && dark[i] == 255;
     CHECK(opaque);
@@ -522,34 +536,106 @@ TEST(silk) {
     CHECK(small == std::vector<uint8_t>(16));
 }
 
-TEST(hud_ui_helpers) {
-    // Text veil resolves distinct dark obsidian-slate vs light porcelain frost fills with continuous corners
-    auto veil = makeTextVeil(24);
-    CHECK_EQ(veil->layer()->cornerRadius(), 24.0);
-    CHECK(veil->layer()->cornerCurve() == ipr::CornerCurve::Continuous);
-    uiui::TraitCollection lightTraits, darkTraits;
-    lightTraits.userInterfaceStyle = uiui::UserInterfaceStyle::Light;
-    darkTraits.userInterfaceStyle = uiui::UserInterfaceStyle::Dark;
-    const auto lightVeil = veil->backgroundColor().components(lightTraits);
-    const auto darkVeil = veil->backgroundColor().components(darkTraits);
-    CHECK(lightVeil.alpha >= 0.10f && lightVeil.alpha <= 0.14f);
-    CHECK(darkVeil.alpha >= 0.16f && darkVeil.alpha <= 0.22f);
-    CHECK(lightVeil.red > 0.9f && darkVeil.blue > darkVeil.red); // alabaster light, midnight-indigo dark
+TEST(tones) {
+    const auto is = [](uiui::Color (*role)(bool), bool light, float white, float alpha) {
+        uiui::TraitCollection traits;
+        traits.userInterfaceStyle = light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark;
+        const auto c = ink(role).components(traits);
+        const auto near = [](float a, float b) { return std::abs(a - b) < .001f; };
+        return near(c.red, white) && near(c.green, white) && near(c.blue, white) && near(c.alpha, alpha);
+    };
+    CHECK(is(tone::ink, true, 0, .70f));
+    CHECK(is(tone::ink, false, 1, 1));
+    CHECK(is(tone::sub, true, 0, .70f)); // never dimmer than the ink on light glass
+    CHECK(is(tone::sub, false, 1, .86f));
+    CHECK(is(tone::part, true, 0, .50f));
+    CHECK(is(tone::part, false, 1, .50f));
+    CHECK(is(tone::pill, true, 1, .70f));
+    CHECK(is(tone::pill, false, 1, .11f));
+    CHECK(is(tone::faint, true, 0, .08f));
+    CHECK(is(tone::faint, false, 1, .06f));
+}
 
-    // PressableView keeps continuous radius, toggles lit state, and resets interaction transform cleanly
-    auto button = PressableView::create(12);
-    CHECK_EQ(button->layer()->cornerRadius(), 12.0);
-    CHECK(button->layer()->cornerCurve() == ipr::CornerCurve::Continuous);
-    button->setFill({
-        .rest = uiui::Color::clear(),
-        .hovered = uiui::Color(0.31f, 0.54f, 1.0f, 0.2f),
-        .pressed = uiui::Color(0.31f, 0.54f, 1.0f, 0.3f),
-    });
-    CHECK_EQ(button->backgroundColor().components(darkTraits).alpha, 0.0f);
-    button->setLit(true);
-    CHECK(button->backgroundColor().components(darkTraits).alpha > 0.15f);
+TEST(measures) {
+    CHECK_EQ(kBarHeight, 48);
+    CHECK_EQ(kScreenMargin, 8);
+    CHECK_EQ(kGlassGap, 8);
+    CHECK_EQ(OsdPanel::kWidth, 272);
+    CHECK_EQ(OsdPanel::kHeight, 48);
+    os_services::BarPrefs bar;
+    CHECK_EQ(OsdPanel::bottomMargin(bar), 64);
+    bar.edge = "top";
+    CHECK_EQ(OsdPanel::bottomMargin(bar), 8);
+    CHECK_EQ(EdgeBubblesPanel::kBubble, 48);
+    CHECK_EQ(EdgeBubblesPanel::kGap, 8);
+    CHECK_EQ(EdgeBubblesPanel::kWidth, 64); // a margin on both sides
+    CHECK(EdgeBubblesPanel::kHeight >= EdgeBubblesPanel::kSlots * (EdgeBubblesPanel::kBubble + EdgeBubblesPanel::kGap));
+}
+
+TEST(glass_card) {
+    const auto card = makeCompositorGlassCard(24);
+    const auto glass = std::dynamic_pointer_cast<uiui::GlassEffect>(card->effect());
+    REQUIRE(glass);
+    CHECK(glass->style() == uiui::GlassEffectStyle::Regular);
+    CHECK(!glass->tintColor()); // tinted glass would not be the compositor's
+    CHECK_EQ(card->effectiveCornerRadius(), 24.0);
+    card->setFrame({0, 0, 272, 48});
+    card->layoutIfNeeded();
+    CHECK_EQ(card->content()->bounds().size.width, 272.0);
+    CHECK_EQ(card->content()->bounds().size.height, 48.0);
+    const auto label = makeLabel(16, uiui::FontWeight::Semibold);
+    card->content()->addSubview(label);
+    CHECK(label->traitCollection().vibrancy == uiui::UserInterfaceVibrancy::None);
+    CHECK(label->traitCollection().userInterfaceRenderingMode == uiui::UserInterfaceRenderingMode::Standard);
+    CHECK_EQ(label->layer()->sublayers().size(), size_t(0)); // the letters alone, nothing around them
+}
+
+TEST(symbols) {
+    const auto view = makeSymbolView();
+    placeImage(*view, symbolImage("speaker.wave.2.fill", 19), {30, 24});
+    REQUIRE(view->image());
+    CHECK(view->image()->rendersAsTemplate());
+    CHECK(std::abs(view->center().x - 30) <= .5 && std::abs(view->center().y - 24) <= .5);
+    CHECK_EQ(view->layer()->sublayers().size(), size_t(0));
+    CHECK(!symbolImage("no.such.symbol", 19));
+    placeImage(*view, nullptr, {30, 24});
+    CHECK(!view->image());
+}
+
+TEST(pill_button) {
+    using Fill = PillButton::Fill;
+    const auto button = PillButton::create(12);
+    button->setFrame({0, 0, 40, 30});
+    button->setFillInsets({4, 6, 4, 6});
+    uiui::TraitCollection light, dark;
+    light.userInterfaceStyle = uiui::UserInterfaceStyle::Light;
+    dark.userInterfaceStyle = uiui::UserInterfaceStyle::Dark;
+    const auto filling = [&](const uiui::TraitCollection &traits) {
+        return button->configuration()->backgroundColor->components(traits);
+    };
+    CHECK_EQ(filling(light).alpha, 0.f);
+    CHECK_EQ(button->layer()->shadowOpacity(), 0.f);
+    button->setFill(Fill::Pill);
+    CHECK_EQ(filling(light).alpha, .70f);
+    CHECK_EQ(filling(dark).alpha, .11f);
+    CHECK_EQ(filling(light).red, 1.f);
+    CHECK_EQ(button->layer()->shadowOpacity(), .14f);
+    CHECK_EQ(button->layer()->shadowRadius(), 3.0);
+    CHECK(button->layer()->shadowOffset() == (ipr::Point{0, 1}));
+    button->layoutIfNeeded();
+    CHECK(button->layer()->shadowPath()); // the shadow of the pill, not of all that takes clicks
+    button->setFill(Fill::Faint);
+    CHECK_EQ(button->layer()->shadowOpacity(), 0.f);
+
+    int primary = 0;
+    button->onPrimary = [&] { ++primary; };
+    button->sendActionsForControlEvents(uiui::ControlEvent::TouchUpInside);
+    CHECK_EQ(primary, 1);
+    button->setText("+4");
+    CHECK_EQ(button->configuration()->title.value_or(""), "+4");
+    button->setImage(symbolImage("xmark", 14));
+    CHECK(button->configuration()->image && !button->configuration()->title);
     button->resetInteraction();
-    CHECK(button->transform().isIdentity());
     CHECK(!button->isHovered());
 }
 

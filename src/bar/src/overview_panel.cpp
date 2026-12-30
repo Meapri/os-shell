@@ -1,24 +1,22 @@
 // The open windows, by what is in them: one sheet of glass, their pictures and their names (Win+Tab).
 #include "os_shell/bar/overview_panel.hpp"
 
+#include "menu_popup.hpp"
 #include "ui.hpp"
 
-#include "Scene/ImageContent.h"
 #include "UiUi/Controllers/ViewController.h"
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
-#include "UiUi/Menus/Action/Action.h"
 #include "UiUi/Menus/ContextMenuInteraction/ContextMenuInteraction.h"
-#include "UiUi/Views/Button/Button.h"
+#include "UiUi/Views/LiquidLens/LiquidLensView.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/SegmentedControl/SegmentedControl.h"
-#include "UiUi/VisualEffects/GlassEffect.h"
 
 #include <linux/input-event-codes.h>
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <map>
-#include <string_view>
 #include <utility>
 
 namespace os_shell::bar {
@@ -30,188 +28,17 @@ using os_services::kUserWorkspaces;
 
 constexpr double kCardWidth = 1120, kCardHeight = 648, kCardRadius = 36, kAround = 64;
 constexpr double kPad = 32, kHeader = 48, kBelowHeader = 16;
-constexpr double kCaption = 44, kGutter = 20, kPicture = 16, kIcon = 18;
-constexpr double kReach = 8; // of the scrolling area beyond the grid: the line around a picture and the way under the header
+constexpr double kCaption = 32, kGutter = 24, kPicture = 12, kIcon = 18;
+constexpr double kReach = 8; // of the pill beyond the window it lies under, and so of the scrolling area beyond the grid
 constexpr double kPreviewMaxWidth = 620, kPreviewMaxHeight = 476;
-constexpr double kDot = 4, kDotRoom = 8;
 
-// ---- Color ----
-
-// Named after what lies below the letters: the first for a light ground, the second for a dark one.
-Color tone(unsigned onLight, unsigned onDark, float lightAlpha = 1, float darkAlpha = 1) {
-    return Color::dynamic([=](const TraitCollection &traits) {
-        const bool dark = traits.userInterfaceStyle == UserInterfaceStyle::Dark;
-        const unsigned rgb = dark ? onDark : onLight;
-        return Color((rgb >> 16) / 255.f, (rgb >> 8 & 255) / 255.f, (rgb & 255) / 255.f, dark ? darkAlpha : lightAlpha);
-    });
-}
-
-const auto kInk = tone(0x201b18, 0xfff9f1);
-const auto kSub = tone(0x483c35, 0xe9dbcd);
-const auto kPoint = tone(0x8d3c1c, 0xffc297);
-const auto kSupport = tone(0xe6dccd, 0x413933);
-
-// ---- Letters on glass ----
-
-Font pretendard(double points, FontWeight weight) {
-    const char *face = weight == FontWeight::Semibold ? "Pretendard-SemiBold" : weight == FontWeight::Medium ? "Pretendard-Medium" : "Pretendard-Regular";
-    return Font::named(face, points).value_or(Font::systemFont(points, weight));
-}
-
-// Pixels that are made once and never change
-class Pixels final : public ipr::ImageSource {
-    public:
-    Pixels(size_t width, size_t height, std::vector<uint8_t> bgra) : width_(width), height_(height), bgra_(std::move(bgra)) {}
-    ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
-    bool rasterize(size_t width, size_t height, ipr::Size size, std::vector<uint8_t> &out) const override {
-        if (size != pixelSize() || width < width_ || height < height_) {
-            return false;
-        }
-        out.assign(width * height * 4, 0);
-        for (size_t y = 0; y < height_; ++y) {
-            std::copy_n(&bgra_[y * width_ * 4], width_ * 4, &out[y * width * 4]);
-        }
-        return true;
-    }
-
-    private:
-    size_t width_, height_;
-    std::vector<uint8_t> bgra_;
-};
-
-// No fill lies on the glass, so nothing says how light the ground of a letter is. What does is the letter's own shape,
-// one physical pixel wider, in the opposite tone. Made of the very pixels the letter is drawn with, it cannot be off.
-constexpr size_t kHaloPad = 2;
-std::vector<uint8_t> halo(const std::vector<uint8_t> &pixels, size_t width, size_t height) {
-    const size_t wide = width + 2 * kHaloPad, tall = height + 2 * kHaloPad;
-    const auto coverage = [&](size_t x, size_t y) {
-        return x < kHaloPad || y < kHaloPad || x >= width + kHaloPad || y >= height + kHaloPad
-                   ? 0
-                   : int(pixels[((y - kHaloPad) * width + x - kHaloPad) * 4 + 3]);
-    };
-    std::vector<uint8_t> out(wide * tall * 4);
-    for (size_t y = 1; y + 1 < tall; ++y) {
-        for (size_t x = 1; x + 1 < wide; ++x) {
-            const int straight = std::max({coverage(x, y), coverage(x - 1, y), coverage(x + 1, y), coverage(x, y - 1), coverage(x, y + 1)});
-            const int across = std::max({coverage(x - 1, y - 1), coverage(x + 1, y - 1), coverage(x - 1, y + 1), coverage(x + 1, y + 1)});
-            std::fill_n(&out[(y * wide + x) * 4], 4, uint8_t(std::max(straight, across * 7 / 10)));
-        }
-    }
-    return out;
-}
-
-bool draw(const ipr::ImageSource &source, std::vector<uint8_t> &pixels, size_t &width, size_t &height) {
-    width = size_t(std::lround(source.pixelSize().width));
-    height = size_t(std::lround(source.pixelSize().height));
-    return width > 0 && height > 0 && source.rasterize(width, height, source.pixelSize(), pixels);
-}
-
-std::shared_ptr<const Image> haloOf(const std::shared_ptr<const ipr::ImageSource> &source, double scale) {
-    std::vector<uint8_t> pixels;
-    size_t width = 0, height = 0;
-    if (!source || !draw(*source, pixels, width, height)) {
-        return nullptr;
-    }
-    return Image::fromSource(std::make_shared<Pixels>(width + 2 * kHaloPad, height + 2 * kHaloPad, halo(pixels, width, height)), scale)
-        ->withRenderingMode(ImageRenderingMode::AlwaysTemplate);
-}
-
-// A Label with its support below it
-class Words final : public View {
-    public:
-    static std::shared_ptr<Words> create(double points, FontWeight weight, const Color &color, TextAlignment alignment = TextAlignment::Left) {
-        auto view = std::make_shared<Words>();
-        view->setUserInteractionEnabled(false);
-        view->support_->setTintColor(kSupport);
-        view->label_->setFont(pretendard(points, weight));
-        view->label_->setTextColor(color);
-        view->label_->setTextAlignment(alignment);
-        view->addSubview(view->support_);
-        view->addSubview(view->label_);
-        return view;
-    }
-    void setText(const std::string &text) {
-        if (label_->text() != text) {
-            label_->setText(text);
-            changed();
-        }
-    }
-    void setWeight(FontWeight weight) {
-        if (auto font = pretendard(label_->font().pointSize(), weight); !(font == label_->font())) {
-            label_->setFont(std::move(font));
-            changed();
-        }
-    }
-    // The support has the shape only, so a new color leaves it alone
-    void setColor(const Color &color) {
-        if (!(label_->textColor() == color)) {
-            label_->setTextColor(color);
-        }
-    }
-    const std::string &text() const { return label_->text(); }
-    double width() const { return label_->text().empty() ? 0 : ui::snapUp(label_->intrinsicContentSize().width); }
-    // In a view of this height, where Label centers the line on whole pixels
-    double baseline(double height) const {
-        return ui::snap((height - ui::snapUp(label_->intrinsicContentSize().height)) / 2) + label_->firstBaselineOffsetFromTop();
-    }
-
-    protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        const auto size = bounds().size;
-        ui::place(*label_, {0, 0, size.width, size.height});
-        const double scale = ui::displayScale(), pad = kHaloPad / scale;
-        if (stale_ || size != size_ || scale != scale_) {
-            stale_ = false;
-            size_ = size;
-            scale_ = scale;
-            label_->layoutIfNeeded();
-            const auto content = std::dynamic_pointer_cast<ipr::ImageContent>(label_->layer()->content());
-            support_->setImage(content ? haloOf(content->source(), scale) : nullptr);
-        }
-        if (const auto &image = support_->image()) {
-            ui::place(*support_, {-pad, -pad, image->size().width, image->size().height});
-        }
-    }
-
-    private:
-    void changed() {
-        stale_ = true;
-        setNeedsLayout();
-    }
-    std::shared_ptr<Label> label_ = std::make_shared<Label>();
-    std::shared_ptr<ImageView> support_ = std::make_shared<ImageView>();
-    ipr::Size size_{};
-    double scale_ = 0;
-    bool stale_ = true;
-};
-
-// The text of a segment as a picture: the control's own label takes neither these inks nor a support
+// The text of a segment as a picture: the control's own label does not take the ink
 std::shared_ptr<const Image> segmentPicture(const std::string &text, const TraitCollection &traits) {
-    const double scale = ui::displayScale();
-    const auto layout = StringLayout::create(AttributedString(text, {.font = pretendard(14, FontWeight::Medium), .foregroundColor = kInk, .paragraphStyle = {}}), traits);
-    const auto image = layout ? layout->image({ui::snapUp(layout->size().width), ui::snapUp(layout->size().height)}, scale) : nullptr;
-    std::vector<uint8_t> letters;
-    size_t width = 0, height = 0;
-    if (!image || !draw(*image->source(), letters, width, height)) {
-        return nullptr;
-    }
-    auto pixels = halo(letters, width, height);
-    const size_t wide = width + 2 * kHaloPad, tall = height + 2 * kHaloPad;
-    const auto support = kSupport.components(traits);
-    const float below[4] = {support.blue, support.green, support.red, 1};
-    for (size_t y = 0; y < tall; ++y) {
-        for (size_t x = 0; x < wide; ++x) {
-            uint8_t *out = &pixels[(y * wide + x) * 4];
-            const bool inside = x >= kHaloPad && y >= kHaloPad && x < width + kHaloPad && y < height + kHaloPad;
-            const uint8_t *in = inside ? &letters[((y - kHaloPad) * width + x - kHaloPad) * 4] : nullptr;
-            const float cover = out[3], left = in ? 1 - in[3] / 255.f : 1;
-            for (int channel = 0; channel < 4; ++channel) {
-                out[channel] = uint8_t(std::lround(std::min(255.f, cover * below[channel] * left + (in ? in[channel] : 0))));
-            }
-        }
-    }
-    return Image::fromSource(std::make_shared<Pixels>(wide, tall, std::move(pixels)), scale)->withRenderingMode(ImageRenderingMode::AlwaysOriginal);
+    const auto shade = ui::color::ink().components(traits);
+    const Color ink(shade.red, shade.green, shade.blue, shade.alpha);
+    const auto layout = StringLayout::create(AttributedString(text, {.font = Font::systemFont(14, FontWeight::Medium), .foregroundColor = ink, .paragraphStyle = {}}), traits);
+    const auto image = layout ? layout->image({ui::snapUp(layout->size().width), ui::snapUp(layout->size().height)}, ui::displayScale()) : nullptr;
+    return image ? image->withRenderingMode(ImageRenderingMode::AlwaysOriginal) : nullptr;
 }
 
 // Tells when the ground turns from light to dark
@@ -228,19 +55,11 @@ class Sheet final : public View {
     }
 };
 
-// The full stop of the chosen name goes after words: not after a number, a file, an address or a cut-off line.
-bool takesStop(const std::string &name) {
-    const auto from = name.find_last_of(' ');
-    const std::string_view last = std::string_view(name).substr(from == std::string::npos ? 0 : from + 1);
-    return !last.empty() && !std::ranges::all_of(last, [](unsigned char c) { return c < 0x80 && !std::isalpha(c); }) &&
-           last.find_first_of("./\\:=") == std::string_view::npos && !last.ends_with("…");
-}
-
-// What a window's picture answers to besides a click: the pointer that comes to it and the menu.
+// What a window's picture answers to besides a click: the pointer that comes to it and what asks for its menu.
 class TileDelegate final : public PointerInteractionDelegate, public ContextMenuInteractionDelegate {
     public:
     std::function<void(PointD)> onPointer; // in the tile
-    std::function<std::shared_ptr<Menu>()> menu;
+    std::function<void(PointD)> onMenu;    // in the tile
 
     std::shared_ptr<PointerRegion> regionForRequest(
         PointerInteraction &, const PointerRegionRequest &request, const std::shared_ptr<PointerRegion> &region
@@ -250,7 +69,7 @@ class TileDelegate final : public PointerInteractionDelegate, public ContextMenu
         }
         return region;
     }
-    // Neither larger nor with a shadow: only its name and line say that it is the one
+    // Neither larger nor with a shadow: only the pill says that it is the one
     std::optional<PointerStyle> styleForRegion(PointerInteraction &interaction, const std::shared_ptr<PointerRegion> &) override {
         auto still = PointerHoverEffect::effectWithPreview(TargetedPreview(interaction.view()));
         still->setPreferredTintMode(PointerEffectTintMode::None);
@@ -258,44 +77,32 @@ class TileDelegate final : public PointerInteractionDelegate, public ContextMenu
         still->setPrefersShadow(false);
         return PointerStyle::styleWithEffect(still);
     }
-    std::shared_ptr<ContextMenuConfiguration> configurationForMenuAtLocation(ContextMenuInteraction &, ipr::Point) override {
-        return ContextMenuConfiguration::create("window", [menu = menu](const auto &) { return menu ? menu() : nullptr; });
+    std::shared_ptr<ContextMenuConfiguration> configurationForMenuAtLocation(ContextMenuInteraction &, ipr::Point at) override {
+        // Glass on this surface would not blur the pictures below it, so the menu has one of its own
+        if (onMenu) {
+            onMenu({at.x, at.y});
+        }
+        return nullptr;
     }
 };
 
 struct Tile {
     explicit Tile(std::string id) : address(std::move(id)) {
-        picture->setUserInteractionEnabled(false);
         picture->setContentGravity(ipr::ContentGravity::Resize);
         picture->setClipsToBounds(true);
         ui::setRadius(*picture, kPicture);
-        button->addSubview(picture);
-        brim->setColor(tone(0x201b18, 0xfff9f1, .16f, .16f));
-        brim->setUserInteractionEnabled(false);
-        brim->setHidden(true);
-        button->addSubview(brim);
+        // What clips to its corners has no shadow outside of them
+        ui::lift(*shade);
+        shade->layer()->setShadowPathIsBounds(true);
+        shade->setHidden(true);
+        pill->setHidden(true);
         for (const auto &view : {emblem, icon}) {
-            view->setUserInteractionEnabled(false);
             view->setContentGravity(ipr::ContentGravity::ResizeAspect);
-            view->setTintColor(kInk);
-            button->addSubview(view);
         }
-        button->addSubview(letter);
-        button->addSubview(title);
-        button->addSubview(detail);
-        edge->setColor(kSupport);
-        line->setColor(kPoint);
-        for (const std::shared_ptr<View> &view : {std::shared_ptr<View>(edge), std::shared_ptr<View>(line), stop}) {
+        for (const std::shared_ptr<View> &view : std::initializer_list<std::shared_ptr<View>>{pill, shade, picture, emblem, icon, letter, title, detail}) {
             view->setUserInteractionEnabled(false);
-            view->setHidden(true);
             button->addSubview(view);
         }
-        const double pixel = 1 / ui::displayScale();
-        stop->setBackgroundColor(kSupport);
-        ui::setRadius(*stop, kDot / 2 + pixel, true);
-        const auto dot = ui::plate(kDot / 2, kPoint, true);
-        dot->setFrame({pixel, pixel, kDot, kDot});
-        stop->addSubview(dot);
     }
 
     void show(const ShellContext &context, const HyprWindow &window, const os_services::HyprMonitor *monitor) {
@@ -304,7 +111,7 @@ struct Tile {
             ratio = double(window.height) / window.width;
         }
         name = !window.title.empty() ? window.title : !window.appClass.empty() ? window.appClass : "제목 없는 창";
-        title->setText(name);
+        ui::setText(*title, name);
         space = workspaceBadge(window);
         state = stateBadge(window, monitor);
         if (std::exchange(appClass, window.appClass) != window.appClass || !named) {
@@ -312,7 +119,7 @@ struct Tile {
             const auto app = ui::appPicture(context, appClass, 64);
             emblem->setImage(app);
             icon->setImage(app);
-            letter->setText(app ? "" : monogram(appClass.empty() ? name : appClass));
+            ui::setText(*letter, app ? "" : monogram(appClass.empty() ? name : appClass));
         }
     }
 
@@ -326,19 +133,17 @@ struct Tile {
         layout(box);
     }
 
-    // The picture as large as its place allows, on the left edge its name has too
+    // The picture as large as its place allows, in the middle of it
     void layout(RectD frame) {
         box = frame;
         const double width = box.width, height = std::max(1., box.height - kCaption);
         const double wide = ui::snap(std::clamp(height / ratio, 1., width)), tall = ui::snap(std::min(height, wide * ratio));
-        const RectD shown{0, height - tall, wide, tall};
+        const RectD shown{ui::snap((width - wide) / 2), height - tall, wide, tall};
         ui::place(*button, box);
+        ui::place(*pill, {-kReach, -kReach, width + 2 * kReach, box.height + 2 * kReach});
         ui::place(*picture, shown);
-        ui::place(*brim, shown);
-        brim->setHidden(!pictured);
-        const double reach = 4, pixel = 1 / ui::displayScale();
-        ui::place(*line, {shown.x - reach, shown.y - reach, shown.width + 2 * reach, shown.height + 2 * reach});
-        ui::place(*edge, {shown.x - reach - pixel, shown.y - reach - pixel, shown.width + 2 * (reach + pixel), shown.height + 2 * (reach + pixel)});
+        ui::place(*shade, shown);
+        shade->setHidden(!pictured);
         const bool app = bool(icon->image());
         emblem->setHidden(pictured || !app);
         letter->setHidden(pictured || app);
@@ -346,34 +151,29 @@ struct Tile {
         ui::place(*emblem, {ui::snap((width - 64) / 2), ui::snap((height - 64) / 2), 64, 64});
         ui::place(*letter, {0, ui::snap((height - 32) / 2), width, 32});
 
-        // Name and place on one line, 20 high in the 44 below the picture
-        const double y = height + 12, from = app ? kIcon + 10 : 0;
+        // Name and place on one line, 20 high in the 32 below the picture
+        const double y = height + 10, from = app ? kIcon + 8 : 0;
         ui::place(*icon, {0, y + 1, kIcon, kIcon});
-        std::string note = state.empty() ? space : space.empty() ? state : space + " · " + state;
-        detail->setText(note);
-        const double least = std::min(120., title->width()) + kDotRoom + 12;
-        if (detail->width() > width - from - least && !state.empty()) {
-            detail->setText(space);
+        ui::setText(*detail, state.empty() ? space : space.empty() ? state : space + " · " + state);
+        const double least = std::min(120., ui::textWidth(*title)) + 12;
+        if (ui::textWidth(*detail) > width - from - least && !state.empty()) {
+            ui::setText(*detail, space);
         }
-        if (detail->width() > width - from - least) {
-            detail->setText("");
+        if (ui::textWidth(*detail) > width - from - least) {
+            ui::setText(*detail, "");
         }
-        const double note_ = detail->width();
-        ui::place(*detail, {width - note_, y, note_, 20});
-        const double room = std::max(1., width - from - (note_ > 0 ? note_ + 12 : 0));
-        const double text = title->width(), given = std::min(text, std::max(1., room - kDotRoom));
-        const bool whole = text <= room - kDotRoom;
-        ui::place(*title, {from, y, whole ? given : room, 20});
-        stop->setHidden(!chosen || !whole || !takesStop(name));
-        const double middle = y + title->baseline(20) - 2, size = kDot + 2 * pixel;
-        ui::place(*stop, {ui::snap(from + text + 6 - size / 2), ui::snap(middle - size / 2), size, size});
+        const double note = ui::textWidth(*detail);
+        ui::place(*detail, {width - note, y, note, 20});
+        ui::place(*title, {from, y, std::max(1., width - from - (note > 0 ? note + 12 : 0)), 20});
     }
 
     void choose(bool now) {
         chosen = now;
-        title->setWeight(now ? FontWeight::Semibold : FontWeight::Medium);
-        line->setHidden(!now);
-        edge->setHidden(!now);
+        const auto font = Font::systemFont(14, now ? FontWeight::Semibold : FontWeight::Medium);
+        if (!(title->font() == font)) {
+            title->setFont(font);
+        }
+        pill->setHidden(!now);
         layout(box);
     }
 
@@ -383,22 +183,18 @@ struct Tile {
     bool pictured = false, named = false, chosen = false;
     std::shared_ptr<Button> button = std::make_shared<Button>();
     std::shared_ptr<ImageView> picture = std::make_shared<ImageView>(), emblem = std::make_shared<ImageView>(), icon = std::make_shared<ImageView>();
-    std::shared_ptr<Words> title = Words::create(14, FontWeight::Medium, kInk), detail = Words::create(13, FontWeight::Medium, kSub, TextAlignment::Right);
-    std::shared_ptr<Words> letter = Words::create(24, FontWeight::Semibold, kInk, TextAlignment::Center);
-    std::shared_ptr<View> stop = std::make_shared<View>();
-    // Tells a white window from light glass
-    std::shared_ptr<ui::OutlineView> brim = std::make_shared<ui::OutlineView>(kPicture, 1 / ui::displayScale());
-    std::shared_ptr<ui::OutlineView> edge = std::make_shared<ui::OutlineView>(kPicture + 4 + 1 / ui::displayScale(), 2 + 2 / ui::displayScale());
-    std::shared_ptr<ui::OutlineView> line = std::make_shared<ui::OutlineView>(kPicture + 4, 2);
+    std::shared_ptr<Label> title = ui::label("", 14, FontWeight::Medium, ui::color::ink(), TextAlignment::Left);
+    std::shared_ptr<Label> detail = ui::label("", 13, FontWeight::Medium, ui::color::ink(), TextAlignment::Right);
+    std::shared_ptr<Label> letter = ui::label("", 24, FontWeight::Semibold, ui::color::ink());
+    std::shared_ptr<View> pill = ui::pill(kPicture + kReach), shade = ui::plate(kPicture, Color::clear());
     std::shared_ptr<TileDelegate> delegate = std::make_shared<TileDelegate>();
-    std::shared_ptr<ContextMenuInteraction> menu;
 };
 
 } // namespace
 
 struct OverviewPanel::Impl {
     Impl(OverviewPanel &panel, ShellContext &context)
-        : owner(panel), context(context), overlay(context, "os-overview"), later(context.app.loop()) {
+        : owner(panel), context(context), overlay(context, "os-overview"), menu(context), later(context.app.loop()) {
         overlay.setTrimAfterEnter(true);
         overlay.setKeyHandler([this](const auto &event) { return handle(event); });
         overlay.onHidden = [this] {
@@ -428,13 +224,11 @@ struct OverviewPanel::Impl {
     }
 
     void build() {
-        glass = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
-        glass->setContinuousCornerRadius(kCardRadius);
+        glass = ui::glass(kCardRadius);
         overlay.root()->addSubview(glass);
-        overlay.setGlassProfile(glass, wayland::GlassProfile::Regular);
         sheet = std::make_shared<Sheet>();
         sheet->onTraits = [this] { inkSegments(); };
-        glass->contentView()->addSubview(sheet);
+        ui::lay(*glass, sheet);
 
         scroll = std::make_shared<ScrollView>();
         scroll->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
@@ -444,19 +238,21 @@ struct OverviewPanel::Impl {
         scroll->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
         sheet->addSubview(scroll);
 
-        heading = Words::create(24, FontWeight::Semibold, kInk);
-        heading->setText("열린 창");
+        heading = ui::label("열린 창", 24, FontWeight::Semibold, ui::color::ink(), TextAlignment::Left);
         sheet->addSubview(heading);
-        count = Words::create(15, FontWeight::Medium, kSub);
+        count = ui::label("", 15, FontWeight::Medium, ui::color::ink(), TextAlignment::Left);
         sheet->addSubview(count);
         scope = std::make_shared<SegmentedControl>();
         scope->setSegments({Segment{"전체", {}}, Segment{"현재", {}}});
         scope->setPointerInteractionEnabled(true);
+        const auto &lens = scope->liquidLensView();
+        lens->setRestingBackgroundColor(ui::color::pill());
+        lens->setRestingShadow(LiquidLensRestingShadow{.color = Color::black(), .opacity = .14f, .radius = 3, .offset = {0, 1}});
         scope->setAction([this](auto) { changeScope(scope->selectedSegmentIndex() == 0); });
         sheet->addSubview(scope);
         inkSegments();
 
-        empty = Words::create(16, FontWeight::Semibold, kInk, TextAlignment::Center);
+        empty = ui::label("", 16, FontWeight::Semibold, ui::color::ink());
         sheet->addSubview(empty);
     }
 
@@ -526,6 +322,7 @@ struct OverviewPanel::Impl {
             return;
         }
         listeners.clear();
+        menu.close();
         overlay.close(.14, [this] { overlay.root()->setAlpha(0); }, std::move(after));
         notify(false);
     }
@@ -544,7 +341,7 @@ struct OverviewPanel::Impl {
         reveal(false);
     }
 
-    // A window keeps its tile for as long as it is shown: a menu that is open on it stays, and so does its picture.
+    // A window keeps its tile for as long as it is shown, and so its picture
     void refresh() {
         const auto *hypr = context.services.hypr;
         const int current = hypr ? hypr->focusedWorkspace() : 1;
@@ -578,10 +375,13 @@ struct OverviewPanel::Impl {
                 selected = tiles[size_t(std::clamp(old, 0, int(tiles.size()) - 1))].address;
             }
         }
-        count->setText(std::to_string(tiles.size()) + "개");
+        if (menu.isOpen() && std::ranges::find(tiles, menu.owner(), &Tile::address) == tiles.end()) {
+            menu.close();
+        }
+        ui::setText(*count, std::to_string(tiles.size()) + "개");
         count->setHidden(tiles.empty());
         empty->setHidden(!tiles.empty());
-        empty->setText(all ? "열린 창이 없어요." : "이 작업 공간에는 열린 창이 없어요.");
+        ui::setText(*empty, all ? "열린 창이 없어요." : "이 작업 공간에는 열린 창이 없어요.");
         for (auto &tile : tiles) {
             tile.chosen = tile.address == selected;
         }
@@ -597,17 +397,16 @@ struct OverviewPanel::Impl {
     Tile make(const std::string &address) {
         Tile tile(address);
         tile.button->setAction([this, address](auto) { pick(address); });
-        tile.delegate->onPointer = [this, address, view = std::weak_ptr<View>(tile.button)](PointD at) {
+        const auto onScreen = [this, view = std::weak_ptr<View>(tile.button)](PointD at, const auto &then) {
             const auto button = view.lock();
-            const auto point = button ? button->convertPointToView({at.x, at.y}, overlay.root()) : std::nullopt;
-            if (point) {
-                hover(address, {std::round(point->x), std::round(point->y)});
+            if (const auto point = button ? button->convertPointToView({at.x, at.y}, overlay.root()) : std::nullopt) {
+                then(PointD{std::round(point->x), std::round(point->y)});
             }
         };
-        tile.delegate->menu = [this, address] { return menuOf(address); };
+        tile.delegate->onPointer = [this, address, onScreen](PointD at) { onScreen(at, [&](PointD point) { hover(address, point); }); };
+        tile.delegate->onMenu = [this, address, onScreen](PointD at) { onScreen(at, [&](PointD point) { openMenu(address, point); }); };
         tile.button->addInteraction(std::make_shared<PointerInteraction>(tile.delegate));
-        tile.menu = std::make_shared<ContextMenuInteraction>(tile.delegate);
-        tile.button->addInteraction(tile.menu);
+        tile.button->addInteraction(std::make_shared<ContextMenuInteraction>(tile.delegate));
         scroll->addSubview(tile.button);
         return tile;
     }
@@ -650,9 +449,13 @@ struct OverviewPanel::Impl {
         ui::place(*glass, card);
         ui::place(*sheet, {0, 0, w, h});
 
-        ui::place(*heading, {kPad, kPad + 8, heading->width(), 32});
-        const double line = kPad + 8 + heading->baseline(32);
-        ui::place(*count, {kPad + heading->width() + 12, ui::snap(line - count->baseline(22)), count->width(), 22});
+        const double title = ui::textWidth(*heading);
+        ui::place(*heading, {kPad, kPad + 8, title, 32});
+        // On the baseline of the heading: a label centers its line on whole pixels
+        const auto baseline = [](const Label &label, double height) {
+            return ui::snap((height - ui::snapUp(label.intrinsicContentSize().height)) / 2) + label.firstBaselineOffsetFromTop();
+        };
+        ui::place(*count, {kPad + title + 12, ui::snap(kPad + 8 + baseline(*heading, 32) - baseline(*count, 22)), ui::textWidth(*count), 22});
         constexpr double segments = 144;
         ui::place(*scope, {w - kPad - segments, kPad + 8, segments, 32});
 
@@ -726,40 +529,39 @@ struct OverviewPanel::Impl {
         }
     }
 
-    std::shared_ptr<Menu> menuOf(const std::string &address) {
+    void openMenu(const std::string &address, PointD at) {
         const auto *window = context.services.hypr ? context.services.hypr->window(address) : nullptr;
         const auto found = std::ranges::find(tiles, address, &Tile::address);
-        if (!window || found == tiles.end()) {
-            return nullptr;
+        if (!window || found == tiles.end() || !overlay.isOpen()) {
+            return;
         }
         select(int(found - tiles.begin()));
-        std::vector<std::shared_ptr<MenuElement>> spaces;
+        constexpr int kClose = kUserWorkspaces + 1;
+        MenuPopup::Request request;
+        request.owner = address;
+        request.output = overlay.output();
+        request.edge = BarEdge::Top;
+        request.at = at;
         for (int id = 1; id <= kUserWorkspaces; ++id) {
-            auto move = Action::create("공간 " + std::to_string(id) + "로 이동", [this, address, id](Action &) {
-                if (context.services.hypr) {
-                    context.services.hypr->moveWindowToWorkspace(address, id);
-                }
-            });
-            if (window->workspaceId == id) {
-                move->setTitle("지금 공간 " + std::to_string(id));
-                move->setAttributes(MenuElementAttributes::Disabled);
-            }
-            spaces.push_back(std::move(move));
+            const bool here = window->workspaceId == id;
+            auto &row = request.root.children.emplace_back();
+            row.id = id;
+            row.label = here ? "지금 공간 " + std::to_string(id) : "공간 " + std::to_string(id) + "로 이동";
+            row.enabled = !here;
         }
-        auto shut = Action::create("창 닫기", ui::symbol("xmark", 16), {}, [this, address](Action &) { remove(address); });
-        shut->setAttributes(MenuElementAttributes::Destructive);
-        // A name that was cut off can be read here
-        return Menu::create(found->name, {Menu::create({}, nullptr, {}, MenuOptions::DisplayInline, std::move(spaces)), shut});
-    }
-
-    bool dismissMenu() {
-        for (const auto &tile : tiles) {
-            if (tile.menu->presentedMenuView()) {
-                tile.menu->dismissMenu();
-                return true;
+        request.root.children.emplace_back().separator = true;
+        auto &shut = request.root.children.emplace_back();
+        shut.id = kClose;
+        shut.label = "창 닫기";
+        request.symbols[kClose] = "xmark";
+        request.onPick = [this, address](int id) {
+            if (id == kClose) {
+                remove(address);
+            } else if (context.services.hypr) {
+                context.services.hypr->moveWindowToWorkspace(address, id);
             }
-        }
-        return false;
+        };
+        menu.open(std::move(request));
     }
 
     void pick(std::string address) {
@@ -791,9 +593,6 @@ struct OverviewPanel::Impl {
             return false;
         }
         const auto key = event.keycode;
-        if (dismissMenu() && key == KEY_ESC) {
-            return true;
-        }
         const int current = selection();
         if (key >= KEY_1 && key < KEY_1 + kUserWorkspaces) {
             const int next = int(key - KEY_1) + 1;
@@ -835,6 +634,7 @@ struct OverviewPanel::Impl {
     OverviewPanel &owner;
     ShellContext &context;
     ui::Overlay overlay;
+    MenuPopup menu;
     ui::Later later;
     ui::Connections listeners;
     bool announced = false, all = true;
@@ -849,7 +649,7 @@ struct OverviewPanel::Impl {
     std::map<std::string, std::shared_ptr<const Image>> captures;
     std::shared_ptr<VisualEffectView> glass;
     std::shared_ptr<Sheet> sheet;
-    std::shared_ptr<Words> heading, count, empty;
+    std::shared_ptr<Label> heading, count, empty;
     std::shared_ptr<SegmentedControl> scope;
     std::shared_ptr<ScrollView> scroll;
 };
@@ -860,7 +660,9 @@ void OverviewPanel::open(bool allWorkspaces) { impl_->open(allWorkspaces); }
 void OverviewPanel::close() { impl_->close(); }
 bool OverviewPanel::isOpen() const { return impl_->overlay.isOpen(); }
 void OverviewPanel::setAppearance(bool lightMode) {
-    impl_->overlay.setAppearance(lightMode ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
+    const auto style = lightMode ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark;
+    impl_->overlay.setAppearance(style);
+    impl_->menu.setAppearance(style);
 }
 void OverviewPanel::setVisible(bool visible) {
     if (!visible) {
@@ -869,7 +671,10 @@ void OverviewPanel::setVisible(bool visible) {
         open(true);
     }
 }
-void OverviewPanel::shutdown() { impl_->overlay.closeNow(); }
+void OverviewPanel::shutdown() {
+    impl_->menu.closeNow();
+    impl_->overlay.closeNow();
+}
 std::optional<RectD> OverviewPanel::cardFrame(const std::string &address) const {
     const auto found = std::ranges::find(impl_->tiles, address, &Tile::address);
     if (!isOpen() || found == impl_->tiles.end()) {

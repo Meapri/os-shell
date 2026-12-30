@@ -1,5 +1,5 @@
 // Window controls for the pointer, on every window, borderless ones too. Touching the top corner of the
-// focused window opens an opaque [ — □ × ] pill; resting on □ opens the snap layouts below it.
+// focused window opens a glass [ — □ × ] capsule; resting on □ opens the snap layouts below it.
 //
 // The surface is just large enough for both and moves with the window. While it is closed it takes input
 // only in a 120x10 strip flush with the window's corner, and draws nothing but a faint grip there.
@@ -52,13 +52,8 @@ public:
 
 private:
     class RootView;
-    struct ZoneCell {
-        std::shared_ptr<PressableView> view;
-        std::string zone;
-    };
-
     void build();
-    std::shared_ptr<uiui::View> makePopover();
+    void buildPopover();
     void sync();
     void poll();
     void place();
@@ -77,12 +72,8 @@ private:
     ShellContext &context_;
     std::unique_ptr<uiui::LinuxHost> host_;
     std::shared_ptr<RootView> root_;
-    std::shared_ptr<uiui::View> grip_, pill_, popover_;
-    std::shared_ptr<uiui::VisualEffectView> popoverGlass_;
-    std::shared_ptr<PressableView> park_, layoutButton_, close_;
-    std::shared_ptr<uiui::ImageView> layoutIcon_;
-    std::shared_ptr<uiui::Label> caption_;
-    std::vector<ZoneCell> cells_;
+    std::shared_ptr<uiui::View> grip_;
+    std::shared_ptr<GlassCard> pill_, popover_;
 
     CornerControlsLayout layout_;
     os_services::Insets reserved_;

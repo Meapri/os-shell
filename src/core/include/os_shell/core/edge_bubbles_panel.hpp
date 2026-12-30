@@ -11,8 +11,8 @@ namespace os_shell::core {
 
 class EdgeBubblesPanel final : public PanelInterface {
 public:
-    static constexpr int kWidth = 60, kHeight = 320;
-    static constexpr int kBubble = 48, kGap = 8;
+    static constexpr int kBubble = kBarHeight, kGap = kGlassGap;
+    static constexpr int kWidth = kBubble + 2 * kScreenMargin, kHeight = 320;
     static constexpr int kSlots = 5; // circles that fit; with more windows the last one turns the page
 
     explicit EdgeBubblesPanel(ShellContext &context);
@@ -35,11 +35,9 @@ private:
         bool operator==(const Item &) const = default;
     };
     struct Bubble {
-        std::shared_ptr<uiui::VisualEffectView> glass;
-        std::shared_ptr<PressableView> button;
-        std::shared_ptr<uiui::ImageView> icon;
-        std::shared_ptr<uiui::Label> letter;
-        std::string address, icon_; // what is drawn right now
+        std::shared_ptr<GlassCard> glass;
+        std::shared_ptr<PillButton> button;
+        std::string address, icon; // what is drawn right now
     };
 
     void sync();
@@ -60,9 +58,8 @@ private:
     bool enabled_ = true;
 
     std::unique_ptr<uiui::LinuxHost> tipHost_;
-    std::shared_ptr<uiui::VisualEffectView> tipCard_;
-    std::shared_ptr<uiui::View> tipVeil_;
-    std::shared_ptr<uiui::Label> tipTitle_, tipHint_;
+    std::shared_ptr<GlassCard> tipCard_;
+    std::shared_ptr<uiui::Label> tipTitle_;
     uiui::wayland::Timer tipDelay_;
     int hoveredSlot_ = -1;
 

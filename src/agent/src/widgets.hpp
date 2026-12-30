@@ -1,189 +1,112 @@
-// Ink, type and the few controls both agent panels are set with. Glass is painted by nobody here: what a
-// panel adds to its sheet is text, symbols and the state of one row or button at a time.
+// uiui's own components in the shell's greyscale. Nothing here draws: every pixel is a uiui component's, and the
+// glass under it is the compositor's.
 #pragma once
 
 #include "UiUi/Controllers/ViewController.h"
-#include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
 #include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/ImageView/ImageView.h"
 #include "UiUi/Views/Label/Label.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
-#include "UiUi/Views/TabBar/TabBar.h"
+#include "UiUi/Views/SegmentedControl/SegmentedControl.h"
+#include "UiUi/Views/Switch/Switch.h"
 #include "UiUiLinux/LinuxTextField.h"
+#include "Scene/GradientLayer.h"
 
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace os_shell::agent {
 
+// Black on light glass and white on dark, whichever the backdrop asks for.
 namespace ink {
-uiui::Color adaptive(unsigned dark, unsigned light, float darkAlpha = 1, float lightAlpha = 1);
-uiui::Color primary();
-uiui::Color sub();
-uiui::Color muted(); // the same as sub(): nothing here is fainter than that
-uiui::Color point();
-uiui::Color wait();
-uiui::Color danger();
-uiui::Color support(); // one physical pixel around a stroke, never a plate
-uiui::Color solid();
-uiui::Color onSolid();
-uiui::Color divider();
-uiui::Color hover();
-uiui::Color press();
-uiui::Color chosen(bool hovered, bool pressed);
-// For a surface that cannot be glass. The panels paint none of it.
-uiui::Color veil();
+uiui::Color primary(); // writing and signs
+uiui::Color sub();     // what explains them
+uiui::Color fill();    // what buttons, fields and the chosen row stand on
+uiui::Color part();    // of a control: a switch's track, a page's dot
+uiui::Color solid();   // the one filled button of a panel
+uiui::Color paper();   // the sign on it
 } // namespace ink
 
-uiui::Font font(double size, uiui::FontWeight weight = uiui::FontWeight::Medium);
-uiui::Font mono(double size, uiui::FontWeight weight = uiui::FontWeight::Regular);
-std::shared_ptr<uiui::Label> makeLabel(uiui::Font face, uiui::Color color, std::string text = {});
-std::shared_ptr<uiui::View> makeFill(uiui::Color color, double radius = 0);
-std::shared_ptr<const uiui::Image> symbol(std::string_view name, double size = 18);
-std::shared_ptr<uiui::LinuxTextField> makeField(double size);
+inline constexpr double kPad = 28;    // from the edge of the glass to what is on it
+inline constexpr double kTop = 24;    // and from its top to the first row of controls
+inline constexpr double kControl = 34;
+inline constexpr double kAction = 38;
+inline constexpr double kComposer = 44;
+inline constexpr double kBleed = 8;   // what a clipping view leaves around its content for shadows
 
 using LabelPtr = std::shared_ptr<uiui::Label>;
 using ViewPtr = std::shared_ptr<uiui::View>;
+using IconPtr = std::shared_ptr<uiui::ImageView>;
+using ButtonPtr = std::shared_ptr<uiui::Button>;
+using SpinnerPtr = std::shared_ptr<uiui::ActivityIndicatorView>;
 using Action = std::function<void()>;
 
-template <class T> std::shared_ptr<T> place(const ViewPtr &parent, std::shared_ptr<T> child, ipr::Rect frame) {
+uiui::Font font(double size, uiui::FontWeight weight = uiui::FontWeight::Medium);
+uiui::Font mono(double size, bool bold = false);
+
+LabelPtr makeLabel(uiui::Font face, uiui::Color color = ink::primary(), std::string text = {});
+// The height of a label in this width.
+double heightOf(const LabelPtr &label, double width);
+
+std::shared_ptr<const uiui::Image> symbol(std::string_view name, double size,
+                                          uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium);
+IconPtr makeIcon(std::string_view name = {}, double size = 17);
+// Puts a symbol of its own size in the middle of a box.
+void placeIcon(const IconPtr &icon, ipr::Rect box);
+
+// The faint shadow that tells a white fill from white glass.
+void lift(uiui::View &view);
+
+// Gray is the white fill, Filled the one call to action, Plain has no ground at all.
+ButtonPtr makeButton(uiui::ButtonConfiguration::Style style, std::string title, std::string_view icon, double height,
+                     Action action);
+void setTitle(const ButtonPtr &button, const std::string &title);
+void setIcon(const ButtonPtr &button, std::string_view icon, double height);
+
+std::shared_ptr<uiui::LinuxTextField> makeField();
+SpinnerPtr makeSpinner();
+void setBusy(const SpinnerPtr &spinner, bool running);
+std::shared_ptr<uiui::Switch> makeSwitch(std::function<void(bool)> changed);
+
+// uiui's segmented control with the ink and the pill of everything else on the glass.
+class Segments final : public uiui::SegmentedControl {
+    public:
+    static std::shared_ptr<Segments> create(std::function<void(size_t)> chosen);
+    void setTitles(const std::vector<std::string> &titles);
+
+    protected:
+    void layoutSubviews() override;
+    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
+
+    private:
+    void soften();
+};
+
+// A scroll view without a bar or an edge effect over it, clipped to its own frame.
+std::shared_ptr<uiui::ScrollView> makeScroll();
+
+// What a scroll view is put into, so that its content fades out at an edge it goes on behind.
+class Fade final : public uiui::View {
+    public:
+    static std::shared_ptr<Fade> around(std::shared_ptr<uiui::ScrollView> scroll);
+    // After its content, its size or its place changed.
+    void update();
+
+    private:
+    std::shared_ptr<uiui::ScrollView> scroll_;
+    std::shared_ptr<ipr::GradientLayer> mask_;
+    ipr::Size size_;
+    bool above_ = false, below_ = false;
+};
+
+template <class T> std::shared_ptr<T> place(const ViewPtr &parent, std::shared_ptr<T> child, ipr::Rect frame = {}) {
     child->setFrame(frame);
     parent->addSubview(child);
     return child;
 }
-
-// Text over glass. The glyphs' own shape, grown by one physical pixel, stands behind them in the opposite
-// tone, so that a stroke keeps its contrast where the backdrop is neither light nor dark.
-class InkText final : public uiui::View {
-    public:
-    static std::shared_ptr<InkText> create(uiui::Font face, uiui::Color color, std::string text = {});
-
-    void setText(std::string text);
-    void setAttributedText(uiui::AttributedString text);
-    void setFont(uiui::Font face);
-    void setTextColor(uiui::Color color);
-    void setTextAlignment(uiui::TextAlignment alignment);
-    void setNumberOfLines(size_t lines);
-    const std::string &text() const { return label_->text(); }
-
-    ipr::Size sizeThatFits(ipr::Size size) const override { return label_->sizeThatFits(size); }
-    double textWidth() const { return label_->sizeThatFits({0, 0}).width; }
-
-    // Where the last line ends, in this view.
-    struct Tail {
-        double x = 0;
-        double baseline = 0;
-        bool truncated = false;
-    };
-    std::optional<Tail> tail() const;
-
-    protected:
-    void layoutSubviews() override;
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
-
-    private:
-    struct Set;
-    std::optional<Set> compose(ipr::Size size) const;
-    void invalidate();
-
-    LabelPtr label_;
-    std::shared_ptr<uiui::ImageView> halo_;
-    ipr::Size drawn_;
-    bool stale_ = true;
-};
-using TextPtr = std::shared_ptr<InkText>;
-
-// A symbol in the middle of its box, with the same support as text.
-class InkIcon final : public uiui::View {
-    public:
-    static std::shared_ptr<InkIcon> create(std::string_view name, double size, uiui::Color color);
-    void setSymbol(std::string_view name);
-    void setColor(uiui::Color color);
-    void setSupported(bool supported);
-
-    protected:
-    void layoutSubviews() override;
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
-
-    private:
-    std::string name_;
-    double size_ = 18;
-    bool supported_ = true;
-    bool stale_ = true;
-    std::shared_ptr<const uiui::Image> image_;
-    std::shared_ptr<uiui::ImageView> halo_, icon_;
-};
-using IconPtr = std::shared_ptr<InkIcon>;
-
-// Tells its owner when a mouse is over it.
-class Hover final : public uiui::PointerInteractionDelegate {
-    public:
-    using Changed = std::function<void(bool)>;
-    static std::shared_ptr<Hover> install(uiui::View &view, Changed changed);
-    void willEnterRegion(uiui::PointerInteraction &, const std::shared_ptr<uiui::PointerRegion> &,
-                         uiui::PointerInteractionAnimator &) override { changed_(true); }
-    void willExitRegion(uiui::PointerInteraction &, const std::shared_ptr<uiui::PointerRegion> &,
-                        uiui::PointerInteractionAnimator &) override { changed_(false); }
-
-    private:
-    Changed changed_;
-};
-
-// Changes a wash of color under the pointer: 80 ms in, 110 out, at once under a finger.
-void wash(const ViewPtr &view, uiui::Color color, bool entering, bool animated);
-
-// A button without a plate. Its symbol, title and trailing symbol start `kInset` inside its frame.
-class InkButton final : public uiui::Button {
-    public:
-    static constexpr double kInset = 8;
-
-    struct Look {
-        std::string title{};
-        std::string icon{};
-        std::string trailing{};
-        uiui::Color color = ink::primary();
-        double size = 14;
-        double iconSize = 16;
-        bool strong = false;
-        bool solid = false;
-        bool spread = false; // the title from the leading edge, the trailing symbol at the other one
-        double titleX = 0;   // where the title starts if there is a symbol before it; 0 follows the symbol
-    };
-
-    static std::shared_ptr<InkButton> create(Look look, agent::Action action);
-    void setLook(Look look);
-    const Look &look() const { return look_; }
-    double fittingWidth() const;
-    // The state fills the whole frame with these corners, as in a row.
-    void setPlate(double radius);
-
-    protected:
-    void layoutSubviews() override;
-    void stateDidChange() override;
-
-    private:
-    void paint(bool animated);
-
-    Look look_;
-    double plate_ = 0;
-    bool hovered_ = false;
-    ViewPtr wash_;
-    IconPtr icon_, trailing_;
-    TextPtr title_;
-    std::shared_ptr<Hover> hover_;
-};
-using ButtonPtr = std::shared_ptr<InkButton>;
-
-void setBusy(const std::shared_ptr<uiui::ActivityIndicatorView> &indicator, bool running);
-
-// A tab's symbol over its name, as the one template drawing TabBar asks for.
-uiui::TabBarItem tabItem(std::string identifier, std::string_view symbolName, const std::string &title);
-
-// A scroll view without a bar over it, clipped to its own frame.
-void quiet(uiui::ScrollView &scroll);
 
 } // namespace os_shell::agent

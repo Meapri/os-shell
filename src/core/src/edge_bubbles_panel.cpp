@@ -8,16 +8,12 @@ namespace os_shell::core {
 namespace {
 
 using namespace std::chrono_literals;
-using uiui::Color;
 using uiui::View;
-using uiui::wayland::GlassProfile;
 using uiui::wayland::Rect;
 
-// The tip: one line of the window's title, 12 away from the circle it names.
-constexpr int kTipMax = 320, kTipHeight = 36, kTipPadding = 16;
-constexpr int kTipGap = 12 - (EdgeBubblesPanel::kWidth - EdgeBubblesPanel::kBubble) / 2;
-constexpr int kTipWidth = kTipMax + kTipGap;
-constexpr double kIconSize = 24;
+// The tip: one line of the window's title. Its surface begins where the circles' ends, one gap away from them.
+constexpr int kTipWidth = 320, kTipHeight = 34, kTipPadding = 14;
+constexpr double kIconSize = 30;
 constexpr auto kTipRest = 360ms, kTipBridge = 85ms;
 
 std::shared_ptr<uiui::ViewController> controllerFor(const std::shared_ptr<View> &view) {
@@ -49,32 +45,22 @@ EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
         bubbles_.resize(kSlots);
         for (size_t i = 0; i < bubbles_.size(); ++i) {
             auto &bubble = bubbles_[i];
-            bubble.glass = makeCompositorGlassCard(kBubble / 2, uiui::GlassEffectStyle::Clear);
+            bubble.glass = makeCompositorGlassCard(kBubble / 2);
             bubble.glass->setHidden(true);
             root_->addSubview(bubble.glass);
-            const auto &content = bubble.glass->contentView();
 
-            bubble.button = PressableView::create(kBubble / 2);
+            bubble.button = PillButton::create(kBubble / 2 - kPillInset);
             bubble.button->setFrame({0, 0, kBubble, kBubble});
-            bubble.button->setFill({.hovered = ink(ShellPalette::surfaceHover),
-                                    .pressed = ink(ShellPalette::inkPrimary).withAlphaComponent(.09f)});
+            bubble.button->setFillInsets({kPillInset, kPillInset, kPillInset, kPillInset});
             bubble.button->onPrimary = [this, i] { press(i, false); };
             bubble.button->onSecondary = [this, i] { press(i, true); };
             bubble.button->onHover = [this, i](bool inside) { hover(i, inside); };
-            content->addSubview(bubble.button);
-
-            bubble.icon = std::make_shared<uiui::ImageView>();
-            bubble.icon->setContentGravity(ipr::ContentGravity::ResizeAspect);
-            bubble.icon->setFrame({(kBubble - kIconSize) / 2, (kBubble - kIconSize) / 2, kIconSize, kIconSize});
-            bubble.button->addSubview(bubble.icon);
-            bubble.letter = makeLabel(16, uiui::FontWeight::Semibold, ShellPalette::inkPrimary, uiui::TextAlignment::Center);
-            bubble.letter->setFrame({2, 12, kBubble - 4, 24});
-            bubble.button->addSubview(bubble.letter);
+            bubble.glass->content()->addSubview(bubble.button);
         }
         return controllerFor(root_);
     });
     enableHover(*host_);
-    for (const auto &bubble : bubbles_) applyPanelProfile(*host_, bubble.glass, GlassProfile::Clear);
+    host_->setAdaptiveAppearance(true);
 
     // One click-through surface for the whole stack. The capsule follows the pointer
     // within it, so switching apps never unmaps and recreates the tooltip.
@@ -83,14 +69,14 @@ EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
     config.margins.right = kWidth;
     tipHost_ = uiui::LinuxHost::createPanel(context.app, config, context.makeBackend(), [this] {
         auto root = std::make_shared<View>();
-        tipCard_ = makeCompositorGlassCard(kTipHeight / 2, uiui::GlassEffectStyle::Clear);
+        tipCard_ = makeCompositorGlassCard(kTipHeight / 2);
         root->addSubview(tipCard_);
-        tipTitle_ = makeLabel(14, uiui::FontWeight::Medium, ShellPalette::inkPrimary);
-        tipCard_->contentView()->addSubview(tipTitle_);
+        tipTitle_ = makeLabel(14, uiui::FontWeight::Medium);
+        tipCard_->content()->addSubview(tipTitle_);
         return controllerFor(root);
     });
     tipHost_->surface().setInputRegion(std::vector<Rect>{});
-    applyPanelProfile(*tipHost_, tipCard_, GlassProfile::Clear);
+    tipHost_->setAdaptiveAppearance(true);
     setAppearance(context.isLight());
 
     if (auto *hypr = context.services.hypr) {
@@ -102,7 +88,7 @@ EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
     if (auto *system = context.services.system) prefsId_ = system->prefsChanged.connect([this] { layout(); });
     if (auto *apps = context.services.apps) {
         iconsId_ = apps->iconThemeChanged.connect([this] {
-            for (auto &bubble : bubbles_) bubble.icon_.clear();
+            for (auto &bubble : bubbles_) bubble.icon.clear();
             layout();
         });
     }
@@ -192,10 +178,8 @@ void EdgeBubblesPanel::layout() {
         if (i < shown) {
             showIcon(bubble, items_[first + i]);
         } else {
-            bubble.icon_.clear();
-            bubble.icon->setHidden(true);
-            bubble.letter->setHidden(false);
-            bubble.letter->setText(address);
+            bubble.icon.clear();
+            bubble.button->setText(address);
         }
     }
     host_->surface().setInputRegion(std::move(input));
@@ -205,19 +189,18 @@ void EdgeBubblesPanel::layout() {
 
 void EdgeBubblesPanel::showIcon(Bubble &bubble, const Item &item) {
     const std::string key = item.appClass.empty() ? item.title : item.appClass;
-    if (!bubble.icon_.empty() && bubble.icon_ == key) return;
-    bubble.icon_ = key;
+    if (!bubble.icon.empty() && bubble.icon == key) return;
+    bubble.icon = key;
     os_services::ImagePtr image;
     if (auto *apps = context_.services.apps; apps && !item.appClass.empty()) {
         const auto *app = apps->forWindowClass(item.appClass);
         if (app) image = apps->icon(*app, int(kIconSize * 2));
         if (!image) image = apps->icons().load(item.appClass, int(kIconSize * 2));
     }
-    bubble.icon->setImage(rgbaImageToUiUi(image, 2));
-    const bool fallback = !bubble.icon->image();
-    bubble.icon->setHidden(fallback);
-    bubble.letter->setHidden(!fallback);
-    if (fallback) bubble.letter->setText(initial(key));
+    // Two pixels per point at the asked size; themes that have only another one are brought to it
+    const auto pixels = image ? std::max(image->width, image->height) : 0;
+    if (auto icon = rgbaImageToUiUi(image, pixels / kIconSize)) bubble.button->setImage(std::move(icon));
+    else bubble.button->setText(initial(key));
 }
 
 void EdgeBubblesPanel::press(size_t slot, bool secondary) {
@@ -240,6 +223,7 @@ void EdgeBubblesPanel::press(size_t slot, bool secondary) {
 }
 
 void EdgeBubblesPanel::hover(size_t slot, bool hovered) {
+    bubbles_[slot].button->setFill(hovered ? PillButton::Fill::Faint : PillButton::Fill::None);
     if (!hovered) {
         if (hoveredSlot_ == int(slot)) {
             hoveredSlot_ = -1;
@@ -267,9 +251,9 @@ void EdgeBubblesPanel::showTooltip() {
         const auto title = item->title.empty() ? item->appClass : item->title;
         tipTitle_->setText(title.empty() ? "보관한 창" : title);
     }
-    const double width = std::min(std::ceil(tipTitle_->intrinsicContentSize().width) + kTipPadding * 2, double(kTipMax));
+    const double width = std::min(std::ceil(tipTitle_->intrinsicContentSize().width) + kTipPadding * 2, double(kTipWidth));
     tipTitle_->setFrame({kTipPadding, (kTipHeight - 20) / 2, width - kTipPadding * 2, 20});
-    tipCard_->setFrame({onLeft() ? kTipGap : kTipMax - width, bubble.glass->center().y - kTipHeight / 2, width, kTipHeight});
+    tipCard_->setFrame({onLeft() ? 0 : kTipWidth - width, bubble.glass->center().y - kTipHeight / 2, width, kTipHeight});
     if (tipHost_->isShown()) return;
     tipCard_->setAlpha(0);
     tipHost_->show();

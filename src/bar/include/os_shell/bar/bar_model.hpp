@@ -34,10 +34,11 @@ struct PointD {
 enum class BarEdge { Bottom, Top, Left, Right };
 BarEdge parseEdge(std::string_view name); // anything unknown is the bottom
 
-inline constexpr int kBarHeight = 40;     // docked to the top or bottom
-inline constexpr int kRailWidth = 44;     // docked to a side
-inline constexpr int kEdgeMargin = 6;     // to the edge it is docked to
-inline constexpr int kEndMargin = 12;     // to the screen's other two edges
+inline constexpr int kBarHeight = 48;     // docked to the top or bottom
+inline constexpr int kRailWidth = 48;     // docked to a side
+inline constexpr int kEdgeMargin = 8;     // to the edge it is docked to
+inline constexpr int kEndMargin = 8;      // to the screen's other two edges
+inline constexpr int kGap = 8;            // between two pieces of glass
 // How far a shown bar reaches into the screen, which is also what one that stays reserves. The menus use it too.
 constexpr int barDepth(bool vertical) { return kEdgeMargin + (vertical ? kRailWidth : kBarHeight); }
 inline constexpr int kSensorThickness = 4;
@@ -160,15 +161,18 @@ int stepMenuRow(const std::vector<MenuRow> &rows, int from, int direction);
 // Where a popup of `size` goes for something at `anchor` on the output: on the inner side of the bar,
 // centered on it and within the screen
 PointD popupOrigin(BarEdge edge, const RectD &anchor, SizeD size, SizeD output);
+// Where a menu of `size` goes that was asked for at a point: below and right of it, or to the side with room
+PointD menuOrigin(PointD at, SizeD size, SizeD output);
 
 // ---- Spatial ring ----
 
 enum class RingAction { SnapLeft, SnapRight, Maximize, ToggleFloating, Park, AskAgent, Close, Cancel };
 inline constexpr int kRingSectors = 8;
-inline constexpr double kRingRadius = 156;      // of the glass
-inline constexpr double kRingHub = 40;          // of the hub, which cancels
-inline constexpr double kRingItemRadius = 104;  // where a sector's label sits
-inline constexpr double kRingScreenMargin = 12;
+inline constexpr double kRingRadius = 156;      // of what takes the pointer
+inline constexpr double kRingHub = 36;          // of the hub, which cancels: as large as the pieces around it
+inline constexpr double kRingItemRadius = 104.5; // of the circle the eight pieces of glass stand on
+inline constexpr double kRingItem = 72;         // across one of them: kGap to its neighbors
+inline constexpr double kRingScreenMargin = 8;
 
 // Clockwise from the top
 RingAction ringAction(int sector);

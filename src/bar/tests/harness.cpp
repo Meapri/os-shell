@@ -6,9 +6,11 @@
 #include <sys/epoll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <iostream>
 #include <sstream>
+#include <string_view>
 
 using namespace os_shell;
 using namespace os_shell::bar;
@@ -72,8 +74,8 @@ int main() {
     const auto say = [](const std::string &line) { std::cout << "ACTION " << line << std::endl; };
     ShellContext context{*app, uiui::wayland::IprVulkanSurfaceBackend::createDevice(), {}, {}};
     context.services = {.hypr = &hypr, .apps = &apps, .tray = &tray, .system = &system, .agent = &agent, .screencopy = &screencopy};
-    static const char *panels[] = {"StartMenu", "Launcher", "ControlCenter", "QuickAgent", "AgentHub", "SessionMenu", "Overview", "SpatialRing"};
-    context.actions.togglePanel = [&](PanelId panel) { say(std::string("togglePanel ") + panels[int(panel)]); };
+    static const std::string_view panels[] = {"StartMenu", "Launcher", "ControlCenter", "QuickAgent", "AgentHub", "SessionMenu", "Overview", "SpatialRing"};
+    context.actions.togglePanel = [&](PanelId panel) { say("togglePanel " + std::string(panels[int(panel)])); };
     context.actions.openQuickAgent = [&](const std::string &prompt) { say("openQuickAgent [" + prompt + "]"); };
     context.actions.openAgentHub = [&](const std::string &task) { say("openAgentHub [" + task + "]"); };
 
@@ -126,6 +128,14 @@ int main() {
             in >> prefs.edge >> word;
             prefs.autoHide = word == "hide";
             system.setBarPrefs(prefs);
+        } else if (verb == "panel") {
+            // As if another panel had opened or closed: panel QuickAgent on
+            std::string name;
+            in >> name >> word;
+            const auto found = std::ranges::find(panels, name);
+            if (found != std::end(panels)) {
+                taskbar->setPanelOpen(PanelId(found - std::begin(panels)), word == "on");
+            }
         } else if (verb == "unlock") {
             in >> word;
             word == "prepare" ? taskbar->prepareUnlockReveal() : taskbar->playUnlockReveal();

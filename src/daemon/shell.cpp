@@ -19,7 +19,7 @@ namespace {
 constexpr PanelId kPopups[] = {PanelId::StartMenu, PanelId::Launcher,    PanelId::ControlCenter, PanelId::QuickAgent,
                                PanelId::AgentHub,  PanelId::SessionMenu, PanelId::Overview,      PanelId::SpatialRing};
 // Toasts step aside by the control center's width and a gap
-constexpr int kControlCenterInset = 372;
+constexpr int kControlCenterInset = 368;
 
 constexpr unsigned bit(PanelId panel) { return 1u << unsigned(panel); }
 constexpr unsigned kFullScreen = bit(PanelId::Overview) | bit(PanelId::SpatialRing);

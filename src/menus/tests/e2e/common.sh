@@ -21,8 +21,10 @@ hidden() { sleep .6; stats "$1"; saw d "shown=0 mapped=0 .*images=0" "$1 is hidd
 shown() { sleep .5; stats "$1"; saw d "shown=1 mapped=1 glass=active.*images=1" "$1 is up on the compositor's glass"; }
 # No frames, no wakeups of the process
 still() { # PANEL LABEL SECONDS
-    local before=$(stat d updates) after; rest d "$2" "${3:-3}"; after=$(stat d updates); expect "$2: 0 frames" "$((before == after))"
+    local before after; stats $1; before=$(updates); rest d "$2" "${3:-3}"; stats $1; after=$(updates)
+    if [[ $before =~ ^[0-9]+$ && $before == "$after" ]]; then ok "$2: 0 frames"; else bad "$2: 0 frames" "updates $before -> $after"; fi
 }
+updates() { recent d | sed -n 's/^stats .*updates=\([0-9]*\).*/\1/p' | tail -1; }
 bye() {
     local n; for n in gl_errors rejected plates fill_failures; do is "the compositor's $n" "$(lumen $n)" 0; done
     say d quit .4; saw d "exit 0" "clean exit"; if grep -qE "failed|rror|terminate" $O/d.log; then bad "without errors" "$(grep -m3 -E 'failed|rror|terminate' $O/d.log)"; else ok "without errors"; fi
@@ -39,41 +41,40 @@ steady() { # PATTERN LABEL
 is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "wanted $3, got $2"; fi; }
 
 # Where things are on the 1280 x 800 screen with the bar below, from the panels' own measures: `inject move $(at wifi) click`
-DECK=$((1280 - BAR_END - 372)) FLOOR=$((800 - BAR_DEPTH - 8)) START=$(((1280 - 648) / 2)) CANVAS=$((800 - BAR_DEPTH - 8 - 452))
+FLOOR=$((800 - BAR_DEPTH - 8))
+CONTROL_X=$((1280 - BAR_END - 360)) CONTROL_Y=$((FLOOR - 514)) # with a battery and a player
+START_X=124 START_Y=$((FLOOR - 500))                            # all apps and a search; the pins may need less, see PINS
+PINS_Y=${PINS_Y:-$((FLOOR - 377))}
 at() { # NAME [INDEX [COUNT]]
-    local x=$DECK y=$((FLOOR - 424)) i=${2:-0} n=${3:-5} sx=$START sy=$CANVAS
+    local x=$CONTROL_X y=$CONTROL_Y i=${2:-0} n=${3:-0} sx=$START_X sy=$START_Y
     case $1 in
-        # The control center (372 x 424 with a player), from its upper end down
-        settings) echo $((x + 310)) $((y + 26)) ;;        session) echo $((x + 348)) $((y + 26)) ;;
-        wifi-switch) echo $((x + 70)) $((y + 84)) ;;      wifi) echo $((x + 161)) $((y + 84)) ;;
-        bluetooth-switch) echo $((x + 252)) $((y + 84)) ;; bluetooth) echo $((x + 343)) $((y + 84)) ;;
-        inbox-switch) echo $((x + 95)) $((y + 156)) ;;
-        power) echo $((x + 252)) $((y + 156)) ;;          power-page) echo $((x + 343)) $((y + 156)) ;;
-        brightness) echo $((x + 50 + 254 * i / 100)) $((y + 216)) ;;
-        theme) echo $((x + 344)) $((y + 216)) ;;
-        volume) echo $((x + 50 + 254 * i / 100)) $((y + 264)) ;;
-        mute) echo $((x + 28)) $((y + 264)) ;;            output) echo $((x + 344)) $((y + 264)) ;;
-        play) echo $((x + 302)) $((y + 326)) ;;           next) echo $((x + 338)) $((y + 326)) ;;
-        inbox) echo $((x + 186)) $((y + 392)) ;;
-        # Its pages: a header of 52 and COUNT rows of 44, or of 60 for notifications, and 10
-        back) echo $((x + 26)) $((FLOOR - 62 - 44 * n + 26)) ;;     page-switch) echo $((x + 336)) $((FLOOR - 62 - 44 * n + 26)) ;;
-        item) echo $((x + 150)) $((FLOOR - 10 - 44 * (n - i) + 22)) ;;
-        note) local h=$((62 + 60 * n)); [ $h -gt 442 ] && h=442; echo $((x + 160)) $((FLOOR - h + 52 + 60 * i + 34)) ;;
-        note-close) local h=$((62 + 60 * n)); [ $h -gt 442 ] && h=442; echo $((x + 346)) $((FLOOR - h + 52 + 60 * i + 18)) ;;
-        notes-clear) local h=$((62 + 60 * n)); [ $h -gt 442 ] && h=442; echo $((x + 255)) $((FLOOR - h + 26)) ;;
-        # The start menu (648 x 452)
-        start-settings) echo $((sx + 522)) $((sy + 32)) ;; start-lock) echo $((sx + 570)) $((sy + 32)) ;;
-        start-power) echo $((sx + 618)) $((sy + 32)) ;;    clear) echo $((sx + 468)) $((sy + 32)) ;;
-        pin) echo $((sx + 59 + 106 * (i % 6))) $((sy + 117 + 102 * (i / 6))) ;;
-        gap) echo $((sx + 59)) $((sy + 168)) ;;
-        result) echo $((sx + 220)) $((sy + 94 + 44 * i)) ;;
-        # Below COUNT results
-        ask) echo $((sx + 220)) $((sy + 94 + (n > 0 ? 16 : 0) + 44 * n)) ;;
-        action) echo $((sx + 60 + 105 * i)) $((sy + 164 + 44 * n)) ;;
+        # The control center from its upper end down
+        settings) echo $((x + 277)) $((y + 41)) ;;        session) echo $((x + 319)) $((y + 41)) ;;
+        wifi) echo $((x + 150)) $((y + 122)) ;;           wifi-switch) echo $((x + 305)) $((y + 122)) ;;
+        bluetooth) echo $((x + 150)) $((y + 174)) ;;      bluetooth-switch) echo $((x + 305)) $((y + 174)) ;;
+        inbox) echo $((x + 150)) $((y + 226)) ;;          inbox-switch) echo $((x + 305)) $((y + 226)) ;;
+        brightness) echo $((x + 72 + 211 * i / 100)) $((y + 282)) ;;  theme) echo $((x + 325)) $((y + 282)) ;;
+        volume) echo $((x + 72 + 211 * i / 100)) $((y + 326)) ;;
+        mute) echo $((x + 33)) $((y + 326)) ;;            output) echo $((x + 325)) $((y + 326)) ;;
+        profile) echo $((x + 76 + 104 * i)) $((y + 379)) ;;
+        previous) echo $((x + 252)) $((y + 444)) ;;       play) echo $((x + 288)) $((y + 444)) ;;  next) echo $((x + 324)) $((y + 444)) ;;
+        # Its pages: a line with the switch and lines of 52; the outputs have no switch, notifications are taller
+        back) echo $((x + 41)) $((y + 41)) ;;             rescan) echo $((x + 319)) $((y + 41)) ;;  notes-clear) echo $((x + 296)) $((y + 41)) ;;
+        page-switch) echo $((x + 305)) $((y + 96)) ;;     item) echo $((x + 150)) $((y + 148 + 52 * i)) ;;
+        choice-of-output) echo $((x + 150)) $((y + 96 + 52 * i)) ;;
+        note) echo $((x + 150)) $((y + 160 + 76 * i)) ;;  note-close) echo $((x + 325)) $((y + 141 + 76 * i)) ;;
+        # The start menu. Its foot never moves.
+        field) echo $((sx + 200)) $((FLOOR - 50)) ;;      clear) echo $((sx + 418)) $((FLOOR - 50)) ;;
+        start-settings) echo $((sx + 466)) $((FLOOR - 50)) ;; start-lock) echo $((sx + 518)) $((FLOOR - 50)) ;; start-power) echo $((sx + 570)) $((FLOOR - 50)) ;;
+        turn) echo $((sx + 558)) $((PINS_Y + 40)) ;;      pin) echo $((sx + 75 + 94 * (i % 6))) $((PINS_Y + 102 + 94 * (i / 6))) ;;
+        gap) echo $((sx + 300)) $((PINS_Y + 40)) ;;
+        app) echo $((sx + 75 + 94 * (i % 6))) $((sy + 102 + 94 * (i / 6))) ;;
+        result) echo $((sx + 220)) $((sy + 50 + 52 * i)) ;;
+        action) echo $((sx + 70 + 115 * i)) $((FLOOR - 104)) ;;
         # In the middle of the screen
-        row) echo 640 $((258 + 44 * i)) ;;                 choice) echo 640 $((296 + 48 * i + (i > 1 ? 16 : 0))) ;;
-        # In the corner
-        toast) echo 1090 $((40 + 73 * i)) ;;               toast-close) echo 1248 $((32 + 73 * i)) ;;
+        row) echo 640 $((286 + 52 * i)) ;;                choice) echo 640 $((318 + 52 * i)) ;;
+        # In the corner, each with one line of text
+        toast) echo 1090 $((45 + 82 * i)) ;;              toast-close) echo 1246 $((34 + 82 * i)) ;;
         *) echo "no place $1" >&2 ;;
     esac
 }

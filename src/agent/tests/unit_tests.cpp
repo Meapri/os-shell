@@ -138,6 +138,48 @@ TEST(follow_up_keeps_the_session_of_its_engine) {
 
 // ---- Streaming ----
 
+TEST(task_detail_says_who_and_since_when) {
+    os_services::AgentTask task;
+    task.engine = "claude";
+    task.createdAtMs = 1'000;
+    task.status = "running";
+    CHECK_EQ(taskDetail(task, 2'000), std::string("Claude, 작업 중"));
+    CHECK_EQ(taskDetail(task, 1'000 + 3 * 60'000), std::string("Claude, 3분째 작업 중"));
+    CHECK_EQ(taskDetail(task, 1'000 + 125 * 60'000), std::string("Claude, 2시간째 작업 중"));
+    task.lane = "deep";
+    task.status = "done";
+    task.finishedAtMs = 61'000;
+    CHECK_EQ(taskDetail(task, 62'000), std::string("Claude 깊게, 방금 끝남"));
+    CHECK_EQ(taskDetail(task, 61'000 + 5 * 60'000), std::string("Claude 깊게, 5분 전에 끝남"));
+    task.lane = "fast";
+    task.status = "cancelled";
+    CHECK_EQ(taskDetail(task, 62'000), std::string("Claude, 방금 멈춤"));
+    task.status = "error";
+    CHECK_EQ(taskDetail(task, 62'000), std::string("Claude, 방금 실패"));
+}
+
+TEST(code_listings_number_the_lines_of_a_diff) {
+    auto plain = openListing("```cpp");
+    CHECK(!plain.diff);
+    CHECK(readCode("+ not a sign", plain) == (CodeLine{"", "", "+ not a sign"}));
+
+    auto diff = openListing("```diff");
+    CHECK(diff.diff);
+    CHECK(!readCode("--- a/x.cpp", diff));
+    CHECK(!readCode("+++ b/x.cpp", diff));
+    CHECK(!readCode("@@ -8,3 +8,4 @@ int main()", diff));
+    CHECK_EQ(diff.digits, size_t(2));
+    CHECK_EQ(readCode(" same", diff)->text, std::string("same"));
+    const auto removed = readCode("-old", diff), added = readCode("+new", diff);
+    CHECK(removed && removed->sign == "-" && removed->text == "old");
+    CHECK(added && added->sign == "+" && added->text == "new");
+    CHECK_EQ(added->number.substr(added->number.find_first_not_of(' ')), std::string("9"));
+    // A removed line that looks like a header is code once the hunk is open.
+    CHECK_EQ(readCode("--- x", diff)->text, std::string("-- x"));
+    CHECK_EQ(diff.line, 10);
+    CHECK(!readCode("@@ garbage", diff));
+}
+
 TEST(stream_appends_and_never_doubles) {
     StreamText stream;
     CHECK(stream.sync("a", "") == StreamText::Change::Replaced);
@@ -198,13 +240,13 @@ TEST(task_labels) {
     task.createdAtMs = 1'000;
     task.finishedAtMs = 63'000;
     CHECK_EQ(activity(task), std::string("완료 · 도구 2회 · 1분 2초"));
-    CHECK_EQ(progress(task, 900'000), std::string("완료 · 1분 2초"));
+    CHECK_EQ(progress(task, 900'000), std::string("완료, 1분 2초"));
     task.status = "running";
-    CHECK_EQ(progress(task, 3'000), std::string("Bash 실행 중 · 2초"));
+    CHECK_EQ(progress(task, 3'000), std::string("Bash 실행 중, 2초"));
     task.currentTool.clear();
     CHECK_EQ(progress(task, 1'100), std::string("생성 중"));
     task.output.clear();
-    CHECK_EQ(progress(task, 13'000), std::string("생각하는 중 · 12초"));
+    CHECK_EQ(progress(task, 13'000), std::string("생각하는 중, 12초"));
     CHECK_EQ(engineLane(task), std::string("Claude · Fast"));
     CHECK_EQ(relativeTime(0, 100), std::string());
     CHECK_EQ(relativeTime(1, 30'000), std::string("방금"));

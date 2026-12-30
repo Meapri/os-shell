@@ -2,22 +2,15 @@
 
 #include "kit.hpp"
 #include "model.hpp"
-#include "os_shell/bar/bar_model.hpp"
 #include "panel_surface.hpp"
 
-#include "Path/Path.h"
-#include "Scene/ImageContent.h"
-#include "Scene/ShapeLayer.h"
 #include "UiUi/Gestures/TapGestureRecognizer/TapGestureRecognizer.h"
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "UiUi/Menus/Action/Action.h"
 #include "UiUi/Menus/ContextMenuInteraction/ContextMenuInteraction.h"
-#include "UiUi/Text/StringLayout/StringLayout.h"
-#include "UiUi/Views/Button/Button.h"
+#include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
 #include "UiUi/Views/CollectionViewCompositionalLayout/CollectionViewCompositionalLayout.h"
 #include "UiUi/Views/CollectionViewDiffableDataSource/CollectionViewDiffableDataSource.h"
-#include "UiUi/VisualEffects/GlassEffect.h"
-#include "UiUiLinux/LinuxTextField.h"
 
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -28,429 +21,22 @@
 #include <unordered_set>
 #include <utility>
 
+// One sheet above the start of the bar. The field and three buttons stay at its foot; above them is one page: the pinned
+// apps with what the agent is doing, all apps, or what was found.
 namespace os_shell {
 namespace {
 using namespace menus;
 using namespace uiui;
+using Section = StartSection;
 
-// ---- Measures ----
-
-// One sheet of glass at the start of the bar. Everything read on it begins at 24: the search symbol, titles, icons.
-// Names of rows and what is typed begin at 56, and what can be done ends at 472.
-constexpr double kWidth = 496, kHeight = 620, kRadius = 32;
-constexpr int32_t kBeside = 12, kEnd = 16; // from the bar; from the screen's other edges
-constexpr double kEdge = 24, kName = 56, kFieldY = 20, kFieldHeight = 48;
-constexpr double kPageY = kFieldY + kFieldHeight, kPageInset = 16; // the page's first line is at 84
-// What a row answers to begins 8 before what is read, so a selection does not move the left edge
-constexpr double kHit = 8, kRowX = kEdge - kHit, kRowWidth = kWidth - 2 * kRowX;
-constexpr double kRow = 48, kTitle = 28, kGroup = 24;
-constexpr size_t kColumns = 4;
-constexpr double kTileWidth = 106, kTileHeight = 84, kTileGap = 8;
-constexpr double kAgentGap = 8, kWord = 40;
-constexpr double kDot = 4, kDotRoom = 8; // the mark behind a selected name: 4 of air and 4 of ink
-
-// ---- Inks ----
-
-// By the tone of what is behind the glass, not by the desktop's theme. Never a system label color, which turns vibrant.
-Color token(unsigned light, unsigned dark, float alpha = 1) {
-    const auto hex = [alpha](unsigned value) {
-        return Color(float(value >> 16 & 255) / 255, float(value >> 8 & 255) / 255, float(value & 255) / 255, alpha);
-    };
-    return Color::dynamic([light = hex(light), dark = hex(dark)](const TraitCollection &traits) {
-        return traits.userInterfaceStyle == UserInterfaceStyle::Dark ? dark : light;
-    });
-}
-
-// One object per color: views compare dynamic colors by identity.
-const Color kInk = token(0x201b18, 0xfff9f1);
-const Color kSub = token(0x483c35, 0xe9dbcd);
-const Color kPoint = token(0x8d3c1c, 0xffc297);
-const Color kSupport = token(0xe6dccd, 0x413933);
-const Color kHover = token(0x201b18, 0xfff9f1, .05f), kPress = token(0x201b18, 0xfff9f1, .09f);
-const Color kChosen = token(0x8d3c1c, 0xffc297, .07f), kChosenHover = token(0x8d3c1c, 0xffc297, .095f),
-            kChosenPress = token(0x8d3c1c, 0xffc297, .12f);
-const Color kNothing = Color::clear();
-
-// ---- Motion, in seconds ----
-
-constexpr double kEnter = .16, kLeave = .11, kPointerIn = .08, kPointerOut = .11;
-constexpr double kRise = 6;
-
-// From where it is now, so that a change of mind has no jump
-void ease(double seconds, bool animated, const std::function<void()> &change) {
-    if (animated) View::animate(seconds, 0, {AnimationCurve::EaseOut, 1, false, false, false, true}, change);
-    else View::performWithoutAnimation(change);
-}
-
-// ---- Type ----
-
-// The real faces of Pretendard: the system font has the same one for Regular and Medium here.
-const Font &face(double points, FontWeight weight) {
-    static std::map<std::pair<double, int>, Font> faces;
-    const auto [found, added] = faces.try_emplace({points, int(weight)});
-    if (added) {
-        const auto named = Font::named(weight == FontWeight::Semibold ? "Pretendard-SemiBold"
-                                       : weight == FontWeight::Medium ? "Pretendard-Medium"
-                                                                      : "Pretendard-Regular",
-                                       points);
-        found->second = named ? *named : Font::systemFont(points, weight);
-    }
-    return found->second;
-}
-
-double scaleOf(const View &view) { return std::max(1.0, view.traitCollection().displayScale); }
-ipr::Rect frameOf(const View &view) {
-    const auto center = view.center();
-    const auto size = view.bounds().size;
-    return {center.x - size.width / 2, center.y - size.height / 2, size.width, size.height};
-}
-double snap(double value, double scale) { return std::round(value * scale) / scale; }
-
-// Glass promises nothing about the luminance under one stroke. A single pixel of the opposite tone around the drawn
-// shape keeps every edge readable (WCAG technique G18) and disappears where the glass is calm. No plate, no shadow.
-class Support final : public ipr::ImageSource {
-public:
-    static constexpr size_t kPad = 2;
-
-    // Of what a label or an image view shows; null when that is nothing
-    static std::shared_ptr<const Image> around(View &drawn, double scale) {
-        const auto content = std::dynamic_pointer_cast<ipr::ImageContent>(drawn.layer()->content());
-        if (!content || !content->source()) return nullptr;
-        const auto size = content->source()->pixelSize();
-        const auto width = size_t(std::ceil(size.width)), height = size_t(std::ceil(size.height));
-        std::vector<uint8_t> pixels;
-        if (!width || !height || !content->source()->rasterize(width, height, size, pixels)) return nullptr;
-        const auto color = kSupport.components(drawn.traitCollection());
-        return Image::fromSource(std::make_shared<Support>(pixels, width, height, color), scale);
-    }
-
-    Support(const std::vector<uint8_t> &shape, size_t width, size_t height, ipr::Color color)
-        : width_(width + 2 * kPad), height_(height + 2 * kPad), pixels_(width_ * height_ * 4) {
-        const auto coverage = [&](size_t x, size_t y) {
-            return x < kPad || y < kPad || x >= width + kPad || y >= height + kPad
-                       ? 0.f
-                       : float(shape[((y - kPad) * width + x - kPad) * 4 + 3]);
-        };
-        for (size_t y = 1; y + 1 < height_; ++y)
-            for (size_t x = 1; x + 1 < width_; ++x) {
-                const float side = std::max({coverage(x, y), coverage(x - 1, y), coverage(x + 1, y),
-                                             coverage(x, y - 1), coverage(x, y + 1)});
-                const float corner = std::max({coverage(x - 1, y - 1), coverage(x + 1, y - 1),
-                                               coverage(x - 1, y + 1), coverage(x + 1, y + 1)});
-                const float alpha = std::max(side, corner * .6f) * float(color.alpha);
-                auto *pixel = &pixels_[(y * width_ + x) * 4];
-                pixel[0] = uint8_t(std::lround(alpha * float(color.blue)));
-                pixel[1] = uint8_t(std::lround(alpha * float(color.green)));
-                pixel[2] = uint8_t(std::lround(alpha * float(color.red)));
-                pixel[3] = uint8_t(std::lround(alpha));
-            }
-    }
-
-    ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
-    bool rasterize(size_t width, size_t height, ipr::Size size, std::vector<uint8_t> &pixels) const override {
-        if (size != pixelSize() || width < width_ || height < height_) return false;
-        pixels.assign(width * height * 4, 0);
-        for (size_t y = 0; y < height_; ++y)
-            std::copy_n(&pixels_[y * width_ * 4], width_ * 4, &pixels[y * width * 4]);
-        return true;
-    }
-
-private:
-    size_t width_, height_;
-    std::vector<uint8_t> pixels_;
-};
-
-// Shows the support of another view behind it
-class SupportView final : public View {
-public:
-    SupportView() { setUserInteractionEnabled(false); }
-    // `drawn` has its frame in this view's coordinates, moved by `offset`
-    void follow(View &drawn, ipr::Point offset = {}) {
-        if (!image_->superview()) addSubview(image_);
-        drawn.layoutIfNeeded();
-        const auto content = drawn.layer()->content();
-        const double scale = scaleOf(drawn);
-        if (content != content_ || !content) {
-            content_ = content;
-            image_->setImage(Support::around(drawn, scale));
-        }
-        const auto origin = frameOf(drawn).origin;
-        const double pad = Support::kPad / scale;
-        const auto size = image_->image() ? image_->image()->size() : ipr::Size{};
-        image_->setFrame({origin.x + offset.x - pad, origin.y + offset.y - pad, size.width, size.height});
-    }
-
-private:
-    std::shared_ptr<ImageView> image_ = std::make_shared<ImageView>();
-    std::shared_ptr<ipr::LayerContent> content_;
-};
-
-// Words on the glass. The view reserves the room of the mark behind them whether it is there or not.
-class Ink final : public View {
-public:
-    static std::shared_ptr<Ink> create(double points, double line, const Color &color, size_t lines = 1,
-                                       TextAlignment alignment = TextAlignment::Left) {
-        auto view = std::make_shared<Ink>();
-        view->setUserInteractionEnabled(false);
-        view->points_ = points;
-        view->line_ = line;
-        view->color_ = color;
-        view->alignment_ = alignment;
-        view->label_->setNumberOfLines(lines);
-        for (const auto &child : std::initializer_list<std::shared_ptr<View>>{view->support_, view->label_, view->under_, view->dot_})
-            view->addSubview(child);
-        view->under_->setBackgroundColor(kSupport);
-        view->dot_->setBackgroundColor(kPoint);
-        view->under_->setHidden(true);
-        view->dot_->setHidden(true);
-        return view;
-    }
-
-    void set(std::string text, FontWeight weight = FontWeight::Medium, bool dot = false) {
-        if (text == text_ && weight == weight_ && dot == wantsDot_ && label_->attributedText()) return;
-        text_ = std::move(text);
-        weight_ = weight;
-        wantsDot_ = dot;
-        label_->setAttributedText(AttributedString(text_, attributes()));
-        setNeedsLayout();
-    }
-
-    double width() const { return label_->sizeThatFits({10000, 100}).width; }
-    // Of the words themselves, inside a width
-    double height(double width) const { return label_->sizeThatFits({width, 1000}).height; }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        const auto size = bounds().size;
-        if (size.width < 1 || size.height < 1) return;
-        const double scale = scaleOf(*this);
-        View::performWithoutAnimation([&] {
-            // Lines start at the top; one line alone lies in the middle
-            const double height = label_->numberOfLines() == 1 ? size.height : std::min(size.height, this->height(size.width));
-            label_->setFrame({0, 0, size.width, height});
-            support_->setFrame(bounds());
-            support_->follow(*label_);
-            placeDot(size.width, height, scale);
-        });
-    }
-
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    TextAttributes attributes() const {
-        TextAttributes attributes;
-        attributes.font = face(points_, weight_);
-        attributes.foregroundColor = color_;
-        ParagraphStyle paragraph;
-        paragraph.alignment = alignment_;
-        paragraph.lineBreakMode = LineBreakMode::TruncatingTail;
-        paragraph.minimumLineHeight = paragraph.maximumLineHeight = line_;
-        attributes.paragraphStyle = paragraph;
-        return attributes;
-    }
-
-    // Behind the last stroke, two above the baseline. Never behind an ellipsis.
-    void placeDot(double width, double height, double scale) {
-        bool shown = false;
-        if (wantsDot_ && !text_.empty()) {
-            typeset::LayoutConstraints constraints;
-            constraints.size = {width, height};
-            constraints.maximumNumberOfLines = label_->numberOfLines();
-            const auto layout = StringLayout::create(AttributedString(text_, attributes()), traitCollection(), constraints);
-            if (layout && !layout->lines().empty() && !layout->isTruncated()) {
-                // As the label puts it: in the middle, with the first baseline on a pixel
-                const double top = std::floor((height - std::ceil(layout->size().height * scale) / scale) / 2 * scale + .5) / scale;
-                const double first = layout->lines().front().baseline.y;
-                const auto &last = layout->lines().back();
-                const double baseline = top + snap(first, scale) - first + last.baseline.y;
-                const double x = snap(last.baseline.x + last.width + kDotRoom - kDot, scale);
-                const double y = snap(baseline - 2 - kDot / 2, scale), pixel = 1 / scale;
-                dot_->setFrame({x, y, kDot, kDot});
-                setCorner(*dot_, kDot / 2);
-                under_->setFrame({x - pixel, y - pixel, kDot + 2 * pixel, kDot + 2 * pixel});
-                setCorner(*under_, kDot / 2 + pixel);
-                shown = true;
-            }
-        }
-        dot_->setHidden(!shown);
-        under_->setHidden(!shown);
-    }
-
-    std::string text_;
-    double points_ = 0, line_ = 0;
-    FontWeight weight_ = FontWeight::Medium;
-    Color color_;
-    TextAlignment alignment_ = TextAlignment::Left;
-    bool wantsDot_ = false;
-    std::shared_ptr<SupportView> support_ = std::make_shared<SupportView>();
-    std::shared_ptr<Label> label_ = std::make_shared<Label>();
-    std::shared_ptr<View> under_ = std::make_shared<View>(), dot_ = std::make_shared<View>();
-};
-
-// A symbol in the middle of its box
-class Mark final : public View {
-public:
-    static std::shared_ptr<Mark> create(std::string_view name, double points, const Color &color = kInk) {
-        auto view = std::make_shared<Mark>();
-        view->setUserInteractionEnabled(false);
-        view->addSubview(view->support_);
-        view->addSubview(view->glyph_);
-        view->glyph_->setContentGravity(ipr::ContentGravity::Center);
-        view->glyph_->setTintColor(color);
-        view->show(name, points);
-        return view;
-    }
-    void show(std::string_view name, double points) {
-        glyph_->setImage(symbol(name, points));
-        setNeedsLayout();
-    }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        const auto &image = glyph_->image();
-        if (!image) return;
-        const double scale = scaleOf(*this);
-        const auto size = image->size(), box = bounds().size;
-        glyph_->setFrame({snap((box.width - size.width) / 2, scale), snap((box.height - size.height) / 2, scale), size.width, size.height});
-        support_->setFrame(bounds());
-        support_->follow(*glyph_);
-    }
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    std::shared_ptr<SupportView> support_ = std::make_shared<SupportView>();
-    std::shared_ptr<ImageView> glyph_ = std::make_shared<ImageView>();
-};
-
-// Where the keyboard is: a line of 2 around a gap of 2
-class FocusRing final : public View {
-public:
-    static constexpr double kGap = 2, kLine = 2, kOutset = kGap + kLine;
-    static std::shared_ptr<FocusRing> create() {
-        auto view = std::make_shared<FocusRing>();
-        view->setUserInteractionEnabled(false);
-        view->setHidden(true);
-        view->shape_->setFillColor({0, 0, 0, 0});
-        ipr::path::StrokeStyle stroke;
-        stroke.width = kLine;
-        view->shape_->setStroke(stroke);
-        view->layer()->addSublayer(view->shape_);
-        return view;
-    }
-    void around(ipr::Rect rect, double radius) {
-        radius_ = radius + kOutset;
-        setFrame({rect.origin.x - kOutset, rect.origin.y - kOutset, rect.size.width + 2 * kOutset, rect.size.height + 2 * kOutset});
-        setNeedsLayout();
-    }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        shape_->setFrame(bounds());
-        shape_->setStrokeColor(kPoint.components(traitCollection()));
-        const auto size = bounds().size;
-        shape_->setPath(ipr::Path::roundedRectangle({kLine / 2, kLine / 2, size.width - kLine, size.height - kLine}, radius_ - kLine / 2).data());
-    }
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    double radius_ = 0;
-    std::shared_ptr<ipr::ShapeLayer> shape_ = std::make_shared<ipr::ShapeLayer>();
-};
-
-// ---- Buttons ----
-
-// A real button that shows nothing at rest but its symbol or its word
-class QuietButton final : public Button, public PointerInteractionDelegate {
-public:
-    static std::shared_ptr<QuietButton> create(std::shared_ptr<View> face, double radius, std::function<void()> action) {
-        auto button = std::make_shared<QuietButton>();
-        button->fill_ = makeFill(kNothing, radius);
-        button->ring_ = FocusRing::create();
-        button->face_ = std::move(face);
-        button->radius_ = radius;
-        button->addSubview(button->fill_);
-        button->addSubview(button->ring_);
-        button->addSubview(button->face_);
-        button->setAction([action = std::move(action)](const auto &) { action(); });
-        button->addInteraction(std::make_shared<PointerInteraction>(button));
-        return button;
-    }
-    static std::shared_ptr<QuietButton> icon(std::string_view name, double points, std::function<void()> action) {
-        return create(Mark::create(name, points), kWord / 2, std::move(action));
-    }
-
-    void setFocused(bool focused) { ring_->setHidden(!focused); }
-    bool isFocused() const { return !ring_->isHidden(); }
-    void settle() {
-        hovered_ = false;
-        update(false);
-    }
-
-    std::shared_ptr<PointerRegion> regionForRequest(
-        PointerInteraction &, const PointerRegionRequest &, const std::shared_ptr<PointerRegion> &region
-    ) override {
-        return region;
-    }
-    void willEnterRegion(PointerInteraction &, const std::shared_ptr<PointerRegion> &, PointerInteractionAnimator &) override {
-        hovered_ = true;
-        update(true);
-    }
-    void willExitRegion(PointerInteraction &, const std::shared_ptr<PointerRegion> &, PointerInteractionAnimator &) override {
-        hovered_ = false;
-        update(true);
-    }
-
-protected:
-    void layoutSubviews() override {
-        Button::layoutSubviews();
-        fill_->setFrame(bounds());
-        ring_->around(bounds(), radius_);
-        const auto size = bounds().size;
-        const auto pressed = face_->transform();
-        face_->setTransform(ipr::Transform3D::identity);
-        face_->setFrame({0, 0, size.width, size.height});
-        face_->setTransform(pressed);
-    }
-
-    void stateDidChange() override {
-        Button::stateDidChange();
-        if (pressed_ == isHighlighted()) return;
-        pressed_ = isHighlighted();
-        // Contact is immediate and only the symbol gives way
-        const double scale = pressed_ ? .975 : 1;
-        const auto change = [&] { face_->setTransform(ipr::Transform3D::scale(scale, scale)); };
-        if (pressed_) View::performWithoutAnimation(change);
-        else View::animateSpring(.16, 0, 0, 0, {AnimationCurve::EaseOut, 1, false, false, false, true}, change);
-        update(false);
-    }
-
-private:
-    void update(bool animated) {
-        ease(hovered_ ? kPointerIn : kPointerOut, animated,
-             [&] { fill_->setBackgroundColor(pressed_ ? kPress : hovered_ ? kHover : kNothing); });
-    }
-
-    std::shared_ptr<View> fill_, face_;
-    std::shared_ptr<FocusRing> ring_;
-    double radius_ = 0;
-    bool hovered_ = false, pressed_ = false;
-};
+constexpr double kMost = 640;       // of the sheet, on a screen that has the room
+constexpr double kInner = kStartWidth - 2 * kStartPad;
+constexpr double kPageRoom = 6;     // the page passes this far below the heading
+constexpr double kSearchTop = 24;   // results need no heading
+constexpr double kTileIcon = 46, kRowIcon = 32, kWordHeight = 32;
+constexpr double kEnter = .16, kLeave = .11, kRise = 6;
 
 // ---- The page ----
-
-enum class Section { Task, Pinned, All, Found, Agent };
 
 struct Item {
     std::string key; // section and id: the same app is pinned and in the list
@@ -465,155 +51,132 @@ Item makeItem(Section section, Entry entry) {
     return {std::move(key), section, std::move(entry)};
 }
 
-struct Look {
-    bool chosen = false, hovered = false, pressed = false, focused = false;
-    bool operator==(const Look &) const = default;
-};
-
-// A tile (icon above its name) or a row (icon, name, value, and one button for everything else)
-class AppCell final : public CollectionViewCell {
+// An app above its name
+class TileCell final : public CollectionViewCell {
 public:
-    static std::shared_ptr<AppCell> create(bool tile) {
-        auto cell = std::make_shared<AppCell>();
-        cell->tile_ = tile;
-        auto &content = *cell->contentView();
-        cell->fill_ = makeFill(kNothing, 12);
-        cell->ring_ = FocusRing::create();
-        cell->icon_ = std::make_shared<ImageView>();
-        cell->icon_->setUserInteractionEnabled(false);
-        cell->icon_->setContentGravity(ipr::ContentGravity::ResizeAspect);
-        cell->letter_ = Ink::create(tile ? 20 : 14, tile ? 26 : 20, kInk, 1, TextAlignment::Center);
-        cell->mark_ = Mark::create("message.fill", 18);
-        for (const auto &view : std::initializer_list<std::shared_ptr<View>>{cell->fill_, cell->ring_, cell->icon_, cell->letter_, cell->mark_})
-            content.addSubview(view);
-        const ipr::Rect icon = tile ? ipr::Rect{kHit, 8, 32, 32} : ipr::Rect{kHit, 14, 20, 20};
-        for (const auto &view : std::initializer_list<std::shared_ptr<View>>{cell->icon_, cell->letter_, cell->mark_}) view->setFrame(icon);
-        if (tile) {
-            cell->name_ = Ink::create(14, 20, kInk, 2);
-            content.addSubview(cell->name_);
-            cell->name_->setFrame({kHit, 44, kNameWidth, 40});
-        } else {
-            cell->name_ = Ink::create(15, 22, kInk);
-            cell->value_ = Ink::create(14, 20, kSub, 1, TextAlignment::Right);
-            content.addSubview(cell->name_);
-            content.addSubview(cell->value_);
-            cell->more_ = QuietButton::icon("ellipsis", 18, [cell = std::weak_ptr(cell)] {
-                if (const auto self = cell.lock(); self && self->onMore) self->onMore();
-            });
-            content.addSubview(cell->more_);
-            cell->more_->setFrame({kRowWidth - kWord + 2, (kRow - kWord) / 2, kWord, kWord});
-        }
-        cell->look_ = Look{true, true, true, true}; // unlike any, so that the first one is drawn
-        return cell;
-    }
-
     std::function<void()> onMore;
 
     void show(const Item &item, std::shared_ptr<const Image> icon) {
-        const bool app = item.isApp(), sentence = item.section == Section::Found && !app;
-        icon_->setHidden(!icon);
-        letter_->setHidden(!app || icon);
-        if (app && !icon) letter_->set(firstLetter(item.entry.title), FontWeight::Semibold);
+        prepare();
+        letter_->setHidden(bool(icon));
+        if (!icon) letter_->setText(firstLetter(item.entry.title));
         icon_->setImage(std::move(icon));
-        mark_->setHidden(app || sentence);
-        title_ = item.entry.title;
-        dots_ = app;
-        opens_ = app;
-        if (!tile_) {
-            const bool hasValue = item.section == Section::Task && !item.entry.detail.empty();
-            value_->setHidden(!hasValue);
-            const double x = sentence ? kHit : kName - kRowX, end = kRowWidth - kHit;
-            double width = (app ? kRowWidth - kWord - 4 : end) - x;
-            if (hasValue) {
-                value_->set(item.entry.detail);
-                const double value = std::min(140.0, std::ceil(value_->width()) + 2);
-                value_->setFrame({end - value, 0, value, kRow});
-                width = end - value - 16 - x;
-            }
-            name_->setFrame({x, 0, width - kDotRoom, kRow});
-        }
-        apply(look_, false, true);
+        name_->setText(item.entry.title);
     }
-
-    void apply(Look look, bool animated, bool always = false) {
-        if (look == look_ && !always) return;
-        const bool leaves = look_.hovered && !look.hovered;
-        look_ = look;
-        name_->set(title_, look.chosen ? FontWeight::Semibold : FontWeight::Medium, look.chosen && dots_);
-        if (more_) more_->setHidden(!opens_ || !look.chosen);
-        if (tile_) {
-            const double height = 44 + (name_->height(kNameWidth) > 24 ? 40 : 20) + 6;
-            View::performWithoutAnimation([&] { fill_->setFrame({0, 0, kTileWidth, height}); });
-        } else {
-            fill_->setFrame({0, 0, kRowWidth, kRow});
-        }
-        ring_->around(frameOf(*fill_), 12);
-        ring_->setHidden(!look.focused);
-        ease(leaves ? kPointerOut : kPointerIn, animated, [&] {
-            fill_->setBackgroundColor(look.chosen ? (look.pressed ? kChosenPress : look.hovered ? kChosenHover : kChosen)
-                                      : look.pressed ? kPress : look.hovered ? kHover : kNothing);
-        });
-    }
-
-    void setHighlighted(bool highlighted) override {
-        CollectionViewCell::setHighlighted(highlighted);
-        auto look = look_;
-        look.pressed = highlighted;
-        apply(look, false);
-    }
-    const Look &look() const { return look_; }
-    const std::shared_ptr<QuietButton> &more() const { return more_; }
+    void setMore(bool shown) { more_->setHidden(!shown); }
 
 private:
-    static constexpr double kNameWidth = kTileWidth - kHit - 2 - kDotRoom;
-    bool tile_ = false, dots_ = false, opens_ = false;
-    std::string title_;
-    Look look_;
-    std::shared_ptr<View> fill_;
-    std::shared_ptr<FocusRing> ring_;
-    std::shared_ptr<ImageView> icon_;
-    std::shared_ptr<Mark> mark_;
-    std::shared_ptr<Ink> letter_, name_, value_;
-    std::shared_ptr<QuietButton> more_;
+    void prepare() {
+        if (icon_->superview()) return;
+        auto &content = *contentView();
+        const double middle = std::round(kAppTile / 2);
+        put(content, icon_, {middle - kTileIcon / 2, 7, kTileIcon, kTileIcon});
+        icon_->setUserInteractionEnabled(false);
+        icon_->setContentGravity(ipr::ContentGravity::ResizeAspect);
+        put(content, letter_, menus::frameOf(*icon_));
+        put(content, name_, {2, 67, kAppTile - 4, 17});
+        more_ = put(content, PanelButton::round("ellipsis", 24, 12, [this] { if (onMore) onMore(); }), {kAppTile - 25, 0, 24, 24});
+        more_->setHidden(true);
+        setBackgroundConfiguration(BackgroundConfiguration::clear());
+    }
+
+    std::shared_ptr<ImageView> icon_ = std::make_shared<ImageView>();
+    std::shared_ptr<Label> letter_ = makeLabel(24, FontWeight::Semibold, tone::ink(), TextAlignment::Center),
+                           name_ = makeLabel(13, FontWeight::Medium, tone::ink(), TextAlignment::Center);
+    std::shared_ptr<PanelButton> more_;
+};
+
+// An app that was found, the agent, or what the agent is doing
+class RowCell final : public CollectionViewCell {
+public:
+    std::function<void()> onMore, onOpen;
+
+    void show(const Item &item, std::shared_ptr<const Image> icon) {
+        prepare();
+        const bool task = item.section == Section::Task, app = item.isApp();
+        const bool sentence = item.section == Section::Found && !app;
+        letter_->setHidden(!app || icon);
+        if (app && !icon) letter_->setText(firstLetter(item.entry.title));
+        icon_->setHidden(!icon);
+        icon_->setImage(std::move(icon));
+        const bool running = task && item.entry.running;
+        mark_->setHidden(app || sentence || running);
+        mark_->show(task ? "checkmark.circle.fill" : "message");
+        mark_->setFrame(task ? ipr::Rect{4, 17, 20, 20} : ipr::Rect{8, 10, kRowIcon, kRowIcon});
+        if (running != spinner_->isAnimating()) running ? spinner_->startAnimating() : spinner_->stopAnimating();
+        open_->setHidden(!task);
+        open_->setTitle(std::string(running ? "보기" : "열기"));
+        const double x = sentence ? 16 : task ? 40 : 52, width = kInner - x - (task ? 76 : app ? 44 : 8);
+        const bool detailed = !item.entry.detail.empty() && item.section != Section::Agent;
+        title_->setText(item.entry.title);
+        title_->setFrame({x, detailed ? (task ? 7. : 6.) : 16., width, 20});
+        detail_->setHidden(!detailed);
+        detail_->setText(item.entry.detail);
+        detail_->setFrame({x, task ? 28. : 27., width, 17});
+    }
+    void setMore(bool shown) { more_->setHidden(!shown); }
+
+private:
+    void prepare() {
+        if (icon_->superview()) return;
+        auto &content = *contentView();
+        put(content, icon_, {8, 10, kRowIcon, kRowIcon});
+        icon_->setUserInteractionEnabled(false);
+        icon_->setContentGravity(ipr::ContentGravity::ResizeAspect);
+        put(content, letter_, menus::frameOf(*icon_));
+        content.addSubview(mark_);
+        put(content, spinner_, {4, 17, 20, 20});
+        spinner_->setColor(tone::ink());
+        spinner_->setHidesWhenStopped(true);
+        spinner_->stopAnimating();
+        content.addSubview(title_);
+        content.addSubview(detail_);
+        open_ = put(content, PanelButton::create({.title = "보기", .symbol = {}}, [this] { if (onOpen) onOpen(); }), {kInner - 60, 10, 60, 32});
+        more_ = put(content, PanelButton::round("ellipsis", 32, 15, [this] { if (onMore) onMore(); }, PanelButton::Look::Plain),
+                    {kInner - 42, 10, 32, 32});
+        more_->setHidden(true);
+        setBackgroundConfiguration(BackgroundConfiguration::clear());
+    }
+
+    std::shared_ptr<ImageView> icon_ = std::make_shared<ImageView>();
+    std::shared_ptr<SymbolView> mark_ = SymbolView::create({}, 18);
+    std::shared_ptr<ActivityIndicatorView> spinner_ = std::make_shared<ActivityIndicatorView>(ActivityIndicatorViewStyle::Medium);
+    std::shared_ptr<Label> letter_ = makeLabel(16, FontWeight::Semibold, tone::ink(), TextAlignment::Center),
+                           title_ = makeLabel(15, FontWeight::Medium), detail_ = makeLabel(13, FontWeight::Medium, tone::sub());
+    std::shared_ptr<PanelButton> open_, more_;
 };
 
 class Heading final : public CollectionReusableView {
 public:
     void set(const std::string &text) {
-        if (!title_->superview()) addSubview(title_);
-        title_->set(text, FontWeight::Semibold);
-    }
-
-protected:
-    void layoutSubviews() override {
-        CollectionReusableView::layoutSubviews();
-        title_->setFrame({kHit, 0, bounds().size.width - 2 * kHit, bounds().size.height});
+        if (!title_->superview()) put(*this, title_, {0, 0, 300, 20});
+        title_->setText(text);
     }
 
 private:
-    std::shared_ptr<Ink> title_ = Ink::create(18, 26, kInk);
+    std::shared_ptr<Label> title_ = makeLabel(15, FontWeight::Semibold);
 };
 
-// One collection view that scrolls: the agent's work, the pinned apps and all apps, or what was found. Entries keep
-// ids, never borrowed DesktopApp pointers, which the service invalidates on each rescan.
+// One collection view that scrolls. Entries keep ids, never borrowed DesktopApp pointers, which the service invalidates
+// on each rescan. What is chosen lies on one white pill behind the cells.
 class AppPage final : public CollectionViewDelegate, public PointerInteractionDelegate {
 public:
     enum class By { Program, Keyboard, Pointer };
     using Source = CollectionViewDiffableDataSource<int, std::string>;
 
-    static std::shared_ptr<AppPage> create(ShellContext &context, IconCache &icons) {
-        auto page = std::make_shared<AppPage>(context, icons);
+    static std::shared_ptr<AppPage> create(IconCache &icons) {
+        auto page = std::make_shared<AppPage>(icons);
         auto &grid = *page->grid;
         const std::weak_ptr<AppPage> weak = page;
-        grid.registerCell("tile", [] { return AppCell::create(true); });
-        grid.registerCell("row", [] { return AppCell::create(false); });
+        grid.registerCellClass<TileCell>("tile");
+        grid.registerCellClass<RowCell>("row");
         grid.registerSupplementaryViewClass<Heading>("title", "title");
         CollectionViewCompositionalLayoutConfiguration configuration;
         configuration.contentInsetsReference = ContentInsetsReference::None;
         grid.setCollectionViewLayout(std::make_shared<CollectionViewCompositionalLayout>(
             [weak](size_t index, const CollectionLayoutEnvironment &) {
                 const auto self = weak.lock();
-                return section(self && index < self->sections_.size() ? self->sections_[index] : Section::All);
+                return section(self && index < self->groups_.size() ? self->groups_[index].section : Section::All);
             },
             configuration
         ));
@@ -621,28 +184,34 @@ public:
             const auto self = weak.lock();
             return self ? self->cell(view, path, key) : std::shared_ptr<CollectionViewCell>();
         });
-        page->source_->setSupplementaryViewProvider([weak](CollectionView &view, const std::string &kind, const IndexPath &path) {
+        page->source_->setSupplementaryViewProvider([](CollectionView &view, const std::string &kind, const IndexPath &path) {
             auto heading = std::static_pointer_cast<Heading>(view.dequeueReusableSupplementaryView(kind, "title", path));
-            if (const auto self = weak.lock(); self && path.section < self->sections_.size())
-                heading->set(self->sections_[path.section] == Section::Pinned ? "고정한 앱" : "모든 앱");
+            heading->set("에이전트 작업");
             return heading;
         });
         grid.setDelegate(page);
-        grid.addInteraction(std::make_shared<PointerInteraction>(page));
+        auto pointer = std::make_shared<PointerInteraction>(page);
+        pointer->setPausesPointerUpdatesWhilePanning(false);
+        grid.addInteraction(pointer);
         // The right button opens an app as a small window, so no menu may take it
         page->secondary_->setButtonMaskRequired(EventButtonMask::Secondary);
         page->secondary_->addTarget(page, &AppPage::secondaryClicked);
         grid.addGestureRecognizer(page->secondary_);
         grid.setClipsToBounds(true);
-        grid.setContentInset({kPageInset, 0, 0, 0});
+        grid.setContentInset({kPageRoom, 0, 0, 0});
         grid.setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
         grid.setShowsHorizontalScrollIndicator(false);
+        grid.setAlwaysBounceVertical(false);
         grid.setDelaysContentTouches(false);
-        grid.topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
+        grid.topEdgeEffect().setHidden(true);
+        auto track = std::make_shared<View>();
+        track->setUserInteractionEnabled(false);
+        track->addSubview(page->pill_);
+        grid.setBackgroundView(track);
         return page;
     }
 
-    AppPage(ShellContext &context, IconCache &icons) : apps_(context.services.apps), icons_(icons) {}
+    explicit AppPage(IconCache &icons) : icons_(icons) {}
 
     std::shared_ptr<CollectionView> grid = std::make_shared<CollectionView>(
         std::make_shared<CollectionViewCompositionalLayout>(section(Section::All)));
@@ -650,21 +219,24 @@ public:
     std::vector<Item> items;
     std::optional<size_t> chosen;
 
+    const std::vector<StartGroup> &groups() const { return groups_; }
+
     // `again` draws what stays anew: names, icons and pins may have changed
     void load(std::vector<Item> next, bool again) {
         items = std::move(next);
         index_.clear();
-        sections_.clear();
+        groups_.clear();
         chosen.reset();
         hovered_.reset();
         Source::Snapshot snapshot;
         for (size_t i = 0; i < items.size(); ++i) {
             const auto &item = items[i];
             index_[item.key] = i;
-            if (sections_.empty() || sections_.back() != item.section) {
-                sections_.push_back(item.section);
+            if (groups_.empty() || groups_.back().section != item.section) {
+                groups_.push_back({item.section, 0});
                 snapshot.appendSections({int(item.section)});
             }
+            ++groups_.back().count;
             snapshot.appendItems({item.key});
         }
         if (again) source_->applySnapshotUsingReloadData(snapshot);
@@ -675,19 +247,18 @@ public:
     void choose(std::optional<size_t> index, By by) {
         if (index && *index >= items.size()) index.reset();
         chosen = index;
-        byKeyboard_ = by == By::Keyboard;
         if (by != By::Pointer) {
             hovered_.reset();
             if (index) reveal(*index);
         }
-        refresh(by == By::Pointer);
+        refresh();
         if (onChosen) onChosen(chosen.value_or(items.size()));
     }
 
     // The keyboard is on something beside the page
     void setElsewhere(bool elsewhere) {
         elsewhere_ = elsewhere;
-        refresh(false);
+        refresh();
     }
 
     std::optional<size_t> first(Section section) const {
@@ -700,148 +271,97 @@ public:
         return found == index_.end() ? std::nullopt : std::optional(found->second);
     }
 
-    // To where a section begins, as far as the page goes
-    void scrollTo(Section section) {
-        const auto index = first(section);
-        scroll(index ? rect(*index).origin.y - headOf(section) - kPageInset : -kPageInset);
+    void scroll(double y) {
+        const double least = grid->minimumContentOffset().y;
+        grid->setContentOffset({0, std::clamp(y, least, std::max(least, grid->maximumContentOffset().y))});
+        grid->layoutIfNeeded();
+        placePill();
     }
-    void scrollToTop() { scroll(-kPageInset); }
-
-    // Through tiles in the column and through rows one by one
-    std::optional<size_t> step(size_t from, Direction direction) const {
-        if (from >= items.size()) return {};
-        if (direction == Direction::Left) return from > 0 ? std::optional(from - 1) : std::nullopt;
-        if (direction == Direction::Right) return from + 1 < items.size() ? std::optional(from + 1) : std::nullopt;
-        const auto here = place(from);
-        const bool down = direction == Direction::Down;
-        // The first of the next line, or the last of the one before
-        size_t to = from;
-        while (true) {
-            if (down ? to + 1 == items.size() : to == 0) return {};
-            to += down ? 1 : -1;
-            const auto there = place(to);
-            if (there.section == here.section && there.line == here.line) continue;
-            for (size_t next = to;; next += down ? 1 : -1) { // to the column, as far as the line goes
-                const auto at = place(next);
-                if (at.section != there.section || at.line != there.line) return to;
-                to = next;
-                if (at.column == here.column || (down ? next + 1 == items.size() : next == 0)) return to;
-                if (!down && at.column < here.column) return to;
-            }
-        }
-    }
+    void scrollToTop() { scroll(-kPageRoom); }
 
     ipr::Rect rect(size_t index) const {
-        double y = 0;
-        for (const Section section : sections_) {
-            const auto begin = *first(section);
-            const size_t count = size_t(std::count_if(items.begin(), items.end(), [&](const auto &item) { return item.section == section; }));
-            y += headOf(section);
-            if (section == items[index].section) {
-                const size_t at = index - begin;
-                if (section == Section::Pinned)
-                    return {kRowX + double(at % kColumns) * (kTileWidth + kTileGap), y + double(at / kColumns) * (kTileHeight + kTileGap), kTileWidth, kTileHeight};
-                return {kRowX, y + double(at) * kRow, kRowWidth, kRow};
-            }
-            y += section == Section::Pinned ? double((count + kColumns - 1) / kColumns) * (kTileHeight + kTileGap) - kTileGap : double(count) * kRow;
-            y += section == Section::Found ? 0 : kGroup;
-        }
-        return {};
+        const auto at = startItem(groups_, index);
+        return {at.x, at.y, at.width, at.height};
     }
 
-    double contentHeight() const {
-        if (items.empty()) return 0;
-        const auto last = rect(items.size() - 1);
-        return last.origin.y + last.size.height;
-    }
-
-    std::shared_ptr<AppCell> cellAt(size_t index) const {
-        if (index >= items.size()) return {};
-        const auto path = source_->indexPathForItemIdentifier(items[index].key);
-        return path ? std::dynamic_pointer_cast<AppCell>(grid->cellForItemAtIndexPath(*path)) : nullptr;
+    void placePill() {
+        const bool shown = chosen && *chosen < items.size() && !elsewhere_ && canOpen(*chosen);
+        pill_->setHidden(!shown);
+        if (!shown) return;
+        auto frame = rect(*chosen);
+        frame.origin.y -= grid->contentOffset().y;
+        if (columnsOf(items[*chosen].section) > 1) frame = {frame.origin.x + frame.size.width / 2 - 33, frame.origin.y - 3, 66, 66};
+        menus::placePill(*pill_, frame);
     }
 
     void reset() {
         hovered_.reset();
         filter_.reset();
-        elsewhere_ = byKeyboard_ = false;
+        elsewhere_ = false;
+        pill_->forceUnliftWithoutAnimations();
     }
 
 private:
-    struct Place {
-        Section section;
-        size_t line, column;
-    };
-    Place place(size_t index) const {
-        const auto section = items[index].section;
-        const size_t at = index - *first(section);
-        return section == Section::Pinned ? Place{section, at / kColumns, at % kColumns} : Place{section, at, 0};
-    }
-
-    static double headOf(Section section) {
-        return section == Section::Pinned || section == Section::All ? kTitle : section == Section::Agent ? kAgentGap : 0;
-    }
-
     static std::shared_ptr<CollectionLayoutSection> section(Section kind) {
         using Dimension = CollectionLayoutDimension;
-        const bool tiles = kind == Section::Pinned;
-        const auto height = Dimension::absolute(tiles ? kTileHeight : kRow);
-        const auto item = CollectionLayoutItem::make({tiles ? Dimension::absolute(kTileWidth) : Dimension::fractionalWidth(1), height});
-        const auto group = CollectionLayoutGroup::horizontal({Dimension::fractionalWidth(1), height}, item, tiles ? kColumns : 1);
-        if (tiles) group->setInterItemSpacing(CollectionLayoutSpacing::fixed(kTileGap));
+        const bool tiles = columnsOf(kind) > 1;
+        const auto height = Dimension::absolute(tiles ? kAppTileHeight : kStartRow);
+        const auto item = CollectionLayoutItem::make({tiles ? Dimension::absolute(kAppTile) : Dimension::fractionalWidth(1), height});
+        const auto group = CollectionLayoutGroup::horizontal({Dimension::fractionalWidth(1), height}, item, columnsOf(kind));
         const auto section = CollectionLayoutSection::make(group);
-        section->setInterGroupSpacing(tiles ? kTileGap : 0);
-        section->setContentInsets({kind == Section::Agent ? kAgentGap : 0, kRowX,
-                                   kind == Section::Pinned || kind == Section::Task ? kGroup : 0, kRowX});
-        if (kind == Section::Pinned || kind == Section::All)
+        section->setContentInsets({0, kStartPad, tiles ? kStartSectionGap : 0, kStartPad});
+        if (kind == Section::Task)
             section->setBoundarySupplementaryItems({CollectionLayoutBoundarySupplementaryItem::make(
-                {Dimension::fractionalWidth(1), Dimension::absolute(kTitle)}, "title", RectAlignment::Top)});
+                {Dimension::fractionalWidth(1), Dimension::absolute(kStartSectionTitle)}, "title", RectAlignment::Top)});
         return section;
     }
 
     std::shared_ptr<CollectionViewCell> cell(CollectionView &view, const IndexPath &path, const std::string &key) {
         const auto index = find(key);
-        const bool tile = index && items[*index].section == Section::Pinned;
-        auto cell = view.dequeueReusableCell<AppCell>(tile ? "tile" : "row", path);
-        if (!index) return cell;
-        const auto &item = items[*index];
-        cell->show(item, item.isApp() ? icons_.app(item.entry.id, tile ? 32 : 20, scaleOf(view)) : nullptr);
-        cell->onMore = [weak = std::weak_ptr(std::static_pointer_cast<AppPage>(view.delegate())), key] {
-            if (const auto self = weak.lock())
-                if (const auto at = self->find(key)) self->onMore(*at);
+        const auto run = [weak = std::weak_ptr(std::static_pointer_cast<AppPage>(view.delegate())), key](auto AppPage::*what) {
+            return [weak, key, what] {
+                if (const auto self = weak.lock())
+                    if (const auto at = self->find(key)) (self.get()->*what)(*at);
+            };
         };
-        cell->apply(lookOf(*index), false);
+        const auto fill = [&](auto cell, double points) {
+            if (!index) return;
+            const auto &item = items[*index];
+            cell->show(item, item.isApp() ? icons_.app(item.entry.id, points, scaleOf(view)) : nullptr);
+            cell->onMore = run(&AppPage::onMore);
+            cell->setMore(showsMore(*index));
+        };
+        if (index && columnsOf(items[*index].section) > 1) {
+            auto cell = view.dequeueReusableCell<TileCell>("tile", path);
+            fill(cell, kTileIcon);
+            return cell;
+        }
+        auto cell = view.dequeueReusableCell<RowCell>("row", path);
+        fill(cell, kRowIcon);
+        cell->onOpen = run(&AppPage::onOpen);
         return cell;
     }
 
-    Look lookOf(size_t index) const {
-        const bool isChosen = chosen == index;
-        return {.chosen = isChosen && !elsewhere_, .hovered = hovered_ == index, .focused = isChosen && byKeyboard_ && !elsewhere_};
+    // Beside a row that is chosen, and on a tile only under the pointer
+    bool showsMore(size_t index) const {
+        return items[index].isApp() && (columnsOf(items[index].section) > 1 ? hovered_ == index : chosen == index);
     }
 
-    void refresh(bool animated) {
+    void refresh() {
+        placePill();
         for (const auto &path : grid->indexPathsForVisibleItems()) {
             const auto key = source_->itemIdentifierForIndexPath(path);
             const auto index = key ? find(*key) : std::nullopt;
-            const auto cell = std::dynamic_pointer_cast<AppCell>(grid->cellForItemAtIndexPath(path));
-            if (!cell || !index) continue;
-            auto look = lookOf(*index);
-            look.pressed = cell->isHighlighted();
-            cell->apply(look, animated);
+            const auto cell = index ? grid->cellForItemAtIndexPath(path) : nullptr;
+            if (const auto tile = std::dynamic_pointer_cast<TileCell>(cell)) tile->setMore(showsMore(*index));
+            else if (const auto row = std::dynamic_pointer_cast<RowCell>(cell)) row->setMore(showsMore(*index));
         }
     }
 
-    void scroll(double y) {
-        grid->setContentOffset({0, std::clamp(y, grid->minimumContentOffset().y, std::max(grid->minimumContentOffset().y, grid->maximumContentOffset().y))});
-        grid->layoutIfNeeded();
-    }
-
-    // No further than it takes, and with the title of the section when it is the first line of it
+    // No further than it takes
     void reveal(size_t index) {
         const auto frame = rect(index);
-        const auto section = items[index].section;
-        const double top = frame.origin.y - (place(index).line == 0 ? headOf(section) : 0) - kPageInset;
-        const double bottom = frame.origin.y + frame.size.height + FocusRing::kOutset - grid->bounds().size.height;
+        const double top = frame.origin.y - kPageRoom, bottom = frame.origin.y + frame.size.height - grid->bounds().size.height;
         const double y = grid->contentOffset().y;
         if (y > top) scroll(top);
         else if (y < bottom) scroll(bottom);
@@ -849,23 +369,20 @@ private:
 
     bool canOpen(size_t index) const { return index < items.size() && (items[index].isApp() || items[index].section != Section::Found); }
 
-    std::optional<size_t> indexAt(ipr::Point point) const {
-        const auto path = grid->indexPathForItemAtPoint(point);
-        const auto key = path ? source_->itemIdentifierForIndexPath(*path) : std::nullopt;
+    std::optional<size_t> indexAt(const IndexPath &path) const {
+        const auto key = source_->itemIdentifierForIndexPath(path);
         const auto index = key ? find(*key) : std::nullopt;
         return index && canOpen(*index) ? index : std::nullopt;
     }
-
-    bool shouldHighlightItemAtIndexPath(CollectionView &, const IndexPath &path) override {
-        const auto key = source_->itemIdentifierForIndexPath(path);
-        const auto index = key ? find(*key) : std::nullopt;
-        return index && canOpen(*index);
+    std::optional<size_t> indexAt(ipr::Point point) const {
+        const auto path = grid->indexPathForItemAtPoint(point);
+        return path ? indexAt(*path) : std::nullopt;
     }
+
+    bool shouldHighlightItemAtIndexPath(CollectionView &, const IndexPath &path) override { return indexAt(path).has_value(); }
     bool implementsPrimaryAction() const override { return true; }
     void performPrimaryActionForItemAtIndexPath(CollectionView &, const IndexPath &path) override {
-        const auto key = source_->itemIdentifierForIndexPath(path);
-        const auto index = key ? find(*key) : std::nullopt;
-        if (index && canOpen(*index)) onOpen(*index);
+        if (const auto index = indexAt(path)) onOpen(*index);
     }
 
     void secondaryClicked() {
@@ -892,23 +409,20 @@ private:
     void willExitRegion(PointerInteraction &, const std::shared_ptr<PointerRegion> &region, PointerInteractionAnimator &) override {
         if (!hovered_ || (*hovered_ < items.size() && items[*hovered_].key != region->identifier())) return;
         hovered_.reset();
-        refresh(true);
+        refresh();
     }
 
-    void scrollViewDidScroll(ScrollView &view) override {
-        // Only while something passes below the field
-        view.topEdgeEffect().setHidden(view.contentOffset().y <= view.minimumContentOffset().y + .5);
-    }
+    void scrollViewDidScroll(ScrollView &) override { placePill(); }
 
-    os_services::DesktopAppsService *apps_;
     IconCache &icons_;
     std::shared_ptr<Source> source_;
+    std::shared_ptr<LiquidLensView> pill_ = makePill();
     std::shared_ptr<TapGestureRecognizer> secondary_ = std::make_shared<TapGestureRecognizer>();
     std::map<std::string, size_t> index_;
-    std::vector<Section> sections_;
+    std::vector<StartGroup> groups_;
     HoverFilter filter_;
     std::optional<size_t> hovered_;
-    bool byKeyboard_ = false, elsewhere_ = false;
+    bool elsewhere_ = false;
 };
 
 // The menu of the button behind a row's name. It comes out of a point, by the pointer and by the keyboard.
@@ -931,50 +445,6 @@ public:
     }
 };
 
-// What is behind the strokes of a text field: it follows the field's own labels, wherever it scrolled them to
-class FieldSupport final : public View {
-public:
-    explicit FieldSupport(std::shared_ptr<LinuxTextField> field) : field_(std::move(field)) {
-        setUserInteractionEnabled(false);
-        setClipsToBounds(true);
-    }
-
-protected:
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        field_->layoutIfNeeded();
-        size_t used = 0;
-        visit(*field_, {0, 0}, used);
-        for (; used < supports_.size(); ++used) supports_[used]->setHidden(true);
-    }
-    void traitCollectionDidChange(const TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout();
-    }
-
-private:
-    void visit(View &view, ipr::Point origin, size_t &used) {
-        for (const auto &child : view.allSubviews()) {
-            if (child->isHidden()) continue;
-            if (const auto label = std::dynamic_pointer_cast<Label>(child)) {
-                if (used == supports_.size()) {
-                    supports_.push_back(std::make_shared<SupportView>());
-                    addSubview(supports_.back());
-                }
-                supports_[used]->setHidden(false);
-                supports_[used]->setFrame(bounds());
-                supports_[used++]->follow(*label, origin);
-            } else {
-                const auto at = frameOf(*child).origin;
-                visit(*child, {origin.x + at.x, origin.y + at.y}, used);
-            }
-        }
-    }
-
-    std::shared_ptr<LinuxTextField> field_;
-    std::vector<std::shared_ptr<SupportView>> supports_;
-};
-
 // The pin that stands for an app: a window class may name one too
 std::optional<std::string> pinOf(const os_services::DesktopAppsService &apps, const std::string &id) {
     for (const auto &pin : apps.pinnedIds()) {
@@ -985,18 +455,14 @@ std::optional<std::string> pinOf(const os_services::DesktopAppsService &apps, co
     return {};
 }
 
-std::vector<Item> browse(const os_services::DesktopAppsService *apps, const std::optional<Entry> &task) {
+std::vector<Item> pinned(const os_services::DesktopAppsService &apps) {
     std::vector<Item> items;
-    if (task) items.push_back(makeItem(Section::Task, *task));
-    if (!apps) return items;
-    // Only what is pinned: with nothing there the title goes too
     std::unordered_set<std::string> seen;
-    for (const auto &id : apps->pinnedIds()) {
-        const auto *app = apps->byId(id);
-        if (!app || app->noDisplay) app = apps->forWindowClass(id);
+    for (const auto &id : apps.pinnedIds()) {
+        const auto *app = apps.byId(id);
+        if (!app || app->noDisplay) app = apps.forWindowClass(id);
         if (app && !app->noDisplay && seen.insert(app->id).second) items.push_back(makeItem(Section::Pinned, appEntry(*app)));
     }
-    for (const auto *app : apps->apps()) items.push_back(makeItem(Section::All, appEntry(*app)));
     return items;
 }
 
@@ -1015,75 +481,63 @@ std::vector<Item> search(std::string_view query, const os_services::DesktopAppsS
 } // namespace
 
 struct StartMenuPanel::Impl {
-    explicit Impl(ShellContext &context)
-        : context_(context), icons_(context), light_(context.isLight()), deadline_(context.app.loop(), [this] { hideNow(); }) {}
+    explicit Impl(ShellContext &context) : context_(context), icons_(context), light_(context.isLight()) {}
     ~Impl() { *alive_ = false; }
+
+    enum class Shown { Pinned, All, Search };
 
     ShellContext &context_;
     IconCache icons_;
-    bool light_, visible_ = false, searching_ = false;
+    bool light_, visible_ = false;
+    Shown view_ = Shown::Pinned;
+    bool all_ = false;    // the button at the top went to all apps
     bool picked_ = false; // the user chose an app, which stays chosen while more is typed
     unsigned generation_ = 0;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     std::string query_;
-    std::optional<Entry> task_;
-    std::shared_ptr<VisualEffectView> glass_;
-    std::shared_ptr<View> body_, anchor_;
+    std::vector<Entry> tasks_;
+    Glass glass_;
+    std::shared_ptr<View> body_, anchor_, wordsView_;
+    std::shared_ptr<Label> heading_;
     std::shared_ptr<LinuxTextField> field_;
-    std::shared_ptr<FieldSupport> support_;
     std::shared_ptr<AppPage> page_;
-    std::shared_ptr<QuietButton> clear_;
-    std::vector<std::shared_ptr<QuietButton>> system_;
+    std::shared_ptr<PanelButton> turn_, clear_;
+    std::vector<std::shared_ptr<PanelButton>> system_;
     struct Word {
-        std::shared_ptr<QuietButton> button;
+        std::shared_ptr<PanelButton> button;
         std::function<void()> action;
     };
     std::vector<Word> words_;
     std::optional<size_t> word_;
     std::string wordsOf_;
-    std::shared_ptr<View> wordsView_;
     std::shared_ptr<MoreMenu> menu_;
     std::shared_ptr<MenuEnd> menuEnd_ = std::make_shared<MenuEnd>();
+    // Made when the menu first opens, not before
     std::unique_ptr<PanelSurface> surface_;
-    wayland::Timer deadline_;
+    std::unique_ptr<wayland::Timer> deadline_;
     Connections connections_;
 
     bool visible() const { return visible_ && surface_ && surface_->isPresented(); }
+    bool searching() const { return view_ == Shown::Search; }
 
-    // Beside the start of the bar, wherever that is, and never taller than the screen has room for
+    // Above the start of the bar, wherever that is. The surface has room for the tallest sheet the screen does.
     wayland::LayerConfig placement() const {
         using namespace wayland;
         const auto *system = context_.services.system;
         const auto prefs = system ? system->barPrefs() : os_services::BarPrefs{};
-        const bool side = prefs.edge == "left" || prefs.edge == "right";
-        double height = kHeight;
-        if (const auto outputs = context_.app.outputs(); !outputs.empty()) {
-            const OutputInfo *output = &outputs.front();
-            if (const auto *hypr = context_.services.hypr)
-                for (const auto &monitor : hypr->monitors())
-                    for (const auto &candidate : outputs)
-                        if (monitor.focused && candidate.name == monitor.name) output = &candidate;
-            height = std::min(kHeight, double(output->size.height) - (side ? 0 : bar::barDepth(false)) - 2 * kEnd);
-        }
-        auto config = panels::startMenu({int32_t(kWidth), std::max(240, int32_t(height) / 2 * 2)});
+        const double height = std::min(kMost, roomBesideBar(context_));
+        auto config = besideBar(panels::startMenu({int32_t(kStartWidth), std::max(240, int32_t(height) / 2 * 2)}), prefs, BarEnd::Start);
+        // Above the middle of the bar, where its button is, with room for the agent at its right
+        if (prefs.edge != "left" && prefs.edge != "right") config.margins.left = startLeft(focusedOutput(context_).width);
         config.keyboard = KeyboardInteractivity::Exclusive;
-        config.margins = {};
-        if (prefs.edge == "left" || prefs.edge == "right") {
-            config.anchors = AnchorTop | (prefs.edge == "left" ? AnchorLeft : AnchorRight);
-            config.margins.top = kEnd;
-            (prefs.edge == "left" ? config.margins.left : config.margins.right) = kBeside;
-        } else {
-            config.anchors = AnchorLeft | (prefs.edge == "top" ? AnchorTop : AnchorBottom);
-            config.margins.left = kEnd;
-            (prefs.edge == "top" ? config.margins.top : config.margins.bottom) = kBeside;
-        }
-        return clearOfBar(std::move(config), prefs);
+        return config;
     }
 
     void initialize() {
         surface_ = std::make_unique<PanelSurface>(context_, placement(), [this](View &root) { build(root); }, std::nullopt);
+        deadline_ = std::make_unique<wayland::Timer>(context_.app.loop(), [this] { hideNow(); });
         auto &host = surface_->host();
-        host.setGlassProfile(glass_, wayland::GlassProfile::Regular);
+        host.setGlassProfile(glass_.sheet, wayland::GlassProfile::Regular);
         host.setAdaptiveAppearance(true);
         // The compositor draws the cursor, and its real pointer drives every hover
         host.windowScene()->setPlatformPointerHovers(true);
@@ -1093,8 +547,10 @@ struct StartMenuPanel::Impl {
         surface_->setAppearance(light_);
         surface_->onHidden = surface_->onClosed = [this] {
             visible_ = false;
-            deadline_.stop();
+            deadline_->stop();
             page_->reset();
+            // A spinner of a menu nobody sees would keep the process awake
+            page_->load({}, true);
             std::unordered_set<std::string> keep;
             if (const auto *apps = context_.services.apps)
                 keep.insert(apps->pinnedIds().begin(), apps->pinnedIds().end());
@@ -1110,66 +566,50 @@ struct StartMenuPanel::Impl {
         }
         if (auto *agent = context_.services.agent)
             connections_.on(agent->changed, [this] {
-                if (visible() && updateTask() && !searching_) reload(true, true);
+                if (visible() && updateTasks() && view_ == Shown::Pinned) reload(true, true);
             });
     }
 
     void build(View &root) {
-        glass_ = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
-        glass_->setContinuousCornerRadius(kRadius);
-        glass_->setFrame({0, 0, kWidth, kHeight});
-        root.addSubview(glass_);
-        body_ = std::make_shared<View>();
-        body_->setFrame({0, 0, kWidth, kHeight});
-        glass_->contentView()->addSubview(body_);
+        glass_ = makeGlass();
+        root.addSubview(glass_.sheet);
+        body_ = std::make_shared<View>(); // moves within the sheet on the way in and out
+        glass_.body->addSubview(body_);
 
-        page_ = AppPage::create(context_, icons_);
+        heading_ = put(*body_, makeLabel(15, FontWeight::Semibold), {kStartPad, 30, 300, 20});
+        turn_ = put(*body_, PanelButton::create({.title = "모든 앱", .symbol = {}}, [this] { turn(!all_); }), {});
+        page_ = AppPage::create(icons_);
         body_->addSubview(page_->grid);
         page_->onOpen = [this](size_t index) { activate(index); };
         page_->onOpenSmall = [this](size_t index) { launch(page_->items[index].entry.id, os_services::LaunchMode::Floating); };
         page_->onMore = [this](size_t index) { openMenu(index); };
         page_->onChosen = [this](size_t index) { chosen(index); };
 
-        field_ = std::make_shared<LinuxTextField>();
-        field_->setFont(face(15, FontWeight::Medium));
-        field_->setTextColor(kInk);
-        field_->setPlaceholder("앱 찾기");
-        field_->setPlaceholderColor(kSub);
-        field_->setTintColor(kPoint);
-        field_->setContentInsets({0, kName - kEdge, 0, 0});
+        field_ = makeField("앱 찾기");
+        field_->setContentInsets({0, 16, 0, 48});
         field_->setOnChange([this](LinuxTextField &field) {
-            support_->setNeedsLayout();
             if (visible() && query_ != field.displayText()) reload(false, false);
         });
         // The field commits the syllable being composed before it submits
         field_->setOnSubmit([this](LinuxTextField &) { submit(); });
         field_->setOnCancel([this](LinuxTextField &) { close(); });
-        support_ = std::make_shared<FieldSupport>(field_);
-        body_->addSubview(support_);
         body_->addSubview(field_);
-        const auto glass = Mark::create("magnifyingglass", 20);
-        glass->setFrame({kEdge - 2, kFieldY + 12, 24, 24});
-        body_->addSubview(glass);
+        clear_ = PanelButton::round("xmark", 32, 12, [this] { clearSearch(); }, PanelButton::Look::Plain);
+        body_->addSubview(clear_);
 
-        const double y = kFieldY + (kFieldHeight - kWord) / 2, end = kWidth - kEdge + 10;
-        const auto put = [&](double fromEnd, const std::shared_ptr<QuietButton> &button) {
-            button->setFrame({end - kWord * (fromEnd + 1), y, kWord, kWord});
-            body_->addSubview(button);
-            return button;
-        };
         system_ = {
-            put(2, QuietButton::icon("gearshape", 20, [this] { handOff(context_.actions.openSettings); })),
-            put(1, QuietButton::icon("lock", 20, [this] {
+            PanelButton::round("gearshape.fill", kStartField, 17, [this] { handOff(context_.actions.openSettings); }),
+            PanelButton::round("lock.fill", kStartField, 17, [this] {
                 close();
                 if (auto *system = context_.services.system) system->lockScreen();
-            })),
-            put(0, QuietButton::icon("power", 20, [this] {
+            }),
+            PanelButton::round("power", kStartField, 17, [this] {
                 handOff([toggle = context_.actions.togglePanel] {
                     if (toggle) toggle(PanelId::SessionMenu);
                 });
-            })),
+            }),
         };
-        clear_ = put(0, QuietButton::icon("xmark", 18, [this] { clearSearch(); }));
+        for (const auto &button : system_) body_->addSubview(button);
 
         wordsView_ = std::make_shared<View>();
         body_->addSubview(wordsView_);
@@ -1189,40 +629,54 @@ struct StartMenuPanel::Impl {
     void focusField() {
         field_->becomeFirstResponder();
         surface_->host().textInputStateDidChange();
-        support_->setNeedsLayout();
     }
 
-    bool updateTask() {
+    bool updateTasks() {
         const auto *agent = context_.services.agent;
-        auto active = agent ? runningTask(agent->tasks()) : std::nullopt;
-        if (active == task_) return false;
-        task_ = std::move(active);
+        auto rows = agent ? agentRows(agent->tasks(), wallClockMs()) : std::vector<Entry>{};
+        if (rows == tasks_) return false;
+        tasks_ = std::move(rows);
         return true;
     }
 
     // ---- What is on it ----
 
-    double height() const { return surface_ ? surface_->config().size.height : kHeight; }
+    double pageTop() const { return searching() ? kSearchTop : kStartPageTop; }
 
+    // As tall as the pins and the work need. All apps and a search take the full height, and the field never moves.
     void layout() {
-        const double h = height();
-        glass_->setFrame({0, 0, kWidth, h});
-        body_->setBounds({0, 0, kWidth, h});
-        const bool typed = !field_->displayText().empty();
-        const ipr::Rect field{kEdge, kFieldY, (typed ? kWidth - kEdge + 10 - kWord - 8 : kWidth - kEdge + 10 - 3 * kWord - 8) - kEdge, kFieldHeight};
-        field_->setFrame(field);
-        support_->setFrame(field);
-        support_->setNeedsLayout();
-        clear_->setHidden(!typed);
-        for (const auto &button : system_) button->setHidden(typed);
-        page_->grid->setFrame({0, kPageY, kWidth, h - kPageY - kEdge - (words_.empty() ? 0 : wordsView_->bounds().size.height + 8)});
-        // The page passes below the field in the 16 above its first line
-        surface_->host().contentWindow()->rootViewController()->setAdditionalSafeAreaInsets({kPageY + kPageInset, 0, 0, 0});
-        const double below = std::min(kPageY + kPageInset + page_->contentHeight() + 8, h - kEdge - wordsView_->bounds().size.height);
-        wordsView_->setFrame({0, below, kWidth, wordsView_->bounds().size.height});
+        const double room = surface_->config().size.height;
+        double height = std::min(kStartHeight, room);
+        if (view_ == Shown::Pinned) height = startHeight(page_->groups(), room);
+        const bool below = surface_->config().anchors & wayland::AnchorBottom;
+        const ipr::Rect sheet{0, below ? room - height : 0, kStartWidth, height};
+        glass_.setFrame(sheet);
+        body_->setBounds({0, 0, kStartWidth, height});
+        body_->setCenter({kStartWidth / 2, height / 2});
+        surface_->setInputRegion(std::vector<wayland::Rect>{{sheet.origin.x, sheet.origin.y, sheet.size.width, sheet.size.height}});
+
+        heading_->setHidden(searching());
+        heading_->setText(view_ == Shown::All ? "모든 앱" : "고정한 앱");
+        turn_->setHidden(searching() || !hasPins());
+        turn_->setTitle(std::string(view_ == Shown::All ? "고정한 앱" : "모든 앱"));
+        const double width = turn_->fittingWidth();
+        turn_->setFrame({kStartWidth - kStartPad - width, 24, width, 32});
+
+        const double foot = height - kStartPad - kStartField;
+        field_->setFrame({kStartPad, foot, kInner - 156, kStartField});
+        clear_->setFrame({kStartPad + kInner - 156 - 38, foot + 6, 32, 32});
+        clear_->setHidden(field_->displayText().empty());
+        for (size_t i = 0; i < system_.size(); ++i)
+            system_[i]->setFrame({kStartWidth - kStartPad - kStartField - 52 * double(2 - i), foot, kStartField, kStartField});
+
+        const double words = words_.empty() ? 0 : wordsView_->bounds().size.height;
+        const double top = pageTop() - kPageRoom;
+        page_->grid->setFrame({0, top, kStartWidth, foot - (words > 0 ? words + 24 : 12) - top});
+        wordsView_->setFrame({0, foot - words - 16, kStartWidth, words});
+        page_->placePill();
     }
 
-    // What the chosen app can do besides opening, as words below what was found
+    // What the chosen app can do besides opening, right above the field
     void showWords(const std::string &id) {
         if (wordsOf_ == id) return;
         wordsOf_ = id;
@@ -1231,31 +685,28 @@ struct StartMenuPanel::Impl {
         words_.clear();
         const auto *apps = context_.services.apps;
         const auto *app = apps && !id.empty() ? apps->byId(id) : nullptr;
-        double x = kName - 12, y = 0;
+        double x = kStartPad;
         const auto add = [&](const std::string &title, std::function<void()> action) {
-            auto ink = Ink::create(14, 20, kPoint, 1, TextAlignment::Center);
-            ink->set(title);
-            const double width = std::min(kWidth - kEdge - kName + 24, std::ceil(ink->width() / 2) * 2 + 24);
-            if (x > kName && x + width > kWidth - kEdge + 12) x = kName - 12, y += kWord;
-            const auto button = QuietButton::create(std::move(ink), 12, action);
-            button->setFrame({x, y, width, kWord});
-            wordsView_->addSubview(button);
+            const auto button = PanelButton::create({.title = title, .symbol = {}, .height = kWordHeight}, action);
+            const double width = button->fittingWidth();
+            if (x + width > kStartWidth - kStartPad) return; // the others are behind the row's button
+            put(*wordsView_, button, {x, 0, width, kWordHeight});
             words_.push_back({button, std::move(action)});
-            x += width + 4;
+            x += width + 8;
         };
         if (app) {
             add("작은 창으로 열기", [this, id] { launch(id, os_services::LaunchMode::Floating); });
             for (const auto &action : app->actions)
                 add(action.name, [this, id, key = action.id] { launch(id, os_services::LaunchMode::Default, key); });
         }
-        wordsView_->setBounds({0, 0, kWidth, words_.empty() ? 0 : y + kWord});
+        wordsView_->setBounds({0, 0, kStartWidth, words_.empty() ? 0 : kWordHeight});
         layout();
     }
 
     void chosen(size_t index) {
         focusWord({});
         const bool app = index < page_->items.size() && page_->items[index].isApp();
-        showWords(searching_ && app ? page_->items[index].entry.id : std::string());
+        showWords(searching() && app ? page_->items[index].entry.id : std::string());
     }
 
     void focusWord(std::optional<size_t> word) {
@@ -1265,22 +716,36 @@ struct StartMenuPanel::Impl {
         page_->setElsewhere(word_.has_value());
     }
 
+    bool hasPins() const { return context_.services.apps && !pinned(*context_.services.apps).empty(); }
+
+    std::vector<Item> content() const {
+        const auto *apps = context_.services.apps;
+        if (searching()) return search(query_, apps);
+        std::vector<Item> items;
+        if (view_ == Shown::Pinned) {
+            if (apps) items = pinned(*apps);
+            for (const auto &task : tasks_) items.push_back(makeItem(Section::Task, task));
+        } else if (apps) {
+            for (const auto *app : apps->apps()) items.push_back(makeItem(Section::All, appEntry(*app)));
+        }
+        return items;
+    }
+
     // `keep` what was chosen when it is still there. `again` when the apps themselves changed.
     void reload(bool keep, bool again) {
-        const auto *apps = context_.services.apps;
         const auto was = page_->chosen && *page_->chosen < page_->items.size() ? page_->items[*page_->chosen].key : std::string();
         const double offset = page_->grid->contentOffset().y;
         query_ = field_->displayText();
-        const bool searching = !trimmed(query_).empty();
-        const bool turned = searching != searching_;
+        const auto next = !trimmed(query_).empty() ? Shown::Search : all_ || (!hasPins() && tasks_.empty()) ? Shown::All : Shown::Pinned;
+        const bool turned = next != view_;
         if (turned) picked_ = false;
-        searching_ = searching;
+        view_ = next;
         focusWord({});
-        page_->load(searching ? search(query_, apps) : browse(apps, task_), again || turned);
+        page_->load(content(), again || turned);
         layout();
         const auto stays = keep || picked_ ? page_->find(was) : std::nullopt;
         if (!stays) picked_ = false;
-        if (keep && !turned) page_->grid->setContentOffset({0, std::clamp(offset, page_->grid->minimumContentOffset().y, std::max(page_->grid->minimumContentOffset().y, page_->grid->maximumContentOffset().y))});
+        if (keep && !turned) page_->scroll(offset);
         else page_->scrollToTop();
         page_->choose(stays ? stays : start(), AppPage::By::Program);
     }
@@ -1292,11 +757,10 @@ struct StartMenuPanel::Impl {
         return {};
     }
 
-    void goTo(Section section, AppPage::By by) {
-        const auto index = page_->first(section);
-        if (!index) return;
-        page_->scrollTo(section);
-        page_->choose(index, by);
+    void turn(bool all) {
+        all_ = all;
+        reload(false, false);
+        focusField();
     }
 
     void clearSearch() {
@@ -1310,35 +774,33 @@ struct StartMenuPanel::Impl {
     void open(bool all) {
         if (!surface_) initialize();
         if (visible()) {
-            if (searching_ || !field_->displayText().empty()) clearSearch();
-            if (all) goTo(Section::All, AppPage::By::Program);
-            else {
-                page_->scrollToTop();
-                page_->choose(start(), AppPage::By::Program);
-            }
+            field_->setText("");
+            turn(all);
             return;
         }
         ++generation_;
-        deadline_.stop();
+        deadline_->stop();
         surface_->setConfig(placement());
         page_->reset();
         for (const auto &button : system_) button->settle();
         clear_->settle();
+        turn_->settle();
+        setFieldSymbol(*field_, surface_->displayScale());
         field_->setText("");
-        updateTask();
+        updateTasks();
         visible_ = true;
+        all_ = all;
         reload(false, true);
-        if (all) goTo(Section::All, AppPage::By::Program);
         const double away = surface_->config().anchors & wayland::AnchorBottom ? kRise : -kRise;
         if (!surface_->host().isShown())
             View::performWithoutAnimation([&] {
-                glass_->setAlpha(0);
+                glass_.sheet->setAlpha(0);
                 body_->setTransform(ipr::Transform3D::translation(0, away));
             });
         surface_->present();
         focusField();
-        ease(kEnter, true, [&] {
-            glass_->setAlpha(1);
+        ease(kEnter, [&] {
+            glass_.sheet->setAlpha(1);
             body_->setTransform(ipr::Transform3D::identity);
         });
     }
@@ -1355,12 +817,12 @@ struct StartMenuPanel::Impl {
         host.surface().setLayerConfig(config);
         host.surface().setInputRegion(std::vector<wayland::Rect>{});
         const unsigned generation = ++generation_;
-        deadline_.start(std::chrono::milliseconds(400)); // a sleeping screen sends no frames
+        deadline_->start(std::chrono::milliseconds(400)); // a sleeping screen sends no frames
         const double away = surface_->config().anchors & wayland::AnchorBottom ? kRise : -kRise;
-        View::animate(
-            kLeave, 0, {AnimationCurve::EaseOut, 1, false, false, false, true},
+        ease(
+            kLeave,
             [&] {
-                glass_->setAlpha(0);
+                glass_.sheet->setAlpha(0);
                 body_->setTransform(ipr::Transform3D::translation(0, away));
             },
             // Runs inside a frame, which is no time to take its surface away
@@ -1374,7 +836,7 @@ struct StartMenuPanel::Impl {
     }
 
     void hideNow() {
-        deadline_.stop();
+        deadline_->stop();
         if (surface_ && !visible_) surface_->hideNow();
     }
 
@@ -1453,12 +915,11 @@ struct StartMenuPanel::Impl {
             actions.push_back(Action::create(action.name, nullptr, action.id, [this, id, key = action.id](Action &) {
                 launch(id, os_services::LaunchMode::Default, key);
             }));
-        // Below the button, or below a tile's icon
+        // Below the button that opens it
         const auto frame = page_->rect(index);
-        const bool tile = page_->items[index].section == Section::Pinned;
-        const double x = tile ? frame.origin.x + kHit : frame.origin.x + frame.size.width - 8;
-        const double y = kPageY + frame.origin.y - page_->grid->contentOffset().y + (tile ? 44 : kRow - 4);
-        anchor_->setFrame({x, y, 1, 1});
+        const bool tile = columnsOf(page_->items[index].section) > 1;
+        const double y = pageTop() - kPageRoom + frame.origin.y - page_->grid->contentOffset().y + (tile ? 26 : 44);
+        anchor_->setFrame({frame.origin.x + frame.size.width - (tile ? 13 : 26), y, 1, 1});
         menu_->open(ContextMenuConfiguration::create(id, [actions = std::move(actions)](const auto &) { return Menu::create(actions); }));
     }
 
@@ -1466,7 +927,6 @@ struct StartMenuPanel::Impl {
         if (!visible() || !event.pressed) return false;
         const auto code = event.keysym;
         if (menu_->presentedMenuView()) return false; // it has the keyboard
-        surface_->post([this] { support_->setNeedsLayout(); }); // the caret may scroll the text
         const bool shift = event.modifiers & wayland::ModifierShift;
         if (code == XKB_KEY_Menu || (code == XKB_KEY_F10 && shift)) {
             if (page_->chosen && !word_) openMenu(*page_->chosen);
@@ -1501,8 +961,8 @@ struct StartMenuPanel::Impl {
     void move(Direction direction) {
         const size_t count = page_->items.size();
         if (!page_->chosen || !count) return;
-        auto next = page_->step(*page_->chosen, direction);
-        if (searching_) {
+        auto next = gridStep(page_->groups(), *page_->chosen, direction);
+        if (searching()) {
             // Around, and past the sentence that nothing was found
             if (!next) next = direction == Direction::Up ? count - 1 : 0;
             if (page_->items[*next].section == Section::Found && !page_->items[*next].isApp()) next = count - 1;
@@ -1514,9 +974,8 @@ struct StartMenuPanel::Impl {
     // Between the pinned apps and all of them; while searching between what was found, its actions and the agent
     void tab(bool back) {
         const auto keyboard = AppPage::By::Keyboard;
-        if (!searching_) {
-            const bool inAll = page_->chosen && page_->items[*page_->chosen].section == Section::All;
-            goTo(inAll ? Section::Pinned : Section::All, keyboard);
+        if (!searching()) {
+            if (hasPins()) turn(!all_);
             return;
         }
         const auto agent = page_->first(Section::Agent);

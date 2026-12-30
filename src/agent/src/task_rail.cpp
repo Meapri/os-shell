@@ -1,47 +1,52 @@
 #include "task_rail.hpp"
 
-#include "UiUi/Menus/ContextMenuConfiguration/ContextMenuConfiguration.h"
 #include "UiUi/Views/CollectionViewCompositionalLayout/CollectionViewCompositionalLayout.h"
 #include "UiUi/Views/CollectionViewListCell/CollectionViewListCell.h"
 
-#include <algorithm>
+#include <utility>
 
 namespace os_shell::agent {
 using namespace uiui;
 
 namespace {
-constexpr double kEdge = 24, kText = 56, kTitleY = 9;
-constexpr double kDot = 4, kDotRoom = 8;
+// The pill reaches 12 points past the writing on it, which starts where the list's title does.
+constexpr double kPill = kBleed, kSign = kPill + 12, kText = kSign + 30;
 
 const char *statusSymbol(const std::string &status) {
-    return status == "running" ? "ellipsis" : status == "error" ? "exclamationmark.circle"
-           : status == "cancelled" ? "minus.circle" : "checkmark";
+    return status == "error" ? "exclamationmark.circle.fill"
+           : status == "cancelled" ? "minus.circle.fill" : "checkmark.circle.fill";
 }
 } // namespace
 
 class TaskRail::Cell final : public CollectionViewListCell {
     public:
-    void present(const Item &item) {
+    void present(const Item &item, bool live) {
         if (!title_) build();
         title_->setText(item.title);
         detail_->setText(item.detail);
-        state_->setSymbol(statusSymbol(item.status));
-        state_->setColor(item.status == "error" ? ink::danger() : ink::primary());
-        paint(false);
+        const bool running = item.status == "running";
+        state_->setHidden(running);
+        if (!running) state_->setImage(symbol(statusSymbol(item.status), 18));
+        setBusy(spinner_, running && live);
+        setNeedsLayout();
+    }
+
+    void rest() {
+        if (spinner_) setBusy(spinner_, false);
     }
 
     void setSelected(bool selected) override {
         CollectionViewListCell::setSelected(selected);
-        paint(false);
+        paint();
     }
 
     void setHighlighted(bool highlighted) override {
         CollectionViewListCell::setHighlighted(highlighted);
-        paint(false);
+        paint();
     }
 
     void prepareForReuse() override {
-        hovered_ = false;
+        rest();
         CollectionViewListCell::prepareForReuse();
     }
 
@@ -50,11 +55,11 @@ class TaskRail::Cell final : public CollectionViewListCell {
         CollectionViewListCell::layoutSubviews();
         if (!title_) return;
         const double width = bounds().size.width;
-        wash_->setFrame({12, 2, width - 24, kRowHeight - 4});
-        state_->setFrame({kEdge, 11, 20, 20});
-        title_->setFrame({kText, kTitleY, width - kText - kEdge - kDotRoom, 24});
-        detail_->setFrame({kText, 33, width - kText - kEdge, 20});
-        placeDot();
+        pill_->setFrame({kPill, 2, width - 2 * kPill, kRow - 4});
+        placeIcon(state_, {kSign, kRow / 2 - 10, 20, 20});
+        spinner_->setFrame({kSign, kRow / 2 - 10, 20, 20});
+        title_->setFrame({kText, 9, width - kText - kSign, 20});
+        detail_->setFrame({kText, 30, width - kText - kSign, 17});
     }
 
     private:
@@ -62,51 +67,37 @@ class TaskRail::Cell final : public CollectionViewListCell {
         setAutomaticallyUpdatesBackgroundConfiguration(false);
         setBackgroundConfiguration(BackgroundConfiguration::clear());
         const auto content = contentView();
-        wash_ = makeFill(Color::clear(), 12);
-        wash_->setUserInteractionEnabled(false);
-        state_ = InkIcon::create({}, 16, ink::primary());
-        title_ = InkText::create(font(15), ink::primary());
-        detail_ = InkText::create(font(14), ink::sub());
-        dot_ = makeFill(ink::point(), kDot / 2);
-        dot_->layer()->setCornerCurve(ipr::CornerCurve::Circular);
-        dot_->setUserInteractionEnabled(false);
-        for (const ViewPtr &part : {wash_, ViewPtr(state_), ViewPtr(title_), ViewPtr(detail_), dot_})
-            content->addSubview(part);
-        hover_ = Hover::install(*this, [this](bool inside) {
-            hovered_ = inside;
-            paint(true);
-        });
+        pill_ = place(content, std::make_shared<View>());
+        pill_->setBackgroundColor(ink::fill());
+        pill_->layer()->setCornerRadius(16);
+        pill_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
+        pill_->setUserInteractionEnabled(false);
+        lift(*pill_);
+        state_ = place(content, makeIcon());
+        spinner_ = place(content, makeSpinner());
+        title_ = place(content, makeLabel(font(15)));
+        detail_ = place(content, makeLabel(font(13), ink::sub()));
+        paint();
     }
 
-    void paint(bool animated) {
-        if (!title_) return;
-        title_->setFont(font(15, isSelected() ? FontWeight::Semibold : FontWeight::Medium));
-        const auto color = isSelected() ? ink::chosen(hovered_, isHighlighted())
-                           : isHighlighted() ? ink::press() : hovered_ ? ink::hover() : Color::clear();
-        wash(wash_, color, hovered_, animated);
-        placeDot();
+    void paint() {
+        if (!pill_) return;
+        pill_->setHidden(!isSelected() && !isHighlighted());
+        pill_->setAlpha(isSelected() ? 1 : .5);
+        // The pill is brighter than the glass around it: white writing needs all of its ink there.
+        detail_->setTextColor(isSelected() ? ink::primary() : ink::sub());
     }
 
-    // After the last letter of the chosen name, on its baseline. A name cut short ends in an ellipsis already.
-    void placeDot() {
-        const auto tail = isSelected() ? title_->tail() : std::nullopt;
-        dot_->setHidden(!tail || tail->truncated);
-        if (!tail) return;
-        dot_->setFrame({kText + tail->x + 6 - kDot / 2, kTitleY + tail->baseline - 2 - kDot / 2, kDot, kDot});
-    }
-
-    ViewPtr wash_, dot_;
+    ViewPtr pill_;
     IconPtr state_;
-    TextPtr title_, detail_;
-    std::shared_ptr<Hover> hover_;
-    bool hovered_ = false;
+    SpinnerPtr spinner_;
+    LabelPtr title_, detail_;
 };
 
-std::shared_ptr<TaskRail> TaskRail::create(double width, Actions actions) {
+std::shared_ptr<TaskRail> TaskRail::create(double width, Select select) {
     auto rail = std::make_shared<TaskRail>();
-    rail->actions_ = std::move(actions);
-    const CollectionLayoutSize row{CollectionLayoutDimension::fractionalWidth(1),
-                                   CollectionLayoutDimension::absolute(kRowHeight)};
+    rail->select_ = std::move(select);
+    const CollectionLayoutSize row{CollectionLayoutDimension::fractionalWidth(1), CollectionLayoutDimension::absolute(kRow)};
     const auto section = CollectionLayoutSection::make(
         CollectionLayoutGroup::horizontal(row, {CollectionLayoutItem::make(row)}));
     section->setContentInsetsReference(ContentInsetsReference::None);
@@ -114,30 +105,36 @@ std::shared_ptr<TaskRail> TaskRail::create(double width, Actions actions) {
     list = std::make_shared<CollectionView>(std::make_shared<CollectionViewCompositionalLayout>(section));
     list->setFrame({0, 0, width, 400});
     list->setBackgroundColor(Color::clear());
+    list->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
+    list->topEdgeEffect().setHidden(true);
     list->setShowsHorizontalScrollIndicator(false);
     list->setDelaysContentTouches(false);
-    list->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
     list->registerCellClass<Cell>("task");
     rail->source_ = Source::make(list, [weak = rail->weak_from_this()](CollectionView &view, const IndexPath &path,
                                                                        const std::string &id) {
         auto cell = view.dequeueReusableCell<Cell>("task", path);
-        if (const auto self = weak.lock()) cell->present(self->items_[id]);
+        if (const auto self = weak.lock()) cell->present(self->items_[id], self->live_);
         return cell;
     });
+    rail->fade_ = Fade::around(list);
     list->setDelegate(rail);
     return rail;
 }
 
-void TaskRail::present(const std::vector<os_services::AgentTask> &tasks, const std::string &selection) {
+void TaskRail::setFrame(ipr::Rect frame) {
+    fade_->setFrame(frame);
+    list_->setFrame(fade_->bounds());
+}
+
+void TaskRail::present(const std::vector<os_services::AgentTask> &tasks, const std::string &selection, bool live) {
     std::vector<std::string> order;
     std::map<std::string, Item> items;
     const auto now = wallClockMs();
     for (const auto &task : tasks) {
-        const auto when = relativeTime(task.createdAtMs, now);
         order.push_back(task.id);
-        items[task.id] = {task.title(), task.status, statusLabel(task) + (when.empty() ? "" : " · " + when)};
+        items[task.id] = {task.title(), task.status, taskDetail(task, now)};
     }
-    const bool moved = order != order_;
+    const bool moved = order != order_, woke = std::exchange(live_, live) != live;
     const auto previous = std::exchange(items_, std::move(items));
     if (moved) {
         order_ = std::move(order);
@@ -149,29 +146,30 @@ void TaskRail::present(const std::vector<os_services::AgentTask> &tasks, const s
     for (const auto &path : list_->indexPathsForVisibleItems()) {
         const auto id = source_->itemIdentifierForIndexPath(path);
         const auto before = id ? previous.find(*id) : previous.end();
-        if (before == previous.end() || before->second == items_[*id]) continue;
-        if (auto cell = std::dynamic_pointer_cast<Cell>(list_->cellForItemAtIndexPath(path))) cell->present(items_[*id]);
+        if (before == previous.end() || (!woke && before->second == items_[*id])) continue;
+        if (auto cell = std::dynamic_pointer_cast<Cell>(list_->cellForItemAtIndexPath(path)))
+            cell->present(items_[*id], live_);
     }
+    fade_->update();
     if (!moved && selected_ == selection) return;
     selected_ = selection;
     if (const auto path = source_->indexPathForItemIdentifier(selection)) {
         list_->selectItemAtIndexPath(*path, false, CollectionViewScrollPosition::None);
-        list_->scrollRectToVisible({0, double(path->item) * kRowHeight, 1, kRowHeight}, false);
+        list_->scrollRectToVisible({0, double(path->item) * kRow, 1, kRow}, false);
     }
+}
+
+void TaskRail::rest() {
+    live_ = false;
+    for (const auto &path : list_->indexPathsForVisibleItems())
+        if (auto cell = std::dynamic_pointer_cast<Cell>(list_->cellForItemAtIndexPath(path))) cell->rest();
 }
 
 void TaskRail::didSelectItemAtIndexPath(CollectionView &, const IndexPath &path) {
     const auto id = source_->itemIdentifierForIndexPath(path);
     if (!id) return;
     selected_ = *id;
-    actions_.select(*id);
-}
-
-std::shared_ptr<ContextMenuConfiguration> TaskRail::contextMenuConfigurationForItemsAtIndexPaths(
-    CollectionView &, const std::vector<IndexPath> &paths, ipr::Point) {
-    const auto id = paths.empty() ? std::nullopt : source_->itemIdentifierForIndexPath(paths.front());
-    if (!id) return nullptr;
-    return ContextMenuConfiguration::create(*id, [menu = actions_.menu, id = *id](const auto &) { return menu(id); });
+    select_(*id);
 }
 
 } // namespace os_shell::agent

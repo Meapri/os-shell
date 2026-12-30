@@ -42,7 +42,7 @@ if lane menus; then
     both start-menu "240 60 800 740" toggleStartMenu; both control-center "840 60 440 740" toggleControlCenter
     both launcher "240 60 800 640" toggleLauncher; both session-menu "0 0 1280 800" toggleSessionMenu
 fi
-if lane agent; then agentd; both quick-agent "240 60 800 640" toggleQuickAgent; LONG=1 both agent-hub "0 0 1280 800" toggleAgentHub; fi
+if lane agent; then agentd; both quick-agent "700 60 500 700" toggleQuickAgent; LONG=1 both agent-hub "0 0 1280 800" toggleAgentHub; fi
 if lane overlays; then
     # The first ring ever on a machine waits for its shaders to be compiled. They are kept on the disk from then on.
     ctl openSpatialRing 640 400 > /dev/null; sleep .8; ctl openSpatialRing 640 400 > /dev/null; settle

@@ -1,6 +1,5 @@
-// Luminous silk behind everything: broad translucent folds over soft pools of light, pearl and sky in light
-// mode, obsidian, indigo and teal in dark mode. Computed once per size, scale and appearance. There is no
-// timer and no animation, so it never draws again by itself.
+// Silk behind everything, in greys alone: pearl under a light desktop, graphite under a dark one. Computed once per
+// size, scale and appearance. There is no timer and no animation, so it never draws again by itself.
 #pragma once
 
 #include "os_shell/core/ui_helpers.hpp"

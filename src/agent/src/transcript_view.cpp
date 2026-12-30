@@ -9,109 +9,137 @@ using namespace uiui;
 using Kind = TextBlock::Kind;
 
 namespace {
-constexpr double kMaxWidth = 520;
-constexpr double kLine = 24, kCodeLine = 20;
-constexpr double kMarker = 20;
+constexpr double kMaxWidth = 620;
+constexpr double kInset = 12;  // above and below everything
+constexpr double kAbove = 18;  // between the introduction and the answer
+constexpr double kBelow = 22;  // between the answer and its buttons
+constexpr double kBullet = 20; // of indentation
+constexpr double kCodeSize = 14, kCodeLine = 20;
+
+// Between two lines of the answer that follow each other directly.
+double gap(Kind before, Kind after) {
+    if (before == Kind::Code && after == Kind::Code) return 5;
+    if (before == Kind::Code || after == Kind::Code || after == Kind::Heading) return 20;
+    return before == Kind::Heading ? 8 : 4;
+}
 } // namespace
 
 std::shared_ptr<TranscriptView> TranscriptView::create() {
     auto document = std::make_shared<TranscriptView>();
-    document->scroll_ = std::make_shared<ScrollView>();
-    quiet(*document->scroll_);
+    document->scroll_ = makeScroll();
+    document->fade_ = Fade::around(document->scroll_);
     document->scroll_->setDelegate(document);
-    document->ruler_ = makeLabel(font(15, FontWeight::Regular), ink::primary());
+    document->header_ = place(document->scroll_, std::make_shared<View>());
+    document->footer_ = place(document->scroll_, std::make_shared<View>());
+    document->ruler_ = makeLabel(font(15));
     document->ruler_->setNumberOfLines(0);
     return document;
 }
 
-void TranscriptView::measure(TextBlock block) {
+void TranscriptView::measure(TextBlock block, const std::optional<CodeLine> &code) {
     if (block.kind == Kind::Space || block.kind == Kind::Rule) {
         // Two blank lines are no wider a pause than one.
-        if (!rows_.empty()) bottom_ = std::max(bottom_, rows_.back().y + rows_.back().height + 12);
+        state_.pause = 12;
         return;
     }
     const bool heading = block.kind == Kind::Heading;
-    const bool code = block.kind == Kind::Code;
     Row row;
     row.kind = block.kind;
-    if (heading && !rows_.empty()) bottom_ = std::max(bottom_, rows_.back().y + rows_.back().height + 20);
-    row.y = bottom_;
     row.marker = std::move(block.marker);
-    if (code) row.inset = kMarker;
-    if (block.kind == Kind::Bullet) row.inset = kMarker * (block.level + 1);
-    const bool group = heading && block.level < 3;
-    const double size = group ? 18 : heading ? 16 : 15;
-    const double leading = group ? 26 : code ? kCodeLine : kLine;
-    for (const auto &span : block.spans) {
+    const auto append = [&](std::string text, Font face, LineBreakMode breaks) {
         TextAttributes attributes;
-        attributes.font = span.code ? mono(code ? 13 : size - 1)
-                          : font(size, heading || span.bold ? FontWeight::Semibold : FontWeight::Regular);
-        attributes.foregroundColor = ink::primary();
+        attributes.font = std::move(face);
+        attributes.foregroundColor = code && !row.strong ? ink::sub() : ink::primary();
         ParagraphStyle style;
-        style.minimumLineHeight = leading;
-        style.lineBreakMode = code ? LineBreakMode::CharWrapping : LineBreakMode::WordWrapping;
+        style.lineBreakMode = breaks;
+        if (code) style.minimumLineHeight = kCodeLine;
         attributes.paragraphStyle = style;
-        row.text.append(span.text, attributes);
+        row.text.append(std::move(text), attributes);
+    };
+    if (code) {
+        row.strong = code->sign == "+";
+        row.marker = code->number;
+        row.sign = code->sign;
+        // Told apart by its face, and in a diff by its numbers. No box.
+        const double digit = kCodeSize * .6;
+        if (state_.listing.digits) row.signX = std::max(20., digit * double(state_.listing.digits) + 4);
+        if (state_.listing.diff) row.inset = row.signX + 18;
+        append(code->text, mono(kCodeSize, row.strong), LineBreakMode::CharWrapping);
+    } else {
+        if (block.kind == Kind::Bullet) row.inset = kBullet * (block.level + 1);
+        const double size = heading && block.level < 3 ? 17 : 15;
+        for (auto &span : block.spans)
+            append(std::move(span.text), span.code ? mono(size - 1, span.bold)
+                                                   : font(size, heading || span.bold ? FontWeight::Semibold : FontWeight::Medium),
+                   LineBreakMode::WordWrapping);
     }
+    if (!rows_.empty()) state_.bottom += std::max(state_.pause, gap(rows_.back().kind, row.kind));
+    state_.pause = 0;
+    row.y = state_.bottom;
     ruler_->setAttributedText(row.text);
-    row.height = std::max(leading, std::ceil(ruler_->sizeThatFits({width_ - row.inset, 0}).height));
-    bottom_ += row.height + (heading ? 4 : 0);
+    row.height = std::max(code ? kCodeLine : 18, heightOf(ruler_, width_ - row.inset));
+    state_.bottom += row.height;
     rows_.push_back(std::move(row));
 }
 
+void TranscriptView::clear(size_t from) {
+    for (auto it = visible_.lower_bound(from); it != visible_.end(); it = visible_.erase(it)) it->second->removeFromSuperview();
+}
+
 void TranscriptView::parse() {
-    auto it = visible_.lower_bound(stableRows_);
-    while (it != visible_.end()) {
-        it->second->removeFromSuperview();
-        it = visible_.erase(it);
-    }
-    rows_.resize(stableRows_);
-    bottom_ = stableHeight_;
+    clear(stable_.rows);
+    rows_.resize(stable_.rows);
+    state_ = stable_;
     const std::string_view text = stream_.text();
-    bool inFence = stableFence_;
-    TextBlock code;
-    code.kind = Kind::Code;
-    const auto flush = [&] {
-        if (code.spans.empty()) return;
-        measure(std::move(code));
-        code = {};
-        code.kind = Kind::Code;
-    };
-    for (size_t start = stableBytes_; start < text.size();) {
+    for (size_t start = stable_.bytes; start < text.size();) {
         const size_t end = text.find('\n', start);
+        const auto line = text.substr(start, end - start);
         TextBlock block;
-        if (parseLine(text.substr(start, end - start), inFence, block)) {
-            if (block.kind == Kind::Code) {
-                if (!code.spans.empty()) block.spans[0].text.insert(0, "\n");
-                code.spans.push_back(std::move(block.spans[0]));
-                // Bound the size of individual glyph textures for large listings.
-                if (code.spans.size() == 48) flush();
-            } else {
-                measure(std::move(block));
-            }
-        } else {
-            flush();
+        if (!parseLine(line, state_.inFence, block)) {
+            state_.listing = state_.inFence ? openListing(line) : Listing{};
+            state_.pause = 20;
+        } else if (block.kind != Kind::Code) {
+            measure(std::move(block), std::nullopt);
+        } else if (const auto code = readCode(block.spans[0].text, state_.listing)) {
+            measure(std::move(block), code);
         }
         if (end == text.npos) break;
         start = end + 1;
-        if (code.spans.empty()) {
-            stableBytes_ = start;
-            stableHeight_ = bottom_;
-            stableRows_ = rows_.size();
-            stableFence_ = inFence;
-        }
+        state_.bytes = start;
+        state_.rows = rows_.size();
+        stable_ = state_;
     }
-    flush();
+}
+
+double TranscriptView::textTop() const { return kInset + around_.header + (around_.header > 0 ? kAbove : 0); }
+
+double TranscriptView::contentHeight() const {
+    double height = kInset + around_.header;
+    if (!rows_.empty()) height = textTop() + state_.bottom;
+    if (around_.footer > 0) height += (rows_.empty() ? kAbove : kBelow) + around_.footer;
+    return height + kInset;
 }
 
 ViewPtr TranscriptView::materialize(const Row &row) const {
-    auto group = place(scroll_, std::make_shared<View>(), {0, row.y, width_, row.height});
+    auto group = place(scroll_, std::make_shared<View>(), {kBleed, textTop() + row.y, width_, row.height});
     group->setUserInteractionEnabled(false);
-    if (!row.marker.empty()) {
-        auto marker = InkText::create(font(15), ink::primary(), row.marker);
-        place(group, marker, {row.inset - kMarker, 0, kMarker, kLine});
-    }
-    auto text = InkText::create(font(15, FontWeight::Regular), ink::primary());
+    const bool code = row.kind == Kind::Code;
+    // On the baseline of the line it belongs to.
+    const auto aside = [&](const std::string &text, double x, double width) {
+        if (text.empty()) return;
+        TextAttributes attributes;
+        attributes.font = code ? mono(kCodeSize, row.strong) : font(15);
+        attributes.foregroundColor = code && !row.strong ? ink::sub() : ink::primary();
+        ParagraphStyle style;
+        if (code) style.minimumLineHeight = kCodeLine;
+        attributes.paragraphStyle = style;
+        auto label = makeLabel(*attributes.font);
+        label->setAttributedText(AttributedString(text, attributes));
+        place(group, label, {x, 0, width, heightOf(label, width)});
+    };
+    aside(row.marker, code ? 0 : row.inset - kBullet, code ? row.signX : kBullet);
+    aside(row.sign, row.signX, 14);
+    auto text = makeLabel(font(15));
     text->setNumberOfLines(0);
     text->setAttributedText(row.text);
     place(group, text, {row.inset, 0, width_ - row.inset, row.height});
@@ -119,11 +147,9 @@ ViewPtr TranscriptView::materialize(const Row &row) const {
 }
 
 void TranscriptView::tile() {
-    const double top = scroll_->contentOffset().y - 48;
-    const double end = scroll_->contentOffset().y + scroll_->bounds().size.height + 48;
-    auto first = std::lower_bound(rows_.begin(), rows_.end(), top, [](const Row &row, double y) {
-        return row.y + row.height < y;
-    });
+    fade_->update();
+    const double top = scroll_->contentOffset().y - 48 - textTop();
+    const double end = scroll_->contentOffset().y + scroll_->bounds().size.height + 48 - textTop();
     for (auto it = visible_.begin(); it != visible_.end();) {
         const auto &row = rows_[it->first];
         if (row.y + row.height < top || row.y > end) {
@@ -133,30 +159,36 @@ void TranscriptView::tile() {
             ++it;
         }
     }
+    const auto first = std::lower_bound(rows_.begin(), rows_.end(), top, [](const Row &row, double y) {
+        return row.y + row.height < y;
+    });
     for (auto it = first; it != rows_.end() && it->y <= end; ++it) {
         const auto index = size_t(it - rows_.begin());
         if (!visible_.contains(index)) visible_.emplace(index, materialize(*it));
     }
 }
 
-void TranscriptView::present(const std::string &id, std::string_view text, ipr::Rect frame) {
+void TranscriptView::present(const std::string &id, std::string_view text, ipr::Rect frame, Heights around) {
+    const bool other = id != stream_.key();
     const auto change = stream_.sync(id, text);
-    const bool reset = change == StreamText::Change::Replaced || width_ != std::min(kMaxWidth, frame.size.width);
-    const auto bottom = scroll_->maximumContentOffset().y;
-    const auto y = scroll_->contentOffset().y;
-    const bool follow = !scroll_->isDragging() && bottom - y < 8;
+    const double width = std::min(kMaxWidth, frame.size.width);
+    const bool reset = change == StreamText::Change::Replaced || width_ != width;
+    const bool follow = !scroll_->isDragging() && scroll_->maximumContentOffset().y - scroll_->contentOffset().y < 8;
     layingOut_ = true;
-    scroll_->setFrame(frame);
-    if (reset) {
-        stableBytes_ = stableRows_ = 0;
-        stableHeight_ = 0;
-        stableFence_ = false;
-    }
-    width_ = std::min(kMaxWidth, frame.size.width);
+    fade_->setFrame({frame.origin.x - kBleed, frame.origin.y, frame.size.width + 2 * kBleed, frame.size.height});
+    scroll_->setFrame(fade_->bounds());
+    width_ = width;
+    if (around_.header != around.header) clear(0);
+    around_ = around;
+    if (reset) stable_ = {};
     if (reset || change != StreamText::Change::None) parse();
-    scroll_->setContentSize({frame.size.width, height()});
-    if (reset) scroll_->setContentOffset(scroll_->minimumContentOffset());
-    else if (follow && change == StreamText::Change::Appended)
+    const double height = contentHeight();
+    header_->setFrame({kBleed, kInset, frame.size.width, around.header});
+    footer_->setFrame({kBleed, height - kInset - around.footer, frame.size.width, around.footer});
+    scroll_->setContentSize({frame.size.width + 2 * kBleed, height});
+    if (other) scroll_->setContentOffset(scroll_->minimumContentOffset());
+    else if (follow && change == StreamText::Change::Appended) scroll_->setContentOffset(scroll_->maximumContentOffset());
+    else if (scroll_->contentOffset().y > scroll_->maximumContentOffset().y)
         scroll_->setContentOffset(scroll_->maximumContentOffset());
     layingOut_ = false;
     tile();

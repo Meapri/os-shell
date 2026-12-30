@@ -2,10 +2,6 @@
 
 #include "menu_popup.hpp"
 
-#include "UiUi/Animation/Spring.h"
-#include "UiUi/Animation/SpringState.h"
-#include "UiUi/Views/LiquidLens/LiquidLensView.h"
-
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -22,16 +18,19 @@ using os_services::MenuItem;
 
 namespace {
 using Click = ui::Button;
-using dock::Glyph;
-using dock::Word;
+using ui::Badge;
+using ui::IconView;
+using ui::kInset;
+using Text = std::shared_ptr<Label>;
 using Picture = std::shared_ptr<const Image>;
 using Box = std::shared_ptr<View>;
+static_assert(kBarHeight == kRailWidth); // one measure for whatever is round
 constexpr size_t kPins = 8;
-constexpr double kIcon = 24, kTrayIcon = 18, kSymbol = 16;
-constexpr double kSideGap = 12; // between two groups
-constexpr double kAction = 40, kNarrowest = 32, kSpace = 28, kPart = 8;
-constexpr double kDotLine = 34, kDot = 4;
-constexpr double kTipHeight = 36, kTipPad = 16, kTipWidth = 320;
+constexpr double kPill = kBarHeight - 2 * kInset, kCell = kPill + 4, kNarrowest = 36; // what is chosen, and its share of the bar
+constexpr double kIcon = 30, kFullBleed = .88, kTrayIcon = 18;
+constexpr double kRaise = 2, kDot = 4; // an app makes way for the dot below it
+constexpr double kAppRadius = 14;      // of the pill under an app, whose picture has corners of its own
+constexpr double kTipHeight = 34, kTipPad = 16, kTipWidth = 320;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .6, kUnlockWait = .05, kUnlockSweep = .06;
@@ -52,101 +51,59 @@ bool samePicture(const os_services::ImagePtr &a, const os_services::ImagePtr &b)
     return a == b || (a && b && a->width == b->width && a->height == b->height && a->pixels == b->pixels);
 }
 
-// The capsule of light a pointer carries within one group: flat while it hovers, UiUi's own liquid lens while it
-// presses. It is lifted only for the time of the contact, so a still pointer never keeps the display clock running.
-class Lens final : public View {
+// What the pointer carries from thing to thing on one piece of glass: a wash of ink, dimmer than the pill of what is chosen.
+class Wash final {
     public:
-    static std::shared_ptr<Lens> create() {
-        auto lens = std::make_shared<Lens>();
-        lens->setUserInteractionEnabled(false);
-        lens->setAlpha(0);
-        lens->glass_ = std::make_shared<LiquidLensView>(LiquidLensStyle::Small);
-        lens->glass_->setRestingBackgroundColor(dock::inkWash(0));
-        lens->addSubview(lens->glass_);
-        lens->glass_->setLiftedContainerView(lens);
-        return lens;
-    }
+    Wash() { view->setAlpha(0); }
+    const Box view = ui::plate(0, ui::color::hover());
 
-    void aim(RectD box, const Color &fill) {
-        tint(fill);
-        if (target_ == box) return;
-        const bool slides = target_ && alpha() > 0;
-        const auto spring = Spring::fromSettlingDuration(.16, 1);
-        const std::array<double, 4> wanted{box.x + box.width / 2, box.y + box.height / 2, box.width, box.height};
-        for (size_t i = 0; i < wanted.size(); ++i) {
-            if (slides) state_[i].retarget(wanted[i], spring);
-            else state_[i].snap(wanted[i]);
-        }
-        target_ = box;
-        position();
-        if (slides) setNeedsAnimationUpdate();
-        else last_.reset();
-        View::animate(.08, 0, AnimationOptions(AnimationCurve::EaseOut), [this] { setAlpha(1); });
+    void aim(const RectD &seat, double radius) {
+        if (target_ == seat) return;
+        const auto move = [&] {
+            ui::place(*view, seat);
+            ui::setRadius(*view, radius, radius >= ui::capsule(seat.width, seat.height));
+        };
+        std::exchange(target_, seat) ? ui::easeOut(.16, move) : View::performWithoutAnimation(move);
     }
-    void tint(const Color &fill) {
-        if (glass_->restingBackgroundColor() != fill) glass_->setRestingBackgroundColor(fill);
-    }
-    void press(bool down) {
-        if (down ? target_ && window() : glass_->isLifted()) glass_->setLifted(down);
+    // What is chosen has its pill already
+    void light(bool chosen, bool pressed) {
+        const auto &fill = pressed ? ui::color::pressed() : ui::color::hover();
+        if (view->backgroundColor() != fill) view->setBackgroundColor(fill);
+        fade(chosen ? 0 : 1, .08);
     }
     void clear() {
-        press(false);
-        if (!target_) return;
         target_.reset();
-        last_.reset();
-        View::animate(.11, 0, AnimationOptions(AnimationCurve::EaseOut), [this] { setAlpha(0); });
-    }
-
-    protected:
-    // The field is as large as its group at all times. What it covers beyond would cost the next group its glass.
-    void layoutSubviews() override {
-        View::layoutSubviews();
-        const auto size = bounds().size;
-        View::performWithoutAnimation([&] { glass_->setFrame({0, 0, size.width, size.height}); });
-    }
-    bool advanceAnimations(double timestamp) override {
-        if (!target_) return false;
-        // The first frame after a rest has no past to catch up with
-        const double dt = last_ ? std::clamp(timestamp - *last_, 0., .05) : 0;
-        last_ = timestamp;
-        bool moving = false;
-        for (auto &value : state_) moving |= value.advance(dt, SpringTolerance::pixel(traitCollection().displayScale));
-        position();
-        if (!moving) last_.reset();
-        return moving;
+        fade(0, .11);
     }
 
     private:
-    void position() {
-        const ipr::Size flat{state_[2].value(), state_[3].value()};
-        glass_->setLensGeometry({state_[0].value(), state_[1].value()}, flat, {flat.width + 4, flat.height + 2});
+    void fade(double alpha, double seconds) {
+        if (std::exchange(shown_, alpha) == alpha) return;
+        View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut), [&] { view->setAlpha(alpha); });
     }
-    std::shared_ptr<LiquidLensView> glass_;
-    std::array<SpringState, 4> state_;
-    std::optional<double> last_;
     std::optional<RectD> target_;
+    double shown_ = 0;
 };
 
+// One piece of glass of the bar
 struct Strip {
     Box carrier = std::make_shared<View>();
-    std::shared_ptr<VisualEffectView> glass = dock::crystal(kBarHeight / 2., GlassEffectStyle::Clear);
-    std::shared_ptr<Lens> lens = Lens::create();
+    std::shared_ptr<VisualEffectView> glass = ui::glass(kBarHeight / 2.);
+    Wash wash;
     RectD frame;
 
     void attach(const Box &stage) {
         stage->addSubview(carrier);
         carrier->addSubview(glass);
-        glass->contentView()->addSubview(lens);
+        add(wash.view);
     }
-    void add(const Box &view) const { glass->contentView()->addSubview(view); }
+    void add(const Box &view) const { ui::lay(*glass, view); }
 
     void place(RectD box) {
         frame = box;
         carrier->setFrame(ui::rect(box));
         const ipr::Rect local{0, 0, box.width, box.height};
         glass->setFrame(local);
-        glass->setContinuousCornerRadius(std::min(box.width, box.height) / 2.);
-        lens->setFrame(local);
     }
 };
 
@@ -184,30 +141,24 @@ class Wheel final : public PanGestureRecognizer {
 };
 
 struct Item {
-    explicit Item(Strip *owner) : strip(owner), button(dock::ActionButton::create()) {}
+    explicit Item(Strip *owner) : strip(owner), button(ui::ActionButton::create()) {}
     Strip *strip;
-    std::shared_ptr<dock::ActionButton> button;
-    std::shared_ptr<Glyph> glyph;
-    std::shared_ptr<Word> word;
+    std::shared_ptr<ui::ActionButton> button;
+    std::shared_ptr<IconView> glyph;
+    Text word;
     RectD box, seat; // in the strip: what takes the pointer, and where a state shows in it
+    double radius = 0; // of the seat
     std::string tip;
     Picture image;
-    bool chosen = false, running = false;
+    bool chosen = false;
 
-    void show(Picture symbol, const Color &color = dock::ink()) {
-        if (!glyph) button->add(glyph = Glyph::create());
-        glyph->setImage(std::move(symbol));
-        glyph->setColor(color);
+    const std::shared_ptr<IconView> &picture() {
+        if (!glyph) button->add(glyph = IconView::create());
+        return glyph;
     }
     void say(const std::string &text, double size = 14, FontWeight weight = FontWeight::Medium) {
-        if (!word) button->add(word = Word::create(size, weight));
-        word->setText(text);
-    }
-    // One state at a time. Nothing is laid over another fill.
-    Color fill(bool hovered) const {
-        const bool down = hovered && button->isHighlighted();
-        if (chosen) return dock::pointWash(down ? dock::kChosenPress : hovered ? dock::kChosenHover : dock::kChosen);
-        return dock::inkWash(down ? dock::kPress : hovered ? dock::kHover + (running ? .025f : 0) : running ? dock::kHover : 0);
+        if (!word) button->add(word = ui::label("", size, weight, ui::color::ink()));
+        ui::setText(*word, text);
     }
 };
 
@@ -216,7 +167,7 @@ struct App {
     AppGroup group;
     Key item;
     Box dot;
-    std::shared_ptr<Word> alarm;
+    std::shared_ptr<Badge> alarm;
 };
 
 struct Tray {
@@ -254,8 +205,6 @@ struct TaskbarPanel::Impl {
         ui::enableHover(*host);
         host->setAppearance(context.uiStyle());
         host->setAdaptiveAppearance(true);
-        for (auto *strip : strips()) host->setGlassProfile(strip->glass, wayland::GlassProfile::Clear);
-        host->setGlassProfile(tip, wayland::GlassProfile::Clear);
         host->setClosedHandler([this] { later.run([this] { outputLost(); }); });
         applyGeometry();
         connect();
@@ -272,13 +221,14 @@ struct TaskbarPanel::Impl {
 
     std::shared_ptr<ui::RootView> root = ui::RootView::create(), sensorRoot;
     Box stage = std::make_shared<View>();
-    Strip navigation, tasks, system;
-    Key start, overview, search, agent, more, trayMore, ime, status, clock, desktop;
+    Strip navigation, windows, launch, tasks, assistant, system; // in their order along the bar
+    Key start, overview, agent, more, trayMore, ime, status, clock, desktop;
     std::array<Key, os_services::kUserWorkspaces> spaces;
-    std::shared_ptr<Glyph> wifi = Glyph::create(), speaker = Glyph::create(), battery = Glyph::create();
-    std::shared_ptr<Word> percent = Word::create(13, FontWeight::Semibold, dock::danger(), TextAlignment::Left, true);
-    std::shared_ptr<Word> noon = Word::create(13, FontWeight::Medium);
-    std::shared_ptr<Word> hour = Word::create(14, FontWeight::Semibold, dock::ink(), TextAlignment::Right, true);
+    std::shared_ptr<IconView> wifi = IconView::create(), speaker = IconView::create(), battery = IconView::create();
+    Text percent = ui::label("", 13, FontWeight::Semibold, ui::color::ink(), TextAlignment::Left);
+    Text day = ui::label("", 13, FontWeight::Medium, ui::color::ink());
+    Text hour = ui::label("", 15, FontWeight::Semibold, ui::color::ink());
+    std::shared_ptr<Badge> count = Badge::create(); // of the agents at work
     bool hasBattery = false, lowBattery = false;
     int agents = -1;
     std::vector<App> apps;
@@ -292,8 +242,8 @@ struct TaskbarPanel::Impl {
     std::optional<os_services::Insets> lastReserved;
 
     Box tipHolder = std::make_shared<View>();
-    std::shared_ptr<VisualEffectView> tip = dock::crystal(kTipHeight / 2, GlassEffectStyle::Clear);
-    std::shared_ptr<Word> tipWord = Word::create(14, FontWeight::Medium);
+    std::shared_ptr<VisualEffectView> tip = ui::glass(kTipHeight / 2);
+    Text tipWord = ui::label("", 14, FontWeight::Medium, ui::color::ink());
     std::weak_ptr<Item> hovered, menuAnchor;
     std::chrono::steady_clock::time_point warmUntil{};
 
@@ -310,7 +260,7 @@ struct TaskbarPanel::Impl {
     wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer;
     ui::Connections connections;
 
-    std::array<Strip *, 3> strips() { return {&navigation, &tasks, &system}; }
+    std::array<Strip *, 6> strips() { return {&navigation, &windows, &launch, &tasks, &assistant, &system}; }
     wayland::OutputInfo outputInfo() const { return ui::outputInfo(context.app, output); }
     os_services::BarPrefs readPrefs() const {
         return context.services.system ? context.services.system->barPrefs() : os_services::BarPrefs{};
@@ -337,7 +287,6 @@ struct TaskbarPanel::Impl {
             const auto key = weak.lock();
             if (!key) return;
             if (down) hideTip();
-            if (key->strip) key->strip->lens->press(down);
             paint(key);
         };
         button->addAction([this](const auto &) {
@@ -358,11 +307,10 @@ struct TaskbarPanel::Impl {
         return item;
     }
 
-    // The pointer's lens takes over the fill of the thing it is on
+    // The pill of what is chosen, and the pointer's wash on what is not
     void paint(const Key &key) {
-        const bool on = key->strip && hovered.lock() == key;
-        if (on) key->strip->lens->tint(key->fill(true));
-        key->button->paint(on ? dock::inkWash(0) : key->fill(false), on ? .08 : .11);
+        if (key->strip && hovered.lock() == key) key->strip->wash.light(key->chosen, key->button->isHighlighted());
+        key->button->choose(key->chosen, .11);
     }
 
     void build() {
@@ -394,20 +342,15 @@ struct TaskbarPanel::Impl {
         tipHolder->setUserInteractionEnabled(false);
         root->addSubview(tipHolder);
         tipHolder->addSubview(tip);
-        tip->contentView()->addSubview(tipWord);
+        ui::lay(*tip, tipWord);
     }
 
     void buildNavigation() {
-        const auto panel = [this](std::string name, PanelId id) {
-            return make(&navigation, std::move(name), [this, id](Click click) { if (click == Click::Left) toggle(id); });
-        };
-        start = panel("시작", PanelId::StartMenu);
-        start->say("시작");
-        overview = make(&navigation, "열린 창", [this](Click click) {
+        start = make(&launch, "시작", [this](Click click) { if (click == Click::Left) toggle(PanelId::StartMenu); });
+        overview = make(&windows, "열린 창", [this](Click click) {
             if (click == Click::Left) act(context.actions.openOverview, true);
         });
-        search = panel("검색", PanelId::Launcher);
-        agent = make(&navigation, "에이전트", [this](Click click) {
+        agent = make(&assistant, "에이전트", [this](Click click) {
             if (click == Click::Right) act(context.actions.openAgentHub, std::string());
             else if (click == Click::Left) act(context.actions.openQuickAgent, std::string());
         });
@@ -418,7 +361,9 @@ struct TaskbarPanel::Impl {
             });
             spaces[i]->say(std::to_string(id));
         }
-        Wheel::attach(navigation.carrier, [this](int steps) { later.run([this, steps] { walkSpaces(steps); }); });
+        for (const auto *strip : {&navigation, &windows}) {
+            Wheel::attach(strip->carrier, [this](int steps) { later.run([this, steps] { walkSpaces(steps); }); });
+        }
     }
 
     void buildSystem() {
@@ -433,7 +378,7 @@ struct TaskbarPanel::Impl {
         status = make(&system, "", control);
         for (const Box &view : std::initializer_list<Box>{wifi, speaker, battery, percent}) status->button->add(view);
         clock = make(&system, "", control);
-        for (const Box &view : std::initializer_list<Box>{noon, hour}) clock->button->add(view);
+        for (const Box &view : std::initializer_list<Box>{day, hour}) clock->button->add(view);
         for (auto &key : {clock, status}) {
             Wheel::attach(key->button, [this](int steps) {
                 if (context.services.system) context.services.system->adjustVolume(steps * .04);
@@ -442,11 +387,13 @@ struct TaskbarPanel::Impl {
     }
 
     void configure() {
-        overview->show(ui::symbol("rectangle.on.rectangle", kSymbol));
-        search->show(ui::symbol("magnifyingglass", kSymbol));
-        more->show(ui::symbol("ellipsis", kSymbol));
-        trayMore->show(ui::symbol(geometry.edge == BarEdge::Top ? "chevron.down" : geometry.edge == BarEdge::Left ? "chevron.right" :
-                                  geometry.edge == BarEdge::Right ? "chevron.left" : "chevron.up", 13));
+        overview->picture()->setSymbol("square.on.square", 19, ImageSymbolWeight::Semibold);
+        start->picture()->setSymbol("square.grid.2x2.fill", 20, ImageSymbolWeight::Semibold);
+        agent->picture()->setSymbol("sparkle", 20, ImageSymbolWeight::Semibold);
+        if (!count->superview()) agent->button->add(count);
+        more->picture()->setSymbol("ellipsis", 17, ImageSymbolWeight::Semibold);
+        trayMore->picture()->setSymbol(geometry.edge == BarEdge::Top ? "chevron.down" : geometry.edge == BarEdge::Left ? "chevron.right" :
+                                       geometry.edge == BarEdge::Right ? "chevron.left" : "chevron.up", 13, ImageSymbolWeight::Semibold);
         agents = -1;
         refreshAgent();
     }
@@ -455,8 +402,7 @@ struct TaskbarPanel::Impl {
         const int now = context.services.agent ? context.services.agent->runningCount() : 0;
         if (std::exchange(agents, now) == now) return;
         agent->tip = now > 0 ? "에이전트 " + std::to_string(now) + "개 실행 중" : "에이전트";
-        // At work it is another shape, not only another color
-        agent->show(ui::symbol(now ? "message.fill" : "message", kSymbol), now ? dock::point() : dock::ink());
+        count->show(now > 9 ? "9+" : now > 0 ? std::to_string(now) : "", {34, 14}); // where the star leaves room
     }
 
     void connect() {
@@ -669,7 +615,7 @@ struct TaskbarPanel::Impl {
 
     bool pressed() const {
         if (desktop->button->isTracking()) return true;
-        for (const auto *strip : {&navigation, &tasks, &system}) {
+        for (const auto *strip : {&navigation, &windows, &launch, &tasks, &assistant, &system}) {
             for (const auto &view : strip->glass->contentView()->subviews()) {
                 if (auto *item = dynamic_cast<const Button *>(view.get()); item && item->isTracking()) return true;
             }
@@ -790,9 +736,9 @@ struct TaskbarPanel::Impl {
         long ns = 0;
         const auto now = localNow(&ns);
         const auto time = bar::clockTime(now); // "오후 3:07"
-        const auto space = rail() ? time.find(' ') : std::string::npos;
-        noon->setText(space == std::string::npos ? "" : time.substr(0, space));
-        hour->setText(space == std::string::npos ? time : time.substr(space + 1));
+        const auto space = time.find(' ');
+        ui::setText(*day, rail() ? time.substr(0, space) : bar::clockDate(now)); // a side has no room for the date
+        ui::setText(*hour, rail() ? time.substr(space + 1) : time);
         clock->tip = bar::clockDate(now) + "  " + bar::clockTime(now);
         if (shown) clockTimer.start(untilNextMinute(now, ns));
         else clockTimer.stop();
@@ -808,19 +754,18 @@ struct TaskbarPanel::Impl {
         ime->say(hangul ? "한" : "A", 14, FontWeight::Semibold);
         ime->tip = hangul ? "한글 입력 · 영문으로 전환" : "영문 입력 · 한글로 전환";
         const bool silent = audio.muted || audio.volume <= .001;
-        wifi->setImage(ui::symbol(net.wifiEnabled ? "wifi" : "wifi.slash", kSymbol));
-        speaker->setImage(ui::symbol(silent ? "speaker.slash.fill" : audio.volume < .34 ? "speaker.wave.1.fill" :
-                                      audio.volume < .67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill", kSymbol));
+        wifi->setSymbol(net.wifiEnabled ? "wifi" : "wifi.slash", 15, ImageSymbolWeight::Semibold);
+        speaker->setSymbol(silent ? "speaker.slash.fill" : audio.volume < .34 ? "speaker.wave.1.fill" :
+                           audio.volume < .67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill", 15, ImageSymbolWeight::Semibold);
         const bool low = power.available && !power.charging() && !power.onAcPower && power.percent <= 20;
-        battery->setImage(ui::symbol(power.charging() ? "battery.100.bolt" : power.percent > 87 ? "battery.100" :
-                                      power.percent > 62 ? "battery.75" : power.percent > 37 ? "battery.50" :
-                                      power.percent > 10 ? "battery.25" : "battery.0", kSymbol));
-        battery->setColor(low ? dock::danger() : dock::ink());
+        battery->setSymbol(power.charging() ? "battery.100.bolt" : power.percent > 87 ? "battery.100" :
+                           power.percent > 62 ? "battery.75" : power.percent > 37 ? "battery.50" :
+                           power.percent > 10 ? "battery.25" : "battery.0", 17);
         battery->setHidden(!power.available);
         // The number is worth its room only when it asks for something. Otherwise the tip has it.
         percent->setHidden(!low || rail());
         const auto percentText = std::to_string(power.percent) + "%";
-        percent->setText(percentText);
+        ui::setText(*percent, percentText);
         status->tip = !net.wifiEnabled ? "Wi-Fi 꺼짐" : net.ssid.empty() ? "연결 안 됨" : net.ssid;
         if (audio.available) status->tip += audio.muted ? " · 음소거" : " · 음량 " + std::to_string(std::lround(audio.volume * 100)) + "%";
         if (power.available) status->tip += " · 배터리 " + percentText;
@@ -833,9 +778,8 @@ struct TaskbarPanel::Impl {
         workspace = hypr ? hypr->focusedWorkspace() : -1;
         for (size_t i = 0; i < spaces.size(); ++i) {
             const auto count = hypr ? hypr->userWorkspaces()[i].windows : 0;
-            const bool here = workspace == int(i) + 1;
-            spaces[i]->word->setWeight(here ? FontWeight::Semibold : FontWeight::Medium);
-            spaces[i]->word->setColor(here ? dock::point() : count ? dock::ink() : dock::sub());
+            const auto font = Font::systemFont(14, workspace == int(i) + 1 ? FontWeight::Medium : FontWeight::Regular);
+            if (!(spaces[i]->word->font() == font)) spaces[i]->word->setFont(font);
             spaces[i]->tip = "공간 " + std::to_string(i + 1) + (count ? " · 창 " + std::to_string(count) + "개" : "");
         }
     }
@@ -858,8 +802,13 @@ struct TaskbarPanel::Impl {
         auto &result = icons[appId];
         auto &service = *context.services.apps;
         if (const auto *entry = service.byId(appId)) {
-            const auto source = service.icon(*entry, int(std::lround(kIcon * iconScale)));
-            if (source) result = ui::toImage(source, double(std::max(source->width, source->height)) / kIcon);
+            double size = kIcon;
+            auto source = service.icon(*entry, int(std::lround(size * iconScale)));
+            if (source && ui::isFullBleed(*source)) { // give it the margin the others have
+                size *= kFullBleed;
+                source = service.icon(*entry, int(std::lround(size * iconScale)));
+            }
+            if (source) result = ui::toImage(source, double(std::max(source->width, source->height)) / size);
         }
         return result;
     }
@@ -871,21 +820,17 @@ struct TaskbarPanel::Impl {
         item->button->removeFromSuperview();
     }
 
-    // The bar shows no names, so the full stop of this system's lists stands below the picture of the app in use
+    // Where things are on an app's tile: the dot of a running one stands on the lower end of the pill
     void mark(const App &app) {
         const auto size = app.item->button->bounds().size;
-        const bool here = app.group.focused();
-        const double middle = size.width / 2, raise = here ? 1 : 0;
-        const auto &picture = app.item->image ? Box(app.item->glyph) : Box(app.item->word);
         View::performWithoutAnimation([&] {
-            if (picture) picture->setFrame({0, -raise, size.width, size.height});
-            app.dot->setHidden(!here);
-            const double ring = kDot / 2 + 1 / ui::displayScale();
-            app.dot->setFrame({ui::snap(middle - ring), kDotLine - ring + (size.height - kBarHeight) / 2, 2 * ring, 2 * ring});
-            app.alarm->setHidden(!app.group.urgent);
-            app.alarm->setFrame({middle + 7, 1, 12, 18});
+            for (const Box &view : {Box(app.item->glyph), Box(app.item->word)}) {
+                if (view) view->setFrame({0, -kRaise, size.width, size.height});
+            }
+            app.dot->setHidden(!app.group.running());
+            app.dot->setFrame({ui::snap(size.width / 2 - kDot / 2), size.height - kInset - 1 - kDot, kDot, kDot});
+            app.alarm->show(app.group.urgent ? "!" : "", {size.width / 2 + 13, 12});
         });
-        app.item->running = app.group.running();
     }
 
     bool syncApps(bool reload) {
@@ -921,21 +866,14 @@ struct TaskbarPanel::Impl {
             auto &key = app.item;
             if (image != key->image || group.label != app.group.label || reload) {
                 key->image = image;
-                if (image) key->show(image);
+                if (image) key->picture()->setImage(image);
                 else key->say(monogram(group.label), 18, FontWeight::Semibold);
                 if (key->glyph) key->glyph->setHidden(!image);
                 if (key->word) key->word->setHidden(bool(image));
             }
             if (!app.dot) {
-                const double ring = kDot / 2 + 1 / ui::displayScale();
-                app.dot = dock::plate(dock::support(), ring);
-                const auto core = dock::plate(dock::point(), kDot / 2);
-                core->setFrame({1 / ui::displayScale(), 1 / ui::displayScale(), kDot, kDot});
-                app.dot->addSubview(core);
-                key->button->add(app.dot);
-                app.alarm = Word::create(16, FontWeight::Semibold, dock::danger());
-                app.alarm->setText("!");
-                key->button->add(app.alarm);
+                key->button->add(app.dot = ui::plate(kDot / 2, ui::color::mark(), true));
+                key->button->add(app.alarm = Badge::create());
             }
             key->tip = group.label;
             if (group.windows.size() > 1) key->tip += " · 창 " + std::to_string(group.windows.size()) + "개";
@@ -1000,8 +938,8 @@ struct TaskbarPanel::Impl {
                 if (!samePicture(entry.source, source) || !entry.item->image) {
                     entry.source = source;
                     entry.item->image = source ? ui::toGlyph(source, double(std::max(source->width, source->height)) / kTrayIcon) : nullptr;
-                    if (!entry.item->image) entry.item->image = ui::symbol("square.grid.2x2", kSymbol);
-                    entry.item->show(entry.item->image);
+                    if (!entry.item->image) entry.item->image = ui::symbol("square.grid.2x2", 15);
+                    entry.item->picture()->setImage(entry.item->image);
                 }
                 entry.item->tip = !item->tooltipTitle.empty() ? item->tooltipTitle : !item->title.empty() ? item->title : item->id;
                 next.push_back(std::move(entry));
@@ -1018,17 +956,18 @@ struct TaskbarPanel::Impl {
         return changed;
     }
 
-    // Every group uses the same along/across coordinates. The buttons tile the whole of it; a state shows 4 inside.
-    void place(const Key &item, double along, double length, double around = 4) {
+    // Every piece of glass uses the same along/across coordinates. The buttons tile the whole of it; a state shows inside.
+    void place(const Key &item, double along, double length, double wide, double radius = kPill / 2) {
         const double depth = geometry.thickness;
         const auto turn = [this](double at, double across, double wide, double deep) {
             return rail() ? RectD{across, at, deep, wide} : RectD{at, across, wide, deep};
         };
         item->box = turn(along, 0, length, depth);
-        const RectD seat = turn(2, around, length - 4, depth - 2 * around);
+        const RectD seat = turn((length - wide) / 2, kInset, wide, kPill);
         item->seat = {item->box.x + seat.x, item->box.y + seat.y, seat.width, seat.height};
+        item->radius = std::min(radius, ui::capsule(seat.width, seat.height));
         item->button->setFrame(ui::rect(item->box));
-        item->button->seat(ui::rect(seat), std::min(seat.width, seat.height) / 2);
+        item->button->seat(seat, item->radius);
         item->button->reach = rail() ? EdgeInsets{0, kEdgeMargin, 0, kEdgeMargin} : EdgeInsets{kEdgeMargin, 0, kEdgeMargin, 0};
         const ipr::Rect whole{0, 0, item->box.width, item->box.height};
         if (item->glyph) item->glyph->setFrame(whole);
@@ -1038,111 +977,115 @@ struct TaskbarPanel::Impl {
         const double depth = geometry.thickness;
         strip.place(rail() ? RectD{0, along, depth, length} : RectD{along, 0, length, depth});
     }
+    // A button with a round piece of glass to itself
+    void round(Strip &strip, const Key &item, double along) {
+        group(strip, along, kBarHeight);
+        place(item, 0, kBarHeight, kPill);
+    }
 
     double layoutNavigation() {
-        double at = 2;
-        const auto put = [&](const Key &key, double length) {
-            place(key, at, length);
-            at += length;
-        };
-        put(start, rail() ? 44 : 56);
-        for (const auto &key : {overview, search, agent}) put(key, rail() ? 38 : kAction);
-        if (!narrow()) at += kPart;
-        for (const auto &key : spaces) {
-            key->button->setHidden(narrow());
-            if (!narrow()) put(key, rail() ? 26 : kSpace);
+        double at = 0;
+        for (size_t i = 0; i < spaces.size(); ++i) {
+            spaces[i]->button->setHidden(narrow());
+            if (!narrow()) place(spaces[i], 2 + double(i) * kCell, kCell, kPill);
         }
-        const double extent = at + (rail() ? 6 : 4);
-        group(navigation, 0, extent);
-        return extent;
+        navigation.carrier->setHidden(narrow());
+        if (!narrow()) {
+            at = 4 + double(spaces.size()) * kCell;
+            group(navigation, 0, at);
+            at += kGap;
+        }
+        round(windows, overview, at);
+        return at + kBarHeight;
     }
 
     double layoutSystem() {
         const bool side = rail();
-        const double symbols = side ? (hasBattery ? 82 : 58) : 20 + 18 + 8 + 18 + (hasBattery ? 8 + 24 : 0) + (lowBattery ? 36 : 0);
-        double at = side ? 6 : 4;
+        const double symbols = (hasBattery ? 96 : 66) + (lowBattery && !side ? 36 : 0);
+        double at = kInset;
         const auto put = [&](const Key &key, double length) {
-            place(key, at, length);
+            place(key, at, length, length - 4);
             at += length;
         };
-        for (const auto &entry : tray) put(entry.item, 32);
+        for (const auto &entry : tray) put(entry.item, 36);
         trayMore->button->setHidden(trayHidden.empty());
-        if (!trayHidden.empty()) put(trayMore, 32);
-        put(ime, 32);
+        if (!trayHidden.empty()) put(trayMore, 36);
+        put(ime, 40);
         put(status, symbols);
-        // 72 for the longest time, 16 to the end of the glass
-        put(clock, side ? 56 : 96);
+        put(clock, side ? 56 : 110);
         const double span = at + 2;
         const double origin = geometry.length() - span;
         group(system, origin, span);
         if (side) {
             const double wide = geometry.thickness;
-            wifi->setFrame({0, 8, wide, 18});
-            speaker->setFrame({0, 32, wide, 18});
-            battery->setFrame({0, 56, wide, 18});
-            noon->setFrame({0, 7, wide, 20});
-            hour->setFrame({0, 26, wide, 20});
+            wifi->setFrame({0, 6, wide, 24});
+            speaker->setFrame({0, 34, wide, 24});
+            battery->setFrame({0, 64, wide, 24});
+            day->setFrame({0, 9, wide, 17});
+            hour->setFrame({0, 26, wide, 19});
         } else {
-            wifi->setFrame({10, 0, 18, kBarHeight});
-            speaker->setFrame({36, 0, 18, kBarHeight});
-            battery->setFrame({62, 0, 24, kBarHeight});
-            percent->setFrame({90, 0, 34, kBarHeight});
-            hour->setFrame({8, 0, 74, kBarHeight});
+            wifi->setFrame({6, 0, 24, kBarHeight});
+            speaker->setFrame({34, 0, 24, kBarHeight});
+            battery->setFrame({62, 0, 28, kBarHeight});
+            percent->setFrame({93, 0, 36, kBarHeight});
+            // 20 to the end of the glass
+            day->setFrame({0, kBarHeight / 2. - 18, 92, 17});
+            hour->setFrame({0, kBarHeight / 2. - 1, 92, 19});
         }
-        noon->setHidden(!side);
-        hour->setAlignment(side ? TextAlignment::Center : TextAlignment::Right);
+        for (const auto &line : {day, hour}) line->setTextAlignment(side ? TextAlignment::Center : TextAlignment::Right);
         return origin;
     }
 
     void layoutAll() {
-        const double from = layoutNavigation() + kSideGap;
-        const double to = layoutSystem() - kSideGap;
-        constexpr double pad = 6;
-        const auto fit = fitTiles(std::max(0., to - from - 2 * pad), apps.size(), kAction, kNarrowest);
+        const double from = layoutNavigation() + kGap;
+        const double to = layoutSystem() - kGap;
+        constexpr double round_ = kBarHeight + kGap; // a round button and the way to what is next to it
+        const auto fit = fitTiles(std::max(0., to - from - 2 * round_ - 4), apps.size(), kCell, kNarrowest);
         const size_t tiles = fit.visible + fit.overflow;
-        const double length = 2 * pad + double(tiles) * fit.slot;
+        const double dock = tiles ? 4 + double(tiles) * fit.slot : 0;
+        const double length = tiles ? 2 * round_ + dock : round_ + kBarHeight;
         // In the middle of the screen until an end really needs the room
         const double left = std::clamp(std::round((geometry.length() - length) / 2), from, std::max(from, to - length));
+        round(launch, start, left);
+        round(assistant, agent, left + length - kBarHeight);
         tasks.carrier->setHidden(tiles == 0);
-        group(tasks, left, length);
+        group(tasks, left + round_, dock);
+        const double wide = std::min(kPill, fit.slot - 4);
         for (size_t i = 0; i < apps.size(); ++i) {
             auto &app = apps[i];
             app.item->button->setHidden(i >= fit.visible);
             if (i < fit.visible) {
-                place(app.item, pad + double(i) * fit.slot, fit.slot, 2);
+                place(app.item, 2 + double(i) * fit.slot, fit.slot, wide, kAppRadius);
                 mark(app);
             }
         }
         more->button->setHidden(!fit.overflow);
-        if (fit.overflow) place(more, pad + double(fit.visible) * fit.slot, fit.slot, 2);
+        if (fit.overflow) place(more, 2 + double(fit.visible) * fit.slot, fit.slot, wide, kAppRadius);
         if (const auto key = hovered.lock(); key && key->strip) {
             if (key->button->isHidden()) hover(key, false);
-            else key->strip->lens->aim(key->seat, key->fill(true));
+            else key->strip->wash.aim(key->seat, key->radius);
         }
     }
 
     template <typename Visit> void eachItem(Visit visit) const {
-        for (const auto &key : {start, overview, search, agent, more, trayMore, ime, status, clock}) visit(key);
+        for (const auto &key : {start, overview, agent, more, trayMore, ime, status, clock}) visit(key);
         for (const auto &key : spaces) visit(key);
         for (const auto &app : apps) visit(app.item);
         for (const auto &entry : tray) visit(entry.item);
     }
 
-    // What is open or in use, one fill each
+    // What is open or in use lies on the pill
     void choose() {
         const auto open = [this](PanelId panel) { return openPanels.contains(panel); };
-        const auto anchor = menuAnchor.lock();
         eachItem([](const Key &key) { key->chosen = false; });
         start->chosen = open(PanelId::StartMenu);
         overview->chosen = open(PanelId::Overview);
-        search->chosen = open(PanelId::Launcher);
         agent->chosen = open(PanelId::QuickAgent) || open(PanelId::AgentHub);
         status->chosen = open(PanelId::ControlCenter);
         if (workspace >= 1 && workspace <= int(spaces.size())) spaces[size_t(workspace - 1)]->chosen = true;
         for (const auto &app : apps) {
             if (app.group.focused()) (app.item->button->isHidden() ? more : app.item)->chosen = true;
         }
-        if (anchor) anchor->chosen = true;
         eachItem([this](const Key &key) { paint(key); });
     }
 
@@ -1153,10 +1096,10 @@ struct TaskbarPanel::Impl {
             hovered.reset();
             hideTip();
             paint(key);
-            // Let a neighbor take the lens over before it goes
+            // Let a neighbor take the wash over before it goes
             later.run([this, owner = key->strip] {
                 const auto next = hovered.lock();
-                if (owner && (!next || owner != next->strip)) owner->lens->clear();
+                if (owner && (!next || owner != next->strip)) owner->wash.clear();
                 evaluate();
             });
             return;
@@ -1164,10 +1107,10 @@ struct TaskbarPanel::Impl {
         const auto old = hovered.lock();
         hovered = key;
         if (old && old != key) {
-            if (old->strip && old->strip != key->strip) old->strip->lens->clear();
+            if (old->strip && old->strip != key->strip) old->strip->wash.clear();
             paint(old);
         }
-        if (key->strip) key->strip->lens->aim(key->seat, key->fill(true));
+        if (key->strip) key->strip->wash.aim(key->seat, key->radius);
         paint(key);
         if (openPanels.empty() && !menu.isOpen() && wantedMenu.empty()) {
             auto delay = std::chrono::steady_clock::now() < warmUntil ? 65ms : 360ms;
@@ -1203,8 +1146,8 @@ struct TaskbarPanel::Impl {
             key->button->isHidden() || key->button->isTracking() || key->tip.empty()) {
             return hideTip();
         }
-        tipWord->setText(key->tip);
-        const double width = std::min({rail() ? 240. : kTipWidth, outputSize.width - 24, std::ceil(tipWord->width()) + 2 * kTipPad});
+        ui::setText(*tipWord, key->tip);
+        const double width = std::min({rail() ? 240. : kTipWidth, outputSize.width - 2 * kEndMargin, std::ceil(ui::textWidth(*tipWord)) + 2 * kTipPad});
         constexpr double height = kTipHeight;
         auto anchor = anchorOf(key);
         if (key == desktop) {
@@ -1239,7 +1182,6 @@ struct TaskbarPanel::Impl {
         request.edge = geometry.edge;
         request.output = output;
         request.anchor = anchorOf(anchor);
-        request.image = anchor->image;
         request.onClosed = [this, closed = std::move(request.onClosed)] {
             if (closed) closed();
             menuAnchor.reset();
@@ -1261,12 +1203,10 @@ struct TaskbarPanel::Impl {
     }
 
     void openAppMenu(const App &app) {
-        enum { Launch = 1, Pin, Unpin, Park, Close, Action = 100, Window = 1000 };
+        enum { Launch = 1, Show, Pin, Unpin, Park, Close, Action = 100, Window = 1000 };
         const auto &group = app.group;
         MenuPopup::Request request;
         request.owner = "app:" + group.key;
-        request.title = group.label;
-        if (group.windows.size() > 1) request.detail = "창 " + std::to_string(group.windows.size()) + "개";
         auto &rootMenu = request.root;
         if (group.windows.size() > 1 && context.services.hypr) {
             const auto &windows = context.services.hypr->windows();
@@ -1289,21 +1229,19 @@ struct TaskbarPanel::Impl {
             request.symbols.emplace(id, symbol);
         };
         if (entry) {
-            add(Launch, group.running() ? "새 창 열기" : "열기", group.running() ? "plus.square.on.square" : "arrow.up.right");
+            add(Launch, group.running() ? "새 창" : "열기", group.running() ? "plus" : "arrow.up.right");
             for (const auto &action : entry->actions) {
                 if (action.id == "new-window") continue;
                 add(Action + int(actions.size()), action.name, "arrow.up.right");
                 actions.push_back(action.id);
             }
-            divide(rootMenu);
-            if (group.pinned) add(Unpin, "고정 해제", "pin.slash");
-            else add(Pin, "작업 표시줄에 고정", "pin");
         }
+        if (group.running()) add(Show, "모든 창 보기", "macwindow");
+        divide(rootMenu);
+        if (entry) add(group.pinned ? Unpin : Pin, group.pinned ? "하단바에서 빼기" : "하단바에 고정", "pin");
         if (group.running()) {
             add(Park, "버블로 보관", "archivebox");
-            divide(rootMenu);
-            add(Close, group.windows.size() > 1 ? "모든 창 닫기" : "창 닫기", "xmark.circle");
-            request.closing = {Close};
+            add(Close, "종료", "xmark");
         }
         request.onPick = [this, group, actions](int id) {
             auto *apps = context.services.apps;
@@ -1315,6 +1253,8 @@ struct TaskbarPanel::Impl {
                 apps->launchAction(*entry, actions[size_t(id - Action)]);
             } else if (id == Launch && entry) {
                 apps->launch(*entry);
+            } else if (id == Show) {
+                act(context.actions.openOverview, true);
             } else if ((id == Pin || id == Unpin) && entry) {
                 auto ids = pinIds();
                 std::erase(ids, group.appId);
@@ -1378,7 +1318,6 @@ struct TaskbarPanel::Impl {
         if (!item) return;
         MenuPopup::Request request;
         request.owner = key;
-        request.title = !item->title.empty() ? item->title : item->id;
         request.root = tree;
         request.onPick = [service, key](int id) { service->clickMenuItem(key, id); };
         request.onLevel = [this, service, key](int id) {
@@ -1397,7 +1336,6 @@ struct TaskbarPanel::Impl {
         if (!service) return;
         MenuPopup::Request request;
         request.owner = "tray";
-        request.title = "숨겨진 아이콘";
         const auto keys = trayHidden;
         for (size_t i = 0; i < keys.size(); ++i) {
             const auto *item = service->item(keys[i]);

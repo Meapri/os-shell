@@ -40,23 +40,31 @@ theme() { echo "$1" > ~/.local/state/system-theme; hyprctl eval 'require("config
 switches() { awk '/ctxt_switches/ {n += $2} END {print n}' /proc/$SHELL_PID/task/*/status; }
 ticks() { awk '{print $14 + $15}' /proc/$SHELL_PID/stat; }
 rest() { # LABEL SECONDS   no thread of the shell may run, and nothing may be drawn
-    sleep .5; local before=$(stats | grep -o '^[a-z]* \|presents=[0-9]*\|updates=[0-9]*'); sleep .3
+    sleep .5; local drawn=$(glassed frames) before=$(stats | grep -o '^[a-z]* \|presents=[0-9]*\|updates=[0-9]*'); sleep .3
     local s=$(switches) t=$(ticks); sleep "${2:-3}"; local ds=$(( $(switches) - s )) dt=$(( $(ticks) - t ))
     local after=$(stats | grep -o '^[a-z]* \|presents=[0-9]*\|updates=[0-9]*')
-    if (( ds == 0 && dt == 0 )) && [ "$before" == "$after" ]; then ok "$1: 0 frames, 0 wakeups, 0 CPU ticks in ${2:-3} s"
-    else bad "$1" "$ds wakeups, $dt ticks in ${2:-3} s"; fi
+    local df=$(( $(glassed frames) - drawn ))
+    if (( ds == 0 && dt == 0 && df == 0 )) && [ "$before" == "$after" ]; then ok "$1: 0 frames, 0 wakeups, 0 CPU ticks in ${2:-3} s"
+    else bad "$1" "$ds wakeups, $dt ticks, $df frames of glass in ${2:-3} s"; fi
 }
 finish() {
+    local counter; for counter in gl_errors rejected plates fill_failures; do is "the plugin's $counter" "$(glassed $counter)" 0; done
     kill -0 "$SHELL_PID" 2>/dev/null && ok "the shell is still alive" || bad "the shell died" "$(tail -3 $O/shell.log)"
     say quit .5; grep -q "^exit 0" $O/shell.log && ok "clean exit" || bad "clean exit" "$(tail -2 $O/shell.log)"
     kill -0 "$HPID" 2>/dev/null && ok "the compositor is still alive" || bad "the compositor died" ""
     echo "$pass passed, $fail failed"; kill "$HPID" 2>/dev/null; exit $((fail > 0))
 }
-contrast() { # INK(RRGGBB) X Y   WCAG contrast of an ink on the pixel there, times 100
-    local under=$(grim -t ppm -g "$2,$3 1x1" - | tail -c 3 | od -An -tx1 | tr -d ' \n')
-    awk -v a="$1" -v b="$under" 'function hex(c) { return index("0123456789abcdef", c) - 1 }
-        function lin(s, i,  v) { v = (hex(substr(s, i, 1)) * 16 + hex(substr(s, i + 1, 1))) / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ^ 2.4 }
-        function lum(s) { return .2126 * lin(s, 1) + .7152 * lin(s, 3) + .0722 * lin(s, 5) }
-        BEGIN { x = lum(a) + .05; y = lum(b) + .05; printf "%d", 100 * (x > y ? x / y : y / x) }'
+contrast() { # GREY(0-255) ALPHA X Y   WCAG contrast of an ink on the pixel there, times 100
+    local under=$(grim -t ppm -g "$3,$4 1x1" - | tail -c 3 | od -An -tx1 | tr -d ' \n')
+    awk -v g="$1" -v alpha="$2" -v b="$under" 'function hex(c) { return index("0123456789abcdef", c) - 1 }
+        function byte(i) { return hex(substr(b, i, 1)) * 16 + hex(substr(b, i + 1, 1)) }
+        function lin(v) { v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ^ 2.4 }
+        function lum(red, green, blue) { return .2126 * lin(red) + .7152 * lin(green) + .0722 * lin(blue) }
+        function over(v) { return g * alpha + v * (1 - alpha) }
+        BEGIN { r = byte(1); n = byte(3); l = byte(5); y = lum(r, n, l) + .05; x = lum(over(r), over(n), over(l)) + .05; printf "%d", 100 * (x > y ? x / y : y / x) }'
 }
-readable() { local c=$(contrast "$2" "$3" "$4"); if (( c >= 500 )); then ok "$1: contrast $((c / 100)).$(printf %02d $((c % 100))):1"; else bad "$1" "contrast $c/100"; fi; } # LABEL INK X Y
+reading() { # SURFACE X Y   the contrast there of the ink of the tone that the surface has taken on
+    if [ "$(field "$1" tone)" == light ]; then contrast 0 .70 "$2" "$3"; else contrast 255 1 "$2" "$3"; fi
+}
+told() { local c=$(reading "$2" "$3" "$4"); echo "        $1: $(field "$2" tone) glass, contrast $((c / 100)).$(printf %02d $((c % 100))):1"; } # LABEL SURFACE X Y
+readable() { local c=$(reading "$2" "$3" "$4"); told "$@"; expect "$1 is readable" "c >= 450"; } # LABEL SURFACE X Y

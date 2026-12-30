@@ -1,8 +1,7 @@
 #include "kit.hpp"
 
-#include "model.hpp"
-
-#include "UiUi/Gestures/TapGestureRecognizer/TapGestureRecognizer.h"
+#include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
+#include "UiUi/VisualEffects/GlassEffect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,58 +14,33 @@ using namespace uiui;
 // ---- Colors ----
 
 namespace {
-template <typename Pick> Color adaptive(Pick pick) {
-    return Color::dynamic([pick](const TraitCollection &traits) {
-        return pick(traits.userInterfaceStyle != UserInterfaceStyle::Dark);
+Color white(float dark, float darkAlpha, float light, float lightAlpha) {
+    return Color::dynamic([=](const TraitCollection &traits) {
+        const bool isDark = traits.userInterfaceStyle == UserInterfaceStyle::Dark;
+        return Color::withWhite(isDark ? dark : light).withAlphaComponent(isDark ? darkAlpha : lightAlpha);
     });
-}
-Color hex(uint32_t rgb, float alpha = 1) {
-    return {float(rgb >> 16 & 0xff) / 255, float(rgb >> 8 & 0xff) / 255, float(rgb & 0xff) / 255, alpha};
 }
 } // namespace
 
-// One object per color: views compare dynamic colors by identity.
-namespace ink {
-#define INK(NAME, LIGHT, DARK)                                                                                         \
+namespace tone {
+#define TONE(NAME, DARK, DARK_ALPHA, LIGHT, LIGHT_ALPHA)                                                               \
     const Color &NAME() {                                                                                              \
-        static const Color c = adaptive([](bool light) { return light ? LIGHT : DARK; });                              \
-        return c;                                                                                                      \
+        static const Color color = white(DARK, DARK_ALPHA, LIGHT, LIGHT_ALPHA);                                        \
+        return color;                                                                                                  \
     }
-INK(primary, hex(0x0a0f1c), hex(0xffffff))
-INK(secondary, hex(0x1e2638), hex(0xedf3ff))
-INK(muted, hex(0x283146), hex(0xdbe5f8))
-INK(subtle, hex(0x101c38, 0.048f), hex(0xe2ecff, 0.055f))
-INK(well, hex(0x101c38, 0.058f), hex(0xe2ecff, 0.072f))
-INK(wellHover, hex(0x101c38, 0.095f), hex(0xe2ecff, 0.120f))
-INK(wellPressed, hex(0x101c38, 0.140f), hex(0xe2ecff, 0.175f))
-INK(tileBadgeOff, hex(0x101c38, 0.085f), hex(0xe2ecff, 0.125f))
-INK(hover, hex(0x101c38, 0.085f), hex(0xe2ecff, 0.115f))
-INK(pressed, hex(0x101c38, 0.135f), hex(0xe2ecff, 0.170f))
-INK(raised, hex(0xffffff, 0.84f), hex(0xeef3ff, 0.170f))
-INK(hairline, hex(0x101c38, 0.11f), hex(0xe2ecff, 0.14f))
-INK(groove, hex(0x101c38, 0.13f), hex(0xe6eeff, 0.16f))
-INK(cobalt, hex(0x2b6cf6), hex(0x4f8bff))
-INK(cobaltText, hex(0x0d287a), hex(0xe8f2ff))
-INK(cobaltTint, hex(0x2b6cf6, 0.14f), hex(0x4f8bff, 0.23f))
-INK(cobaltHover, hex(0x2b6cf6, 0.20f), hex(0x4f8bff, 0.30f))
-INK(cobaltPressed, hex(0x2b6cf6, 0.26f), hex(0x4f8bff, 0.37f))
-INK(sliderFill, hex(0x2b6cf6, 0.20f), hex(0x4f8bff, 0.32f))
-INK(sliderDim, hex(0x101c38, 0.10f), hex(0xe2ecff, 0.12f))
-INK(emerald, hex(0x059669), hex(0x34d399))
-INK(emeraldTint, hex(0x059669, 0.14f), hex(0x34d399, 0.22f))
-INK(amber, hex(0xd97706), hex(0xfbbf24))
-INK(coral, hex(0xe11d48), hex(0xfb7185))
-INK(coralText, hex(0x63041c), hex(0xffe6ec))
-INK(coralTint, hex(0xe11d48, 0.105f), hex(0xfb7185, 0.22f))
-#undef INK
-const Color &white() { static const Color c = Color::white(); return c; }
-const Color &clear() { static const Color c = Color::clear(); return c; }
-} // namespace ink
-
-void motion::run(double seconds, bool animated, const std::function<void()> &change) {
-    if (animated) View::animateSpring(seconds, 0, 0, 0, {}, change);
-    else View::performWithoutAnimation(change);
+TONE(ink, 1, 1, 0, .70f)
+TONE(sub, 1, .86f, 0, .70f)
+TONE(part, 1, .50f, 0, .50f)
+TONE(fill, 1, .11f, 1, .70f)
+TONE(over, 1, .18f, 1, .90f)
+TONE(solid, 1, .70f, 0, .70f)
+TONE(paper, .07f, 1, .96f, 1)
+#undef TONE
+const Color &clear() {
+    static const Color color = Color::clear();
+    return color;
 }
+} // namespace tone
 
 // ---- Images ----
 
@@ -112,8 +86,11 @@ std::shared_ptr<const Image> imageFromRgba(const os_services::RgbaImage &image, 
     return Image::fromSource(std::make_shared<PixelSource>(image), scale);
 }
 
-std::shared_ptr<const Image> symbol(std::string_view name, double points, ImageSymbolWeight weight) {
-    return Image::systemNamed(name, ImageSymbolConfiguration::withPointSize(points, weight));
+std::shared_ptr<const Image> symbol(std::string_view name, double points, ImageSymbolWeight weight, double scale) {
+    if (name.empty()) return nullptr;
+    auto configuration = ImageSymbolConfiguration::withPointSize(points, weight);
+    if (scale > 0) configuration = configuration.applying(ImageSymbolConfiguration::withDisplayScale(scale));
+    return Image::systemNamed(name, configuration);
 }
 
 std::shared_ptr<const Image> IconCache::app(const std::string &id, double points, double scale) {
@@ -151,6 +128,50 @@ void IconCache::pruneExcept(const std::unordered_set<std::string> &keepIds) {
 
 // ---- Views ----
 
+ipr::Rect frameOf(const View &view) {
+    const auto size = view.bounds().size;
+    const auto center = view.center();
+    return {center.x - size.width / 2, center.y - size.height / 2, size.width, size.height};
+}
+
+double scaleOf(const View &view) { return std::max(1.0, view.traitCollection().displayScale); }
+
+void ease(double seconds, const std::function<void()> &change, std::function<void(bool)> done) {
+    View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut, 1, false, false, false, true), change, std::move(done));
+}
+
+void setCorner(View &view, double radius) {
+    view.layer()->setCornerRadius(radius);
+    view.layer()->setCornerCurve(ipr::CornerCurve::Continuous);
+}
+
+void lift(View &view) {
+    view.layer()->setShadowColor({0, 0, 0, 1});
+    view.layer()->setShadowOpacity(.14f);
+    view.layer()->setShadowRadius(3);
+    view.layer()->setShadowOffset({0, 1});
+}
+
+double textWidth(const Label &label) { return std::ceil(label.sizeThatFits({1000, 100}).width); }
+
+void Glass::setFrame(ipr::Rect frame) const {
+    sheet->setFrame(frame);
+    body->setFrame({0, 0, frame.size.width, frame.size.height});
+}
+
+Glass makeGlass(double radius) {
+    Glass glass{std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular)),
+                std::make_shared<View>()};
+    glass.sheet->setContinuousCornerRadius(radius);
+    TraitCollection plain;
+    plain.vibrancy = UserInterfaceVibrancy::None;
+    plain.userInterfaceRenderingMode = UserInterfaceRenderingMode::Standard;
+    glass.body->setTraitOverrides(plain);
+    glass.body->setTintColor(tone::ink());
+    glass.sheet->contentView()->addSubview(glass.body);
+    return glass;
+}
+
 std::shared_ptr<Label> makeLabel(double points, FontWeight weight, const Color &color, TextAlignment alignment) {
     auto label = std::make_shared<Label>();
     label->setFont(Font::systemFont(points, weight));
@@ -160,60 +181,13 @@ std::shared_ptr<Label> makeLabel(double points, FontWeight weight, const Color &
     return label;
 }
 
-std::shared_ptr<View> makeFill(const Color &color, double radius) {
-    auto view = std::make_shared<View>();
-    view->setBackgroundColor(color);
-    view->setUserInteractionEnabled(false);
-    setCorner(*view, radius);
-    return view;
-}
-
-std::shared_ptr<ImageView> makeSymbol(const Color &tint) {
-    auto view = std::make_shared<ImageView>();
-    view->setTintColor(tint);
-    view->setContentGravity(ipr::ContentGravity::Center);
-    view->setUserInteractionEnabled(false);
-    return view;
-}
-
-std::shared_ptr<VisualEffectView> makeGlass(double radius) {
-    auto view = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Clear));
-    view->setContinuousCornerRadius(radius);
-    // Crystal-clear translucent atmospheric veil: lets LumenGlass Clear refraction & bezel bending shine through
-    static const Color veil = adaptive([](bool light) { return light ? hex(0xf6f9ff, 0.29f) : hex(0x0b1020, 0.32f); });
-    view->contentView()->setBackgroundColor(veil);
-    setCorner(*view->contentView(), radius);
-    return view;
-}
-
-std::shared_ptr<LinuxTextField> makeField(const std::string &placeholder, double points, double inset) {
-    auto field = std::make_shared<LinuxTextField>();
-    field->setFont(Font::systemFont(points));
-    field->setTextColor(ink::primary());
-    field->setTintColor(ink::cobalt());
-    field->setPlaceholder(placeholder);
-    field->setPlaceholderColor(ink::muted());
-    field->setContentInsets({0, inset, 0, inset});
-    // The field tints a template image with the vibrant secondary label color
-    if (const auto glass = symbol("magnifyingglass", points)) field->setLeadingImage(glass->withTintColor(ink::muted()));
-    return field;
-}
-
-double textWidth(const Label &label) { return std::ceil(label.sizeThatFits({1000, 100}).width); }
-
-void setCorner(View &view, double radius) {
-    view.layer()->setCornerRadius(radius);
-    view.layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-}
-
-void reveal(ScrollView &scroll, ipr::Rect rect, bool animated) {
+void reveal(ScrollView &scroll, ipr::Rect rect) {
     const double height = scroll.bounds().size.height;
-    const double limit = std::max(0.0, scroll.contentSize().height - height);
     double y = scroll.contentOffset().y;
     if (rect.origin.y < y) y = rect.origin.y;
     else if (rect.origin.y + rect.size.height > y + height) y = rect.origin.y + rect.size.height - height;
-    y = std::clamp(y, 0.0, limit);
-    if (y != scroll.contentOffset().y) scroll.setContentOffset({0, y}, animated);
+    y = std::clamp(y, 0.0, std::max(0.0, scroll.contentSize().height - height));
+    if (y != scroll.contentOffset().y) scroll.setContentOffset({0, y}, false);
 }
 
 bool HoverFilter::moved(ipr::Point point) {
@@ -222,170 +196,240 @@ bool HoverFilter::moved(ipr::Point point) {
     return moved;
 }
 
-// ---- IconView ----
+// ---- SymbolView ----
 
-std::shared_ptr<IconView> IconView::create() {
-    auto view = std::make_shared<IconView>();
+std::shared_ptr<SymbolView> SymbolView::create(std::string_view name, double points, ImageSymbolWeight weight) {
+    auto view = std::make_shared<SymbolView>();
+    view->points_ = points;
+    view->weight_ = weight;
+    view->setTintColor(tone::ink());
+    view->setContentGravity(ipr::ContentGravity::Center);
     view->setUserInteractionEnabled(false);
-    view->image_ = std::make_shared<ImageView>();
-    view->letter_ = makeLabel(13, FontWeight::Semibold, ink::secondary(), TextAlignment::Center);
-    view->addSubview(view->image_);
-    view->addSubview(view->letter_);
+    view->show(name);
     return view;
 }
 
-void IconView::show(std::shared_ptr<const Image> image, const std::string &name) {
-    const bool hasImage = image != nullptr;
-    image_->setContentGravity(ipr::ContentGravity::ResizeAspect);
-    image_->setImage(std::move(image));
-    image_->setHidden(!hasImage);
-    letter_->setHidden(hasImage);
-    letter_->setText(hasImage ? "" : firstLetter(name));
-    setBackgroundColor(hasImage ? ink::clear() : ink::hover());
-    setNeedsLayout();
+void SymbolView::show(std::string_view name) {
+    if (name == name_) return;
+    name_ = name;
+    compose();
 }
 
-void IconView::showSymbol(std::string_view name, double points, const Color &tint) {
-    image_->setContentGravity(ipr::ContentGravity::Center);
-    image_->setTintColor(tint);
-    image_->setImage(symbol(name, points));
-    image_->setHidden(false);
-    letter_->setHidden(true);
-    setBackgroundColor(ink::clear());
-    setNeedsLayout();
+void SymbolView::compose() { setImage(symbol(name_, points_, weight_, scaleOf(*this))); }
+
+void SymbolView::traitCollectionDidChange(const TraitCollection &previous) {
+    ImageView::traitCollectionDidChange(previous);
+    if (previous.displayScale != traitCollection().displayScale) compose();
 }
 
-void IconView::layoutSubviews() {
-    if (bounds().size.width < 1) return; // not placed yet, and no font is that small
-    image_->setFrame(bounds());
-    letter_->setFrame(bounds());
-    letter_->setFont(Font::systemFont(std::round(bounds().size.width * 0.44), FontWeight::Semibold));
-    setCorner(*this, bounds().size.width * 0.26);
-}
+// ---- PanelButton ----
 
-// ---- Tile ----
-
-namespace {
-// See PanelSurface: UiUi takes the pointer for locked there
-struct PanelHoverRecognizer final : HoverGestureRecognizer {
-    bool wantsHoverEventsWhilePointerIsLocked() const override { return true; }
-};
-} // namespace
-
-std::shared_ptr<Tile> Tile::create(double radius) { return create(radius, Colors{}); }
-
-std::shared_ptr<Tile> Tile::create(double radius, Colors colors) {
-    auto tile = std::make_shared<Tile>();
-    tile->colors_ = std::move(colors);
-    setCorner(*tile, radius);
-    tile->setBackgroundColor(tile->colors_.rest);
-    tile->hoverRecognizer_ = std::make_shared<PanelHoverRecognizer>();
-    tile->hoverRecognizer_->addTarget(tile, &Tile::hoverChanged);
-    tile->addGestureRecognizer(tile->hoverRecognizer_);
-    auto secondary = std::make_shared<TapGestureRecognizer>();
-    secondary->setButtonMaskRequired(EventButtonMask::Secondary);
-    secondary->addTarget(tile, &Tile::secondaryClicked);
-    tile->addGestureRecognizer(secondary);
-    return tile;
-}
-
-std::shared_ptr<Tile> Tile::button(std::string_view symbolName, double points, double radius) {
-    auto tile = create(radius);
-    tile->setSymbol(symbolName, points, ink::secondary());
-    return tile;
-}
-
-std::shared_ptr<Tile> Tile::soft(std::string_view symbolName, double points) {
-    auto tile = button(symbolName, points);
-    tile->setColors(softColors());
-    return tile;
-}
-
-void Tile::setSymbol(std::string_view name, double points, const Color &tint) {
-    if (!symbol_) {
-        symbol_ = makeSymbol(tint);
-        addSubview(symbol_);
+std::shared_ptr<PanelButton> PanelButton::create(Style style, std::function<void()> action) {
+    auto button = std::make_shared<PanelButton>();
+    button->style_ = std::move(style);
+    button->image_ = symbol(button->style_.symbol, button->style_.symbolPoints, ImageSymbolWeight::Semibold);
+    button->layer()->setCornerRadius(button->style_.height / 2);
+    if (button->style_.leading) {
+        // Titles below one another begin in one line, whatever their symbols measure
+        button->setContentHorizontalAlignment(ButtonHorizontalAlignment::Left);
+        button->glyph_ = put(*button, SymbolView::create(button->style_.symbol, button->style_.symbolPoints, ImageSymbolWeight::Semibold),
+                             {button->style_.inset, button->style_.height / 2 - 12, 24, 24});
+        button->image_ = nullptr;
     }
-    symbol_->setTintColor(tint);
-    symbol_->setImage(symbol(name, points));
-    setNeedsLayout();
+    button->setPointerInteractionEnabled(true);
+    button->setAction(std::move(action));
+    button->update();
+    return button;
 }
 
-void Tile::setTitle(const std::string &text, double points, FontWeight weight, const Color &color) {
-    if (!title_) {
-        title_ = makeLabel(points, weight, color, TextAlignment::Center);
-        addSubview(title_);
-    }
-    title_->setFont(Font::systemFont(points, weight));
-    title_->setTextColor(color);
-    title_->setText(text);
-    setNeedsLayout();
+std::shared_ptr<PanelButton> PanelButton::round(
+    std::string_view symbol, double size, double points, std::function<void()> action, Look look
+) {
+    return create({.title = {}, .symbol = std::string(symbol), .height = size, .symbolPoints = points, .look = look}, std::move(action));
 }
 
-double Tile::titleWidth() const { return title_ ? textWidth(*title_) : 0; }
+void PanelButton::setAction(std::function<void()> action) {
+    Button::setAction([action = std::move(action)](const auto &) {
+        const auto run = action; // which may take this button away
+        if (run) run();
+    });
+}
 
-void Tile::setColors(Colors colors) {
-    colors_ = std::move(colors);
+void PanelButton::setTitle(std::string title) {
+    if (title == style_.title) return;
+    style_.title = std::move(title);
     update();
 }
 
-void Tile::touchesEnded(const Touches &touches, const Event &event) {
-    const auto self = shared_from_this();
-    const bool clicked = isEnabled() && isTracking() && isTouchInside();
-    Control::touchesEnded(touches, event);
-    if (clicked && onClick) {
-        const auto handler = onClick; // which may replace the tile's content
-        handler(false);
-    }
+void PanelButton::setSymbol(std::string_view name) {
+    if (name == style_.symbol) return;
+    style_.symbol = name;
+    if (glyph_) return glyph_->show(name);
+    image_ = symbol(name, style_.symbolPoints, ImageSymbolWeight::Semibold, scaleOf(*this));
+    update();
 }
 
-void Tile::secondaryClicked() {
-    if (isEnabled() && onClick) {
-        const auto handler = onClick;
-        handler(true);
-    }
+void PanelButton::setLook(Look look) {
+    if (look == style_.look) return;
+    style_.look = look;
+    update();
 }
 
-void Tile::hoverChanged() {
-    const auto state = hoverRecognizer_->state();
-    const bool inside = state == GestureState::Began || state == GestureState::Changed;
-    if (hovered_ != inside) {
-        hovered_ = inside;
-        update();
-    }
-    if (onHover) {
-        std::optional<ipr::Point> point;
-        if (inside) {
-            const auto local = hoverRecognizer_->locationInView(shared_from_this());
-            const auto root = std::static_pointer_cast<View>(window());
-            point = local && root ? convertPointToView(*local, root) : std::nullopt;
-            if (!point) return;
+void PanelButton::setFocused(bool focused) {
+    if (focused == focused_) return;
+    focused_ = focused;
+    update();
+}
+
+void PanelButton::settle() {
+    if (!hovered_) return;
+    hovered_ = false;
+    update();
+}
+
+void PanelButton::update() {
+    const bool titled = !style_.title.empty(), solid = focused_ || style_.look == Look::Solid;
+    ButtonConfiguration next;
+    next.style = solid ? ButtonConfiguration::Style::Filled
+                 : style_.look == Look::Fill ? ButtonConfiguration::Style::Gray : ButtonConfiguration::Style::Plain;
+    if (titled) next.title = style_.title;
+    next.image = image_;
+    next.imagePadding = titled ? 6 : 0;
+    next.cornerRadius = style_.height / 2;
+    next.contentInsets = titled ? ButtonInsets{0, style_.inset + (glyph_ ? 36 : 0), 0, style_.inset} : ButtonInsets{};
+    next.titleFont = Font::systemFont(style_.points, FontWeight::Semibold);
+    next.foregroundColor = solid ? tone::paper() : tone::ink();
+    next.backgroundColor = solid ? tone::solid()
+                           : style_.look == Look::Fill ? (hovered_ ? tone::over() : tone::fill())
+                                                       : (hovered_ ? tone::fill() : tone::clear());
+    if (glyph_) glyph_->setTintColor(*next.foregroundColor);
+    setConfiguration(std::move(next));
+    if (style_.look == Look::Fill && !solid) lift(*this);
+    else layer()->setShadowOpacity(0);
+}
+
+void PanelButton::layoutSubviews() {
+    Button::layoutSubviews();
+    // The button makes the background of its configuration here, above what was there before
+    if (glyph_ && allSubviews().back() != glyph_) addSubview(glyph_);
+}
+
+void PanelButton::traitCollectionDidChange(const TraitCollection &previous) {
+    Button::traitCollectionDidChange(previous);
+    if (!glyph_ && previous.displayScale != traitCollection().displayScale)
+        image_ = symbol(style_.symbol, style_.symbolPoints, ImageSymbolWeight::Semibold, scaleOf(*this));
+    else return;
+    update();
+}
+
+std::optional<PointerStyle> PanelButton::pointerInteractionStyleForRegion(PointerInteraction &, const std::shared_ptr<PointerRegion> &) {
+    return PointerStyle::systemPointerStyle(); // neither lifted nor enlarged
+}
+
+void PanelButton::pointerInteractionWillEnterRegion(
+    PointerInteraction &, const std::shared_ptr<PointerRegion> &, PointerInteractionAnimator &
+) {
+    hovered_ = true;
+    update();
+    if (onHover) onHover(true);
+}
+
+void PanelButton::pointerInteractionWillExitRegion(
+    PointerInteraction &, const std::shared_ptr<PointerRegion> &, PointerInteractionAnimator &
+) {
+    hovered_ = false;
+    update();
+    if (onHover) onHover(false);
+}
+
+ipr::Rect PanelButton::titleRectForContentRect(ipr::Rect content) const {
+    auto title = Button::titleRectForContentRect(content);
+    const double end = content.origin.x + content.size.width;
+    title.origin.x = std::max(title.origin.x, content.origin.x);
+    title.size.width = std::min(title.size.width, end - title.origin.x);
+    return title;
+}
+
+// ---- The pill and the segments ----
+
+std::shared_ptr<LiquidLensView> makePill() {
+    auto pill = std::make_shared<LiquidLensView>(LiquidLensStyle::Large);
+    pill->setUserInteractionEnabled(false);
+    pill->setRestingBackgroundColor(tone::fill());
+    pill->setRestingShadow(LiquidLensRestingShadow{.color = Color::black(), .opacity = .14f, .radius = 3, .offset = {0, 1}});
+    return pill;
+}
+
+void placePill(LiquidLensView &pill, ipr::Rect frame) {
+    View::performWithoutAnimation([&] {
+        if (pill.bounds().size != frame.size) {
+            pill.setBounds({0, 0, frame.size.width, frame.size.height});
+            pill.setLensGeometry({frame.size.width / 2, frame.size.height / 2}, frame.size, frame.size);
         }
-        const auto handler = onHover;
-        handler(point);
+        pill.setCenter({frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2});
+    });
+}
+
+std::shared_ptr<PanelSegments> PanelSegments::create() { return std::make_shared<PanelSegments>(); }
+
+// The control writes in the system's opaque label color. All of its titles are in one view.
+void PanelSegments::dress(View &view) {
+    const auto &name = view.layer()->name();
+    if (name == "SegmentContentComposition") view.setAlpha(float(tone::ink().components(traitCollection()).alpha));
+    // Under the pointer a segment shows a lens of its own
+    if (name == "SegmentSelectionIndicator") static_cast<LiquidLensView &>(view).setRestingBackgroundColor(tone::fill());
+    for (const auto &child : view.allSubviews()) dress(*child);
+}
+
+void PanelSegments::layoutSubviews() {
+    SegmentedControl::layoutSubviews();
+    if (const auto lens = liquidLensView(); lens && !dressed_) { // it is not there from the start
+        dressed_ = true;
+        lens->setRestingBackgroundColor(tone::fill());
+        lens->setRestingShadow(LiquidLensRestingShadow{.color = Color::black(), .opacity = .14f, .radius = 3, .offset = {0, 1}});
     }
+    View::performWithoutAnimation([this] { dress(*this); });
 }
 
-void Tile::stateDidChange() {
-    Control::stateDidChange();
-    if (wasHighlighted_ != isHighlighted()) {
-        wasHighlighted_ = isHighlighted();
-        const double scale = wasHighlighted_ ? 0.97 : 1;
-        motion::run(motion::press, true, [&] { setTransform(ipr::Transform3D::scale(scale, scale)); });
-    }
-    setAlpha(isEnabled() ? 1 : 0.42);
-    update();
+void PanelSegments::traitCollectionDidChange(const TraitCollection &previous) {
+    SegmentedControl::traitCollectionDidChange(previous);
+    View::performWithoutAnimation([this] { dress(*this); });
 }
 
-void Tile::layoutSubviews() {
-    Control::layoutSubviews();
-    if (symbol_) symbol_->setFrame(bounds());
-    if (title_) title_->setFrame(bounds());
+void PanelSegments::pointerInteractionWillEnterRegion(
+    PointerInteraction &interaction, const std::shared_ptr<PointerRegion> &region, PointerInteractionAnimator &animator
+) {
+    SegmentedControl::pointerInteractionWillEnterRegion(interaction, region, animator);
+    View::performWithoutAnimation([this] { dress(*this); });
 }
 
-void Tile::update() {
-    const Color &color = isHighlighted() ? colors_.pressed : hovered_ ? colors_.hover : colors_.rest;
-    if (!(backgroundColor() == color)) setBackgroundColor(color);
+// ---- The rest ----
+
+std::shared_ptr<ProgressView> makeProgress() {
+    auto view = std::make_shared<ProgressView>();
+    view->setProgressTintColor(tone::part());
+    view->setUserInteractionEnabled(false);
+    return view;
+}
+
+std::shared_ptr<LinuxTextField> makeField(const std::string &placeholder) {
+    auto field = std::make_shared<LinuxTextField>();
+    field->setFont(Font::systemFont(15, FontWeight::Medium));
+    field->setTextColor(tone::ink());
+    field->setTintColor(tone::ink());
+    field->setPlaceholder(placeholder);
+    field->setPlaceholderColor(tone::sub());
+    field->setContentInsets({0, 16, 0, 16});
+    field->setBackgroundColor(tone::fill());
+    field->layer()->setCornerRadius(22);
+    lift(*field);
+    return field;
+}
+
+void setFieldSymbol(LinuxTextField &field, double scale) {
+    // A plain template would get the system's secondary color
+    if (const auto glass = symbol("magnifyingglass", 16, ImageSymbolWeight::Medium, scale))
+        field.setLeadingImage(glass->withTintColor(tone::ink()));
 }
 
 } // namespace os_shell::menus

@@ -12,11 +12,11 @@ while True:
     except TimeoutError: pass
     if not sent and os.path.exists("/tmp/fake/done"):
         sent = True
-        for c in kept: c.sendall((json.dumps({"event": "task_update", "task": {**task, "status": "done"}, "runningCount": 0}) + "\n").encode())
+        for c in kept: c.sendall((json.dumps({"event": "task_update", "task": {**task, "status": "done", "finishedAt": int(time.time() * 1000)}, "runningCount": 0}) + "\n").encode())
 P
-sleep .4; . /tmp/e2e/start-places.sh
+sleep .4; . /tmp/e2e/common.sh
 say d "open start"; up start; shot task-$THEME 0; cards 1 "still one card"
 typed start fi; shot task-search 0; inject hold 14 20 hold 14 20; sleep .5
-inject move $((START + 200)) $((FLOOR - 28)) click; saw d "action openAgentHub \\[t1\\]" "a click opens it in the hub"; hidden start
-touch /tmp/fake/done; sleep .5; say d "open start"; up start; shot task-done 0; sleep 11; still start "the row is gone with the work" 2
+inject move $((START_X + 200)) $((FLOOR - 143)) click; saw d "action openAgentHub \\[t1\\]" "a click opens it in the hub"; hidden start
+touch /tmp/fake/done; sleep .5; say d "open start"; up start; shot task-done 0; sleep 11; still start "with what is done" 2
 bye

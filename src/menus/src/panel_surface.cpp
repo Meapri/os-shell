@@ -1,5 +1,8 @@
 #include "panel_surface.hpp"
 
+#include "kit.hpp"
+#include "os_shell/bar/bar_model.hpp"
+
 #include "UiUi/Events/EventDispatcher.h"
 
 namespace os_shell::menus {
@@ -12,6 +15,22 @@ constexpr double kSmall = 0.96;
 // The compositor gives the focus back when the layer is gone; a focus request has to come later.
 constexpr auto kFocusDelay = 30ms;
 } // namespace
+
+wayland::Size focusedOutput(const ShellContext &context) {
+    const auto outputs = context.app.outputs();
+    if (const auto *hypr = context.services.hypr)
+        for (const auto &monitor : hypr->monitors())
+            for (const auto &output : outputs)
+                if (monitor.focused && output.name == monitor.name) return output.size;
+    return outputs.empty() ? wayland::Size{1280, 800} : outputs.front().size;
+}
+
+double roomBesideBar(const ShellContext &context) {
+    const auto *system = context.services.system;
+    const auto edge = system ? system->barPrefs().edge : std::string();
+    const bool side = edge == "left" || edge == "right";
+    return focusedOutput(context).height - (side ? 0 : bar::barDepth(false)) - 2 * kMargin;
+}
 
 PanelSurface::PanelSurface(
     ShellContext &context, wayland::LayerConfig config, const std::function<void(View &)> &build,
@@ -36,7 +55,7 @@ PanelSurface::PanelSurface(
     host_->setAppearance(light_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
     host_->setAdaptiveAppearance(true);
     // UiUi drops every hover of a scene that does not draw the pointer itself, and LinuxHost leaves that to the
-    // compositor. With a locked pointer it draws none, and still tells recognizers that ask for it (Tile's).
+    // compositor. With a locked pointer it draws none, and still tells recognizers that ask for it.
     // The arbiter, which would draw it, only knows of a lock that is newer than itself.
     host_->contentWindow()->eventDispatcher()->pointerArbiter();
     host_->windowScene()->setPointerLocked(true);
