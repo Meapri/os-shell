@@ -14,7 +14,7 @@ says "size=$SIZE" "the window is $SIZE"
 for s in appearance windows network bluetooth sound trackpad input lumen power agent about; do
     /tmp/os-settings --section $s; says "section=$s" "$s"; sleep .5; snap $s
     # What does not fit is looked at, too
-    inject type '<End>'; sleep .7; snap $s-end
+    inject hold 107 30; sleep .7; snap $s-end
 done
 /tmp/os-settings --section appearance; sleep .3; press "화면 밝기 값" 1; sleep .5; snap wheel; inject type '<Esc>'; sleep .7
 if [ -e /tmp/fakebin/pkexec ]; then
@@ -23,5 +23,5 @@ if [ -e /tmp/fakebin/pkexec ]; then
     press "다른 외모 추가"; says "scan=scanning step=2/5 face=1" "enrollment"; sleep .8; snap enroll
     press "lumen/취소" 1; sleep .6
 fi
-/tmp/os-settings --section appearance; sleep .4; inject type '<Tab><Tab>'; sleep .3; snap focus
+/tmp/os-settings --section appearance; sleep .4; inject hold 15 30; inject hold 15 30; sleep .3; snap focus
 quit; never probe "failed|rror" "without errors"

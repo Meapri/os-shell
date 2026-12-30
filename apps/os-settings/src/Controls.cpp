@@ -1,7 +1,7 @@
 #include "Controls.h"
 #include "UiUi/Gestures/TapGestureRecognizer/TapGestureRecognizer.h"
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
-#include "UiUi/VisualEffects/GlassEffect.h"
+#include "UiUi/Views/LiquidLens/LiquidLensView.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -9,6 +9,8 @@
 namespace settings {
 namespace {
 using namespace uiui;
+
+const LiquidLensRestingShadow kKnobShadow{Color::black(), .26, 3, {0, 1}}, kPillShadow{Color::black(), .14, 3, {0, 1}};
 
 ipr::Point midpoint(ipr::Rect rect) {
     return {rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2};
@@ -37,22 +39,62 @@ class TrackTap final : public TapGestureRecognizer {
     }
 };
 
-Color mixed(Color under, Color over, float amount) {
-    const auto a = under.components(), b = over.components();
-    return {float(a.red + (b.red - a.red) * amount), float(a.green + (b.green - a.green) * amount),
-            float(a.blue + (b.blue - a.blue) * amount), 1};
+// A white knob is lost on a white card without a shadow of its own. The SDK sets its fainter one again whenever a
+// color changes, so this follows every layout.
+class ShadedSlider final : public Slider {
+    protected:
+    void layoutSubviews() override {
+        Slider::layoutSubviews();
+        if (const auto lens = liquidLensView()) lens->setRestingShadow(kKnobShadow);
+    }
+    void traitCollectionDidChange(const TraitCollection &previous) override {
+        Slider::traitCollectionDidChange(previous);
+        setNeedsLayout();
+    }
+    void tintColorDidChange() override {
+        Slider::tintColorDidChange();
+        setNeedsLayout();
+    }
+};
+
+// The SDK's own greys lean towards blue. The part named `layer` of a control gets one that does not.
+void paintPart(const Node &view, std::string_view layer, Color color) {
+    for (const auto &part : view->subviews()) {
+        if (part->layer()->name() == layer) part->setBackgroundColor(color);
+        else paintPart(part, layer, color);
+    }
+}
+
+// The track of a switch that is off has no name, only the SDK's bluish grey. It gets the same grey without the blue.
+void paintOff(const Node &view) {
+    static const Color grey = Color::dynamic([](const TraitCollection &traits) {
+        return Color::withWhite(traits.userInterfaceStyle == UserInterfaceStyle::Dark ? .93f : .24f, .3f);
+    });
+    for (const auto &part : view->subviews()) {
+        if (part->backgroundColor() == Color::tertiaryLabel()) part->setBackgroundColor(grey);
+        else paintOff(part);
+    }
 }
 } // namespace
+
+void paintLabels(const Node &view, Color color) {
+    for (const auto &part : view->subviews()) {
+        if (const auto label = std::dynamic_pointer_cast<Label>(part)) label->setTextColor(color);
+        else paintLabels(part, color);
+    }
+}
 
 void Targets::add(std::string name, const Node &view, std::optional<ipr::Point> point) {
     if (!name.empty()) items.push_back({std::move(name), view, point});
 }
 
-void Targets::print(const Node &window) const {
+void Targets::print(const Node &window, const Find &find) const {
     for (const auto &target : items) {
         auto view = target.view.lock();
         if (!view || view->isHidden()) continue;
-        auto p = view->convertPointToView(target.point.value_or(midpoint(view->bounds())), window);
+        const auto point = target.point.value_or(midpoint(view->bounds()));
+        auto p = view->window() ? view->convertPointToView(point, window) : std::nullopt;
+        if (!p && find) p = find(view, point);
         if (!p) continue;
         std::string name = target.name;
         std::replace_if(name.begin(), name.end(), [](char c) { return c == '\n' || c == '\r' || c == '|'; }, ' ');
@@ -120,14 +162,6 @@ void PressButton::fill(double seconds) {
     View::animate(seconds, 0, {AnimationCurve::EaseOut}, [this, next] { setBackgroundColor(next); });
 }
 
-void makeGlass(const std::shared_ptr<VisualEffectView> &view, GlassEffectStyle style, double radius, bool dark) {
-    if (!view->effect()) view->setEffect(GlassEffect::effectWithStyle(style));
-    view->setContinuousCornerRadius(radius);
-    // The local recipe fills Regular with more white than the compositor's; only there, and only in the light.
-    if (style == GlassEffectStyle::Regular)
-        view->setGlassTintAmountOverride(dark ? std::nullopt : std::optional(.15));
-}
-
 double textWidth(const std::string &value, const Type &type) {
     static const auto ruler = std::make_shared<Label>();
     ruler->setFont(font(type));
@@ -172,7 +206,7 @@ std::vector<std::shared_ptr<Control>> Form::stops() const {
     return found;
 }
 
-std::optional<ipr::Rect> Form::moveFocus(int step) {
+void Form::moveFocus(int step, const std::function<void(const Node &)> &reveal) {
     const auto all = stops();
     if (!step || all.empty()) {
         focus_.reset();
@@ -181,9 +215,9 @@ std::optional<ipr::Rect> Form::moveFocus(int step) {
         const int count = int(all.size());
         const int next = at == all.end() ? (step > 0 ? 0 : count - 1) : (int(at - all.begin()) + step + count) % count;
         focus_ = all[size_t(next)];
+        if (reveal) reveal(all[size_t(next)]->superview());
     }
     drawFocus();
-    return ring_ ? std::optional(frameOf(*ring_)) : std::nullopt;
 }
 
 // Two points clear of the control, two points wide, concentric with it.
@@ -195,26 +229,21 @@ void Form::drawFocus() {
         focus_.reset();
         return;
     }
-    // A button in glass is as large as its glass, which would cut the ring off
-    auto shape = std::static_pointer_cast<View>(control);
-    for (auto up = shape->superview(); up; up = up->superview())
-        if (std::dynamic_pointer_cast<VisualEffectView>(up) && up->bounds().size == shape->bounds().size) shape = up;
-    const auto parent = shape->superview();
-    if (!parent) return;
+    const auto parent = control->superview();
     if (!ring_ || ring_->superview() != parent) {
         if (ring_) ring_->removeFromSuperview();
         ring_ = std::make_shared<ImageView>();
         ring_->setUserInteractionEnabled(false);
         parent->addSubview(ring_);
     }
-    const auto frame = frameOf(*shape);
+    const auto frame = frameOf(*control);
     const auto button = std::dynamic_pointer_cast<PressButton>(control);
     const double radius = button ? button->layer()->cornerRadius() : frame.size.height / 2;
     const ipr::Size size{frame.size.width + 8, frame.size.height + 8};
     if (ring_->bounds().size != size)
         ring_->setImage(outline(size, radius + 4, std::max(1., parent->traitCollection().displayScale)));
     ring_->setFrame({frame.origin.x - 4, frame.origin.y - 4, size.width, size.height});
-    ring_->setTintColor(colors.point);
+    ring_->setTintColor(colors.ink);
 }
 
 bool Form::useFocus(Key key) {
@@ -233,9 +262,6 @@ bool Form::useFocus(Key key) {
     } else if (auto slider = std::dynamic_pointer_cast<Slider>(control)) {
         slider->setValue(std::clamp(slider->value() + float(way) * .05f, 0.f, 1.f), true);
         slider->sendActionsForControlEvents(ControlEvent::ValueChanged);
-    } else if (auto stepper = std::dynamic_pointer_cast<Stepper>(control)) {
-        stepper->setValue(stepper->value() + way);
-        stepper->sendActionsForControlEvents(ControlEvent::ValueChanged);
     } else if (auto segments = std::dynamic_pointer_cast<SegmentedControl>(control)) {
         const int count = int(segments->numberOfSegments());
         const int next = std::clamp(int(segments->selectedSegmentIndex().value_or(0)) + way, 0, std::max(0, count - 1));
@@ -288,65 +314,49 @@ std::shared_ptr<ImageView> Form::icon(const Node &parent, ipr::Point at, const P
     return view;
 }
 
-void Form::line(const Node &parent, double x, double y, double width) {
-    const auto scale = std::max(1., parent->traitCollection().displayScale);
-    auto view = place(parent, {x, std::round(y * scale) / scale, width, 1 / scale});
-    view->setBackgroundColor(colors.rule);
-    view->setUserInteractionEnabled(false);
-}
-
-std::shared_ptr<PressButton> Form::link(const Node &parent, double right, double centerY, std::string name,
-                                        const std::string &title, Action action, std::optional<Color> ink,
-                                        Picture image) {
-    constexpr double inset = 12;
-    const double w = textWidth(title, type::label) + 2 * inset + (image ? 16 + 6 : 0);
-    auto button = place<PressButton>(parent, {right - w + inset, centerY - 22, w, 44});
-    const bool enabled = bool(action);
-    round(button, 12);
-    button->setContent(title, type::label, enabled ? ink.value_or(colors.point) : colors.sub, std::move(image), 0, 6);
-    button->setFills(colors.none(), colors.hover(), colors.press());
-    button->setEnabled(enabled);
-    button->setAction([action = std::move(action)](const auto &) { if (action) action(); });
-    targets.add(std::move(name), button);
-    return button;
-}
-
-std::shared_ptr<PressButton> Form::filled(const Node &parent, ipr::Rect frame, std::string name,
-                                          const std::string &title, Action action, Picture image) {
+std::shared_ptr<PressButton> Form::press(const Node &parent, ipr::Rect frame, std::string name,
+                                         const std::string &title, const Type &type, Action action, Picture image,
+                                         Color ink, Color rest, Color hover, Color held) {
     auto button = place<PressButton>(parent, frame);
     const bool enabled = bool(action);
     round(button, frame.size.height / 2);
-    button->setContent(title, type::chosen, enabled ? colors.onSolid : colors.sub, std::move(image));
-    // Towards the ink, never away from it: the words keep at least the contrast they have at rest.
-    const Color deep = colors.dark ? rgb(0xFFFFFF) : colors.ink;
-    if (enabled) button->setFills(colors.solid, mixed(colors.solid, deep, .06f), mixed(colors.solid, deep, .12f));
-    else button->setFills(colors.hover(), colors.hover(), colors.hover());
+    button->setContent(title, type, enabled ? ink : colors.faint, std::move(image));
+    // What cannot be pressed has no ground of its own
+    if (enabled) button->setFills(rest, hover, held);
+    else button->setFills(colors.none(), colors.none(), colors.none());
     button->setEnabled(enabled);
     button->setAction([action = std::move(action)](const auto &) { if (action) action(); });
     targets.add(std::move(name), button);
     return button;
 }
 
-std::shared_ptr<PressButton> Form::glassy(const Node &parent, ipr::Rect frame, std::string name,
-                                          const std::string &title, Action action, Picture image,
-                                          std::optional<Color> ink) {
-    auto glass = place<VisualEffectView>(parent, frame);
-    makeGlass(glass, GlassEffectStyle::Clear, frame.size.height / 2, colors.dark);
-    auto button = place<PressButton>(glass->contentView(), {0, 0, frame.size.width, frame.size.height});
-    const bool enabled = bool(action);
-    round(button, frame.size.height / 2);
-    button->setContent(title, type::control, enabled ? ink.value_or(colors.ink) : colors.sub, std::move(image));
-    button->setFills(colors.none(), colors.hover(), colors.press());
-    button->setEnabled(enabled);
-    button->setAction([action = std::move(action)](const auto &) { if (action) action(); });
-    targets.add(std::move(name), button);
-    return button;
+std::shared_ptr<PressButton> Form::button(const Node &parent, double right, double centerY, std::string name,
+                                          const std::string &title, Action action, bool plain) {
+    const double w = textWidth(title, type::strong) + 28;
+    return press(parent, {right - w, centerY - 15, w, 30}, std::move(name), title, type::strong, std::move(action), {},
+                 colors.ink, plain ? colors.none() : colors.fill, plain ? colors.fill : colors.hover, colors.press);
+}
+
+std::shared_ptr<PressButton> Form::grey(const Node &parent, ipr::Rect frame, std::string name, const std::string &title,
+                                        Action action, Picture image) {
+    return press(parent, frame, std::move(name), title, type::strong, std::move(action), std::move(image), colors.ink,
+                 colors.fill, colors.hover, colors.press);
+}
+
+std::shared_ptr<PressButton> Form::filled(const Node &parent, ipr::Rect frame, std::string name,
+                                          const std::string &title, Action action) {
+    // Towards the ink, never away from it: the words keep at least the contrast they have at rest.
+    const float at = colors.dark ? .92f : .70f;
+    return press(parent, frame, std::move(name), title, type::strong, std::move(action), {}, colors.onSolid,
+                 colors.solid, colors.solid.withAlphaComponent(at + .04f), colors.solid.withAlphaComponent(at + .08f));
 }
 
 void Form::toggle(const Node &parent, double right, double centerY, const std::string &name, bool on,
                   std::function<void(bool)> change, bool enabled) {
     auto control = place<Switch>(parent, {right - 63, centerY - 14, 63, 28});
-    control->setOnTintColor(colors.switchOn);
+    control->setOnTintColor(colors.on);
+    control->layoutIfNeeded();
+    paintOff(control);
     control->setEnabled(enabled);
     if (control->isOn() != on) control->setOn(on, bool(control->window()));
     control->setAction([change = std::move(change)](const auto &source) {
@@ -364,10 +374,9 @@ void Form::segments(const Node &parent, ipr::Rect frame, const std::string &name
     bool fresh = existing.size() != choices.size();
     for (size_t i = 0; i < choices.size(); ++i) {
         const auto &choice = choices[i];
-        const auto image = choice.image ? symbol(choice.image, 17) : Picture{};
-        if (!fresh && (existing[i].title != choice.label || existing[i].image != image)) fresh = true;
+        if (!fresh && existing[i].title != choice.label) fresh = true;
         if (value == choice.value) selected = i;
-        items.push_back({choice.label, image, true, 0});
+        items.push_back({choice.label, {}, true, 0});
     }
     if (fresh) {
         control->setSegments(std::move(items));
@@ -381,23 +390,32 @@ void Form::segments(const Node &parent, ipr::Rect frame, const std::string &name
         if (i && *i < choices.size()) change(choices[*i].value);
     });
     control->layoutIfNeeded();
+    paintPart(control, "SegmentedControlBackground", colors.well);
+    paintLabels(control, enabled ? colors.ink : colors.faint);
+    control->liquidLensView()->setRestingBackgroundColor(colors.pill);
+    control->liquidLensView()->setRestingShadow(kPillShadow);
     const auto frames = control->segmentFrames();
     for (size_t i = 0; i < choices.size() && i < frames.size(); ++i)
         targets.add(name + "/" + choices[i].label, control, midpoint(frames[i]));
 }
 
 void Form::slider(const Node &parent, ipr::Rect frame, const std::string &name, double fraction,
-                  std::function<void(double)> change, bool enabled, bool continuous) {
-    auto slider = place<Slider>(parent, frame);
+                  std::function<void(double)> change, bool enabled, bool continuous, const char *low,
+                  const char *high) {
+    auto slider = place<ShadedSlider>(parent, frame);
     if (!slider->minimumTrackTintColor()) {
         auto tap = std::make_shared<TrackTap>();
         tap->addTarget(tap, &TrackTap::jump);
         slider->addGestureRecognizer(tap);
     }
     slider->setEnabled(enabled);
-    slider->setMinimumTrackTintColor(colors.track);
+    slider->setMinimumTrackTintColor(colors.part);
     slider->setMaximumTrackTintColor(colors.rest);
-    slider->setThumbTintColor(colors.thumb);
+    slider->setTintColor(colors.ink); // of the two symbols
+    if (low && !slider->minimumValueImage()) {
+        slider->setMinimumValueImage(symbol(low, 17));
+        slider->setMaximumValueImage(symbol(high, 17));
+    }
     slider->setContinuous(continuous);
     if (!slider->isTracking() && std::abs(slider->value() - fraction) > .0001)
         slider->setValue(float(std::clamp(fraction, 0., 1.)));
@@ -408,21 +426,9 @@ void Form::slider(const Node &parent, ipr::Rect frame, const std::string &name, 
     targets.add(name + "/100%", slider, thumbPoint(*slider, 1));
 }
 
-void Form::stepper(const Node &parent, double right, double centerY, const std::string &name, double value,
-                   std::function<void(double)> change, bool enabled) {
-    auto control = place<Stepper>(parent, {right - 94, centerY - 16, 94, 32});
-    control->setEnabled(enabled);
-    if (!control->isTracking() && std::abs(control->value() - value) > .001) control->setValue(value);
-    control->setAction([change = std::move(change)](const auto &source) {
-        change(std::static_pointer_cast<Stepper>(source)->value());
-    });
-    targets.add(name + "/−", control, ipr::Point{23, 16});
-    targets.add(name + "/+", control, ipr::Point{71, 16});
-}
-
-void Form::progress(const Node &parent, ipr::Rect frame, double fraction, Color tint) {
+void Form::progress(const Node &parent, ipr::Rect frame, double fraction) {
     auto bar = place<ProgressView>(parent, frame);
-    bar->setProgressTintColor(tint);
+    bar->setProgressTintColor(colors.part);
     bar->setTrackTintColor(colors.rest);
     if (std::abs(bar->progress() - fraction) > .0001) bar->setProgress(float(fraction), bar->progress() > 0);
 }

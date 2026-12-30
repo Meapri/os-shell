@@ -22,6 +22,7 @@ target_compile_options(os-settings-core PRIVATE -Wall -Wextra)
 target_link_libraries(os-settings-core PUBLIC OsShell::Services)
 
 add_executable(os-settings
+    src/Cards.cpp
     src/Controls.cpp
     src/LineProcess.cpp
     src/Model.cpp

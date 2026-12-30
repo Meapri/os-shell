@@ -11,7 +11,7 @@ echo timeout > $F/lumen.end; press "lumen/닫기" 1; sleep .3; press "다른 외
 rm $F/lumen.end; echo 1 > $F/lumen.hold; press "lumen/다시 시도" 1; says_ "scan=scanning step=1/5 face=1" "and tries again"; press "lumen/취소" 1
 echo silent > $F/lumen.end; press "다른 외모 추가"; says_ "scan=failed" "notices when the program dies"; press "lumen/닫기" 1; rm $F/lumen.end
 sleep .4; away; shot lumen-light-card
-press "추가 얼굴 1"; uncalled "delete" "deleting asks first"; press "추가 얼굴 1"; called "pkexec /usr/local/bin/lumen-id delete --id face-2 --json" "then deletes only that one"
+press "추가 얼굴 1"; uncalled "delete" "deleting asks first"; press "물음/삭제" 1; called "pkexec /usr/local/bin/lumen-id delete --id face-2 --json" "then deletes only that one"
 yes_ "it is gone from the list" '[ -z "$(where "추가 얼굴 1")" ] && [ -n "$(where "기본 얼굴")" ]'
 press "Lumen ID 사용"; called "pkexec /usr/local/bin/lumen-id disable --json" "switches off"
 quit; never probe "failed to|rror" "without errors"

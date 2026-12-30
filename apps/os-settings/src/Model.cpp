@@ -4,6 +4,7 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -165,7 +166,7 @@ void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
             for (const auto &out : outputs) {
                 if (out.pixelSize.width > 0 && out.pixelSize.height > 0) {
                     char text[64];
-                    std::snprintf(text, sizeof(text), "%d × %d · %.4g배", out.pixelSize.width, out.pixelSize.height,
+                    std::snprintf(text, sizeof(text), "%d × %d, %.4g배", out.pixelSize.width, out.pixelSize.height,
                                   out.scale > 0 ? out.scale : 1.0);
                     initialDisplaySummary_ = text;
                     lastDisplaySummary_ = initialDisplaySummary_;
@@ -222,9 +223,8 @@ void Model::startDeferred() {
     system.brightnessChanged.connect([this] {
         if (section_ == Section::Display) refreshSoon();
     });
-    system.prefsChanged.connect([this] {
-        if (section_ == Section::Display) refreshSoon();
-    });
+    // On every page, since the window's own buttons follow them
+    system.prefsChanged.connect([this] { refreshSoon(); });
     system.bluetoothChanged.connect([this] {
         if (section_ == Section::Bluetooth) refreshSoon();
     });
@@ -239,6 +239,7 @@ void Model::startDeferred() {
         refreshSoon();
     });
     hyprland.changed.connect([this] {
+        if (const bool now = windowMaximized(); std::exchange(wasMaximized_, now) != now) refreshSoon();
         if (section_ == Section::Windows) {
             refreshSoon();
         } else if (section_ == Section::Display) {
@@ -266,9 +267,9 @@ void Model::startDeferred() {
 
     enterAsync(section_);
 
-    bool needsRefresh = dark_ != prevDark;
+    bool needsRefresh = dark_ != prevDark || !(system.barPrefs() == initialBarPrefs_);
     if (section_ == Section::Display) {
-        needsRefresh = needsRefresh || !(system.barPrefs() == initialBarPrefs_) || !(system.brightness() == initialBrightness_);
+        needsRefresh = needsRefresh || !(system.brightness() == initialBrightness_);
     } else if (section_ == Section::Battery) {
         needsRefresh = needsRefresh || !(system.battery() == initialBattery_);
     }
@@ -397,13 +398,17 @@ void Model::setWindowControlsCorner(const std::string &corner) {
     system.setPref("windowControlsCorner", corner);
 }
 
+bool Model::windowMaximized() const {
+    return std::ranges::any_of(hyprland.windows(), [](const HyprWindow &w) { return w.pid == getpid() && w.maximized; });
+}
+
 std::string Model::displaySummary() const {
     const auto &monitors = hyprland.monitors();
     if (monitors.empty()) return initialDisplaySummary_;
     const auto focused = std::ranges::find_if(monitors, [](const HyprMonitor &m) { return m.focused; });
     const auto &monitor = focused == monitors.end() ? monitors.front() : *focused;
     char text[64];
-    std::snprintf(text, sizeof(text), "%d × %d · %.4g배", monitor.width, monitor.height, monitor.scale);
+    std::snprintf(text, sizeof(text), "%d × %d, %.4g배", monitor.width, monitor.height, monitor.scale);
     return text;
 }
 

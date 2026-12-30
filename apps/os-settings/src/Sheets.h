@@ -7,7 +7,8 @@
 namespace settings {
 class Sheet : public uiui::ViewController {
     public:
-    // Form sheet of this size, or as much of its height as the window has
+    // Form sheet of this size, or as much of its height as the window has. Not from a constructor: the presentation
+    // needs a sheet that is already owned.
     void configure(ipr::Size size);
     void printTargets(const Node &window) const { form_.targets.print(window); }
     void moveFocus(int step) { form_.moveFocus(step); }
@@ -15,16 +16,17 @@ class Sheet : public uiui::ViewController {
 
     protected:
     void viewDidLoad() override;
-    // Glass and the line with the title and the way out. Returns what to set the rest on.
+    // The ground and the line with the title and the way out. Returns what to set the rest on.
     Node header(const std::string &title, const std::string &closeName, Action close, bool dark);
     Form form_;
 
     private:
-    std::shared_ptr<uiui::VisualEffectView> glass_;
+    Node ground_;
 };
 
 class LumenIdStudio final : public Sheet {
     public:
+    static constexpr ipr::Size kSize{520, 508};
     LumenIdStudio(Model &model, Action retry, Action close);
     void refresh();
     // Lets go of the last picture
@@ -45,6 +47,7 @@ class LumenIdStudio final : public Sheet {
 
 class BrightnessSheet final : public Sheet {
     public:
+    static constexpr ipr::Size kSize{368, 56 + 216 + 24 + 44 + 24};
     BrightnessSheet(Model &model, Action close);
     ~BrightnessSheet() override;
 

@@ -37,32 +37,28 @@ The section Lumen ID lists the enrolled faces and opens the sheet (`LumenIdStudi
 
 ## How it is laid out
 
-Each section is one thing with one name. They stand in four groups (`kList` in `Options.h`): what is on the screen, what it is connected to, what it is worked with, and the machine. Up, Down and Tab follow that order; the numbers of `--section` do not.
+Each section is one thing with one name. They stand in four groups (`kList` in `Options.h`): what is on the screen, what it is connected to, what it is worked with, and the machine. Up and Down follow that order; the numbers of `--section` do not. Tab goes through the controls of the page.
 
-A page begins with its answer, and that is the largest thing on it. The section's own name is small, since the sidebar says it already.
+The window opens at 880×600 and shrinks to 760×480. A sidebar of 212 runs its full height. Beside it stand one line with the name of the section, its state in a few words (`Page::summary`) and the window's buttons, and under that a list of cards that scrolls. The name and the headings of the cards share one left edge; the window's buttons end where the cards end, or stand in the sidebar when they are kept at the left.
 
 | | |
 |---|---|
-| `Level` | an amount in large figures, with the whole width to set it: brightness, volume, pointer speed, battery |
-| `Hero` | a state in words, with the control that changes it: the network, the device, 한글 or 영문, Lumen ID |
-| `ChoiceTiles` | three choices that need a sentence each: the layout, the power profile |
-| `SettingRow`, `SliderRow` | a setting; a hairline divides two of them |
-| `Facts`, `Readings` | what can only be read, set as text so that it never looks like a setting |
+| `Cards` | the page: headings, rows and notes on the SDK's own inset list. A row says what it is at its left and keeps a box at its right for the page's controls |
+| `SectionList` | the sidebar, on the SDK's sidebar list |
+| `Form` | puts the SDK's controls into those boxes and keeps each one across refreshes, so that a drag or an animation is never cut off |
+| `Sheet` | what opens over the window: `LumenIdStudio` and `BrightnessSheet` |
 
-What can be set lies on a soft surface; what can only be read lies on the window itself, so a page never becomes a stack of equal cards. Nothing with an edge lies in something else with one. Symbols are for things in a list (a network, a device, a face), not for settings.
+`Cards` fills the cells that changed itself. The SDK's `reconfigureItemsAtIndexPaths` crashes on a list with separators whose layout waits for an update, which every change of theme causes.
+
+A sheet is configured after it has been made, never in its constructor: the SDK asks for a `shared_ptr` to it.
 
 ## How it looks
 
-Soft and round, on opaque surfaces without glass (`theme` in `Widgets`). Cobalt is for what is on or chosen, and tints the section that is open; Emerald and Amber always come with a word, Coral shows under the pointer of what deletes and in its second question.
+Opaque, without glass, and grey: no color has a hue (`Theme` in `Style`). Standard is a light grey window with white cards and ink of 70 % black, Dark has three steps of near black and white ink. What is on or set is a 50 % grey under a white knob. Nothing has an outline; hairlines only divide the rows of a card and the sidebar from the page. The one ring is the keyboard's focus.
 
-The window opens at 880×600 and shrinks to 760×480, where all sections still fit: a sidebar of 192, and one column of 592 whose text shares one left edge. Surfaces reach 16 further on both sides.
+All text keeps a contrast of at least 4.5:1 to what it lies on, also when it cannot be pressed. Text is 26 and 20 Bold for the names of the section and the window, 14 Semibold for headings, 15 for rows and 13 for what explains them.
 
-- Gaps are 4, 8, 12, 16, 24, 32 or 48. Text is 20, 14, 13 or 12, and 32 for amounts. Numbers that change have digits of one width.
-- Everything low is a pill: buttons and segments 30, sections 32, switches 38×22, a slider's track 6 with a knob of 18. Surfaces have corners of 18, what lights up 6 inside them 12, the sheet 20.
-- A surface has a hairline and a shadow of 8 at 6 %.
-- Switching sections is instant, as it is done with the arrow keys. A press scales to 0.97 in 140 ms, a switch or a choice takes 150 ms, the sheet 200 ms in and 140 ms out, all `ease-out` (`motion` in `Controls`).
-
-`Controls` has the switch, slider, segments and progress bar, `Widgets` the buttons, rows, groups and pages.
+Switches, sliders and segments are the SDK's, in these greys. Its own greys lean towards blue, so the parts that would show it are painted again (`paintPart` in `Controls`).
 
 ## Tests
 

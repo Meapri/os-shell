@@ -9,9 +9,7 @@
 #include "UiUi/Views/ProgressView/ProgressView.h"
 #include "UiUi/Views/SegmentedControl/SegmentedControl.h"
 #include "UiUi/Views/Slider/Slider.h"
-#include "UiUi/Views/Stepper/Stepper.h"
 #include "UiUi/Views/Switch/Switch.h"
-#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -25,7 +23,9 @@ using Action = std::function<void()>;
 // Where the controls are, for tests.
 struct Targets {
     void add(std::string name, const Node &view, std::optional<ipr::Point> point = {});
-    void print(const Node &window) const;
+    // `find` knows where a view would be that is scrolled out of sight
+    using Find = std::function<std::optional<ipr::Point>(const Node &view, ipr::Point point)>;
+    void print(const Node &window, const Find &find = {}) const;
     void clear() { items.clear(); }
 
     struct Target {
@@ -57,15 +57,11 @@ class PressButton final : public uiui::Button {
     bool hovered_ = false;
 };
 
-// Glass of this window's own scene, over the paper it draws itself. Never handed to the compositor.
-void makeGlass(const std::shared_ptr<uiui::VisualEffectView> &view, uiui::GlassEffectStyle style, double radius,
-               bool dark);
-
+void paintLabels(const Node &view, Color color); // every label in a control of the SDK
 double textWidth(const std::string &value, const Type &type);
 
 struct Choice {
     std::string label, value;
-    const char *image = nullptr; // instead of the label, whose words then stand next to the control
 };
 
 class Form {
@@ -102,31 +98,28 @@ class Form {
                      Color color);
     std::shared_ptr<uiui::ImageView> icon(const Node &parent, ipr::Point at, const Picture &picture, Color tint,
                                           double box = 20);
-    void line(const Node &parent, double x, double y, double width);
 
-    // Words in the point color, set flush with `right`; the area that answers is 44 high.
-    std::shared_ptr<PressButton> link(const Node &parent, double right, double centerY, std::string name,
-                                      const std::string &title, Action action, std::optional<Color> ink = {},
-                                      Picture image = {});
+    // A grey capsule, set flush with `right`; `plain` leaves the grey away until the pointer is over it.
+    std::shared_ptr<PressButton> button(const Node &parent, double right, double centerY, std::string name,
+                                        const std::string &title, Action action, bool plain = false);
+    // The same over a whole frame, and the one filled action
+    std::shared_ptr<PressButton> grey(const Node &parent, ipr::Rect frame, std::string name, const std::string &title,
+                                      Action action, Picture image = {});
     std::shared_ptr<PressButton> filled(const Node &parent, ipr::Rect frame, std::string name,
-                                        const std::string &title, Action action, Picture image = {});
-    std::shared_ptr<PressButton> glassy(const Node &parent, ipr::Rect frame, std::string name,
-                                        const std::string &title, Action action, Picture image = {},
-                                        std::optional<Color> ink = {});
+                                        const std::string &title, Action action);
     void toggle(const Node &parent, double right, double centerY, const std::string &name, bool on,
                 std::function<void(bool)> change, bool enabled = true);
     void segments(const Node &parent, ipr::Rect frame, const std::string &name, const std::vector<Choice> &choices,
                   const std::string &value, std::function<void(const std::string &)> change, bool enabled = true);
     void slider(const Node &parent, ipr::Rect frame, const std::string &name, double fraction,
-                std::function<void(double)> change, bool enabled = true, bool continuous = true);
-    void stepper(const Node &parent, double right, double centerY, const std::string &name, double value,
-                 std::function<void(double)> change, bool enabled = true);
-    void progress(const Node &parent, ipr::Rect frame, double fraction, Color tint);
+                std::function<void(double)> change, bool enabled = true, bool continuous = true,
+                const char *low = nullptr, const char *high = nullptr);
+    void progress(const Node &parent, ipr::Rect frame, double fraction);
     void busy(const Node &parent, ipr::Point center, bool active, bool large = false);
 
     // The keyboard's way through the controls, in reading order. `step` 0 lets go of them.
-    // Returns the frame to bring into view, in the parent of the control.
-    std::optional<ipr::Rect> moveFocus(int step);
+    // `reveal` brings the parent of the control into view before the ring is drawn around it.
+    void moveFocus(int step, const std::function<void(const Node &parent)> &reveal = {});
     // Space and Return press it, Left and Right change its value. False when nothing has the focus.
     enum class Key { Press, Less, More };
     bool useFocus(Key key);
@@ -135,6 +128,9 @@ class Form {
     Targets targets;
 
     private:
+    std::shared_ptr<PressButton> press(const Node &parent, ipr::Rect frame, std::string name, const std::string &title,
+                                       const Type &type, Action action, Picture image, Color ink, Color rest,
+                                       Color hover, Color held);
     void trim();
     void drawFocus();
     std::vector<std::shared_ptr<uiui::Control>> stops() const;

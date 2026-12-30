@@ -1,7 +1,6 @@
 #include "Sheets.h"
 #include "Scene/ImageContent.h"
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
-#include "UiUi/VisualEffects/GlassEffect.h"
 #include "UiUi/Views/PickerView/PickerView.h"
 #include <algorithm>
 #include <cmath>
@@ -50,35 +49,38 @@ void Sheet::configure(ipr::Size size) {
         sheet->setPrefersPageSizing(false);
         sheet->setPreferredCornerRadius(kRadius);
         sheet->setPrefersGrabberVisible(false);
-        // A sheet at its full height is given an opaque ground instead of glass
         sheet->setDetents({Detent::custom("content", [height = size.height](const auto &context) {
-            return std::optional(std::min(height, context.maximumDetentValue) - 1);
+            return std::optional(std::min(height, context.maximumDetentValue));
         })});
     }
 }
 
 void Sheet::viewDidLoad() {
-    glass_ = std::make_shared<uiui::VisualEffectView>();
-    view()->addSubview(glass_);
+    ground_ = std::make_shared<View>();
+    view()->addSubview(ground_);
 }
 
 Node Sheet::header(const std::string &title, const std::string &closeName, Action close, bool dark) {
     const auto bounds = view()->bounds();
     form_.begin(Theme(dark));
-    glass_->setFrame(bounds);
-    makeGlass(glass_, uiui::GlassEffectStyle::Regular, kRadius, dark);
-    const Node body = glass_->contentView();
-    form_.text(body, {kEdge, 15}, bounds.size.width - 2 * kEdge - 48, title, type::group, form_.colors.ink);
-    form_.glassy(body, {bounds.size.width - 8 - 40, 8, 40, 40}, closeName, "", std::move(close), symbol("xmark", 16));
-    return body;
+    // Opaque like the window: its canvas in Standard, the lighter grey of a card in the dark
+    view()->setTintColor(form_.colors.ink);
+    ground_->setFrame(bounds);
+    ground_->setBackgroundColor(dark ? form_.colors.card : form_.colors.canvas);
+    round(ground_, kRadius);
+    // The SDK's glass behind a sheet would still show its bright rim around the opaque ground
+    for (auto up = view()->superview(); up; up = up->superview())
+        for (const auto &part : up->subviews())
+            if (part->layer()->name() == "SheetGlassGroup") part->setAlpha(0);
+    form_.text(ground_, {kEdge, 17}, bounds.size.width - 2 * kEdge - 48, title, type::sheet, form_.colors.ink);
+    form_.grey(ground_, {bounds.size.width - 14 - 32, 14, 32, 32}, closeName, "", std::move(close), symbol("xmark", 13));
+    return ground_;
 }
 
 // ---- Lumen ID ----
 
 LumenIdStudio::LumenIdStudio(Model &model, Action retry, Action close)
-    : model_(model), retry_(std::move(retry)), close_(std::move(close)) {
-    configure({520, 508});
-}
+    : model_(model), retry_(std::move(retry)), close_(std::move(close)) {}
 
 void LumenIdStudio::refresh() {
     const auto &scan = model_.scan;
@@ -116,8 +118,8 @@ void LumenIdStudio::updateCamera() {
         const double w = std::clamp(face->size * 1.3, .24, .96) * side;
         frame_->setFrame({std::clamp((1 - face->cx) * side - w / 2, 0., side - w),
                           std::clamp(face->cy * side - w / 2, 0., side - w), w, w});
-        // The picture is grey whatever the desktop is, and the words say the same
-        frame_->setTintColor(scan.good ? rgb(0xFFF9F1) : rgb(0xF5D08D));
+        // Bright once the face is where it should be. The words say the same
+        frame_->setTintColor(Color::withWhite(1, scan.good ? 1.f : .5f));
     }
 }
 
@@ -136,16 +138,16 @@ void LumenIdStudio::viewWillLayoutSubviews() {
     stage->setUserInteractionEnabled(false);
     round(stage, 16);
     stage->setClipsToBounds(true);
-    stage->setBackgroundColor(t.hover());
+    stage->setBackgroundColor(t.fill);
     const bool pictured = live && !scan.preview.empty();
     if (live) form_.busy(stage, {side / 2, side / 2}, !pictured, true);
     else form_.icon(stage, {side / 2 - 32, side / 2 - 32}, symbol(done ? "checkmark.circle" : "exclamationmark.circle", 56),
-                    done ? t.ok : t.danger, 64);
+                    t.ink, 64);
     photo_ = form_.place<uiui::ImageView>(stage, {0, 0, side, side});
     photo_->setContentGravity(ipr::ContentGravity::Resize);
     frame_ = form_.place<uiui::ImageView>(photo_, frame_ ? frameOf(*frame_) : ipr::Rect{});
     frame_->setContentGravity(ipr::ContentGravity::Resize);
-    frame_->setImage(symbol("viewfinder", 180));
+    frame_->setImage(brackets());
 
     const double top = kHeader + side + kEdge, action = 96;
     const double column = w - 2 * kEdge - action - 20;
@@ -161,13 +163,13 @@ void LumenIdStudio::viewWillLayoutSubviews() {
         const int step = std::clamp(scan.step, 0, scan.total);
         const auto count = std::to_string(step) + " / " + std::to_string(scan.total);
         const double line = h - kEdge - type::meta.line;
-        form_.progress(body, {kEdge, line + 7, column - 52, 4}, double(step) / scan.total, done ? t.ok : t.track);
+        form_.progress(body, {kEdge, line + 7, column - 52, 4}, double(step) / scan.total);
         form_.text(body, {kEdge + column - 40, line}, 40, count, type::meta, t.sub, TextAlignment::Right);
     }
     const ipr::Rect button{w - kEdge - action, h - kEdge - 44, action, 44};
     if (failed) form_.filled(body, button, "lumen/다시 시도", "다시 시도", retry_);
     else if (done) form_.filled(body, button, "lumen/완료", "완료", close_);
-    else form_.glassy(body, button, "lumen/취소", "취소", close_);
+    else form_.grey(body, button, "lumen/취소", "취소", close_);
     form_.finish();
     updateCamera();
 }
@@ -187,7 +189,6 @@ class BrightnessSheet::Percent final : public uiui::PickerViewDataSource, public
 BrightnessSheet::BrightnessSheet(Model &model, Action close)
     : model_(model), close_(std::move(close)), percent_(std::make_shared<Percent>()) {
     percent_->chosen = std::clamp(int(std::lround(model.brightness().value * 100)), 0, 100);
-    configure({368, 56 + 216 + 24 + 44 + 24});
 }
 
 BrightnessSheet::~BrightnessSheet() = default;

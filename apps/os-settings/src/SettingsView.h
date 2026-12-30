@@ -1,19 +1,18 @@
-// The window: paper, one pane of glass with the sections, and the section that is open.
+// The window: the sections at the left, the name of the open one over its page, and the window's own buttons.
 #pragma once
 #include "Controls.h"
 #include "Model.h"
 #include "UiUi/Controllers/AlertController/AlertController.h"
-#include "UiUi/Controllers/SplitViewController/SplitViewController.h"
 #include "UiUiLinux/UiUiLinuxHost.h"
 #include <array>
 
 namespace settings {
 class Page;
-class Sidebar;
+class SectionList;
 class Sheet;
 class LumenIdStudio;
 
-class SettingsView final : public uiui::SplitViewController {
+class SettingsView final : public uiui::ViewController {
     public:
     static std::shared_ptr<SettingsView> create(Model &model, Section section);
     explicit SettingsView(Model &model) : model_(model) {}
@@ -30,9 +29,11 @@ class SettingsView final : public uiui::SplitViewController {
     std::shared_ptr<SettingsView> self() { return std::static_pointer_cast<SettingsView>(shared_from_this()); }
     void viewDidLoad() override;
     void viewWillLayoutSubviews() override;
-    void layoutWindowButtons();
+    void layoutHeader();
+    void showPage();
     void startScan(LumenIdScan::Kind kind, std::string label);
     void ask(std::string question, std::string verb, Action apply);
+    void paintQuestion();
     void pickBrightness();
     void closeOverlays();
     void toggleMaximize();
@@ -40,17 +41,15 @@ class SettingsView final : public uiui::SplitViewController {
     Model &model_;
     uiui::LinuxHost *host_ = nullptr;
     Section current_ = Section::Display;
-    std::shared_ptr<Sidebar> rail_;
+    std::shared_ptr<SectionList> sections_;
     std::shared_ptr<Page> page_;
     std::shared_ptr<LumenIdStudio> studio_;
     std::shared_ptr<Sheet> brightness_;
     std::shared_ptr<uiui::AlertController> question_;
     std::string scanLabel_;
     Action close_;
-    std::shared_ptr<uiui::ImageView> paper_;
-    ipr::Size paperSize_;
-    bool paperDark_ = false;
+    Node side_, rule_, sideDrag_, drag_; // the empty parts of the top move the window
+    std::shared_ptr<Label> name_, title_, summary_;
     std::array<std::shared_ptr<PressButton>, 3> windowButtons_; // minimize, maximize, close
-    Node drag_;
 };
 } // namespace settings

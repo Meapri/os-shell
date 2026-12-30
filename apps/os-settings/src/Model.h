@@ -88,6 +88,8 @@ class Model {
     // ---- Windows ----
     std::optional<bool> snap, resizeOnBorder;
     std::string windowsStatus;
+    // As Hyprland has it. It tells every window that it is maximized, so that none draws a frame.
+    bool windowMaximized() const;
     void setLayout(const std::string &layout);
     void setSnap(bool on);
     void setResizeOnBorder(bool on);
@@ -186,6 +188,7 @@ class Model {
     os_services::BatteryState initialBattery_;
     std::string initialDisplaySummary_;
     std::string lastDisplaySummary_;
+    bool wasMaximized_ = false;
     std::optional<bool> wifiWasOn_;
     bool agentWasOnline_ = false, imeBusy_ = false;
     std::string imeModeToRestore_;

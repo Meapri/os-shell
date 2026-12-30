@@ -1,9 +1,9 @@
-// One section of the settings, set directly on the paper.
+// One section of the settings, as cards on the SDK's own list.
 #pragma once
+#include "Cards.h"
 #include "Controls.h"
 #include "Model.h"
 #include "UiUi/Controllers/ViewController.h"
-#include "UiUi/Views/ScrollView/ScrollView.h"
 
 namespace settings {
 class Page final : public uiui::ViewController {
@@ -21,9 +21,9 @@ class Page final : public uiui::ViewController {
     void scrollBy(double points);
     void moveFocus(int step);
     bool useFocus(Form::Key key) { return form_.useFocus(key); }
-    void printTargets(const Node &window) const { form_.targets.print(window); }
-    // From the edge of the reading column to its text
-    static double marginFor(double column) { return column < 520 ? 24 : 32; }
+    void printTargets(const Node &window) const;
+    // How things are, in a few words, for the line with the page's name
+    std::string summary() const;
 
     private:
     void viewDidLoad() override;
@@ -40,28 +40,22 @@ class Page final : public uiui::ViewController {
     void agent();
     void about();
 
-    // Everything below moves y_ down the page.
-    struct Row {
-        double top, center;
-    };
-    void intro(const std::string &text);
-    double group(const std::string &title); // the center of its line, for what stands at its right end
-    Row row(const std::string &name, const std::string &caption = {}, double trailing = 0, const Picture &image = {},
-            const Type &type = type::control);
-    void switchRow(const std::string &name, const std::string &caption, std::optional<bool> on,
-                   std::function<void(bool)> change, bool enabled = true);
-    void segmentRow(const std::string &name, const std::string &caption, double width, const std::vector<Choice> &choices,
-                    const std::string &value, std::function<void(const std::string &)> change, bool enabled = true);
-    void sliderLine(double fraction, const std::string &name, const char *low, const char *high,
-                    std::function<void(double)> change, bool enabled = true, bool continuous = true);
-    void facts(const std::vector<std::pair<std::string, std::string>> &values);
+    // Rows of the card that group() began
+    void switchRow(const char *icon, const std::string &name, const std::string &caption, std::optional<bool> on,
+                   std::function<void(bool)> change, bool enabled = true, const std::string &target = {});
+    void segmentRow(const char *icon, const std::string &name, const std::string &caption, double width,
+                    const std::vector<Choice> &choices, const std::string &value,
+                    std::function<void(const std::string &)> change, bool enabled = true, const std::string &target = {});
+    void buttonRow(const Row &row, const std::string &target, const std::string &title, Action action);
+    void valueRow(const char *icon, const std::string &name, const std::string &value);
+    // A heading with a button at its end
+    Node groupWithButton(const std::string &title, const std::string &target, const std::string &button, Action action);
     void note(const std::string &message, bool warning = false);
-    void barPlan(const std::string &edge);
 
     // Asks a second time in the same place, for four seconds
     void confirm(std::string key, Action apply);
-
-    double right() const { return left_ + width_; }
+    // As wide as wanted, as long as the text beside it keeps `text`
+    double room(double wanted, double text) const { return std::min(wanted, inner_ - 38 - 8 - text); }
 
     Model &model_;
     Section section_;
@@ -69,7 +63,7 @@ class Page final : public uiui::ViewController {
     std::string pending_;
     size_t confirmation_ = 0;
     Form form_;
-    std::shared_ptr<uiui::ScrollView> scroll_;
-    double left_ = 0, width_ = 0, y_ = 0;
+    std::shared_ptr<Cards> cards_;
+    double inner_ = 0; // of a card, between its margins
 };
 } // namespace settings
