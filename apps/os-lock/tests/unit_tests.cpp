@@ -3,9 +3,7 @@
 #include "../../../services/tests/check.hpp"
 
 #include "clock_view.hpp"
-#include "glass_writing.hpp"
 #include "greetd_auth.hpp"
-#include "ime_watch.hpp"
 #include "lock_screen_controller.hpp"
 #include "lumen_id_pill.hpp"
 #include "media_card.hpp"
@@ -16,7 +14,6 @@
 #include "silk_wallpaper_view.hpp"
 
 #include "Scene/ImageContent.h"
-#include "UiUi/Text/StringLayout/StringLayout.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -426,14 +423,12 @@ TEST(korean_date_and_time) {
     std::tm time{};
     time.tm_mon = 11, time.tm_mday = 30, time.tm_wday = 3, time.tm_hour = 9, time.tm_min = 5;
     CHECK_EQ(koreanDate(time), "12월 30일 수요일");
-    CHECK_EQ(clockText(time), "9:05");
+    CHECK_EQ(clockText(time), "09:05");
     time.tm_hour = 14, time.tm_min = 36;
-    CHECK_EQ(clockText(time), "2:36");
-    time.tm_hour = 12;
-    CHECK_EQ(clockText(time), "12:36");
+    CHECK_EQ(clockText(time), "14:36");
     time.tm_mon = 0, time.tm_mday = 3, time.tm_wday = 0, time.tm_hour = 0, time.tm_min = 0;
     CHECK_EQ(koreanDate(time), "1월 3일 일요일");
-    CHECK_EQ(clockText(time), "12:00");
+    CHECK_EQ(clockText(time), "00:00");
 }
 
 TEST(minutes_begin_on_the_minute) {
@@ -468,40 +463,22 @@ TEST(clock_sleeps_until_the_next_minute) {
     CHECK_EQ(changes, 0);
 }
 
-// Coverage of the glyphs themselves against that of the circles they are made of, in samples of a sixth of a point
-TEST(glass_writing_has_the_shape_of_the_font) {
-    const auto font = uiui::Font::systemFont(ClockView::kSize, uiui::FontWeight::Medium);
-    for (const char *time : {"1:47", "2:36", "8:59", "12:00"}) {
-        uiui::Label line;
-        line.setFont(font);
-        line.setText(time);
-        const auto size = line.sizeThatFits({1280, 400});
-        const auto discs = traceWriting(time, font, size);
-        CHECK(discs->size() > 50 && discs->size() < 550); // what a frame costs grows with them
-        CHECK(traceWriting(time, font, size) == discs);   // the next screen has it for nothing
-
-        uiui::TextAttributes attributes;
-        attributes.font = font;
-        const auto layout = uiui::StringLayout::create(uiui::AttributedString(time, attributes), {});
-        const auto image = layout->image({std::ceil(size.width), std::ceil(size.height)}, 6, {0, 0});
-        const auto extent = image->source()->pixelSize();
-        const int width = int(extent.width), height = int(extent.height);
-        std::vector<uint8_t> pixels;
-        REQUIRE(image->source()->rasterize(size_t(width), size_t(height), extent, pixels));
-        int inked = 0, wrong = 0;
-        for (int y = 0; y < height; y += 3) {
-            for (int x = 0; x < width; x += 3) {
-                const bool glyph = pixels[size_t(y * width + x) * 4 + 3] >= 128;
-                const bool glass = std::any_of(discs->begin(), discs->end(), [&](const Disc &disc) {
-                    return std::hypot((x + .5) / 6 - disc.x, (y + .5) / 6 - disc.y) <= disc.r;
-                });
-                inked += glyph;
-                wrong += glyph != glass;
-            }
-        }
-        std::printf("        %s: %zu circles, %.1f %% of it off\n", time, discs->size(), 100. * wrong / inked);
-        CHECK(wrong < inked * .04);
+TEST(digits_keep_their_width) {
+    const auto ones = renderClock("11:11", 112, 1.5, false), eights = renderClock("08:48", 112, 1.5, false);
+    CHECK_EQ(ones.width, eights.width);
+    CHECK_EQ(ones.height, eights.height);
+    CHECK(eights.width > 300 && eights.height > 100);
+    CHECK_EQ(eights.pixels.size(), size_t(eights.width) * size_t(eights.height) * 4);
+    int covered = 0, invalid = 0;
+    for (size_t at = 0; at < eights.pixels.size(); at += 4) {
+        const auto *p = &eights.pixels[at];
+        covered += p[3] > 128;
+        invalid += p[0] > p[3] || p[1] > p[3] || p[2] > p[3]; // not premultiplied
     }
+    CHECK(covered > eights.width * eights.height / 8);
+    CHECK_EQ(invalid, 0);
+    // Nothing is cut off at the edges
+    for (int y = 0; y < eights.height; ++y) CHECK(eights.pixels[size_t(y) * size_t(eights.width) * 4 + 3] == 0);
 }
 
 // ---- Reading ----
@@ -512,77 +489,63 @@ double luminance(double r, double g, double b) {
 }
 double contrast(double a, double b) { return (std::max(a, b) + .05) / (std::min(a, b) + .05); }
 
-TEST(white_writing_lies_where_the_silk_carries_it) {
-    // What lies on the wallpaper itself is white in light as well, with a soft shadow, as on the approved pictures. In dark the
-    // silk alone has to carry it. In light the shadow has to help: without it the photo on the approved light picture has 1.46 to
-    // 1 behind the date, and the brightest fold of this silk 1.43 behind the machine. A brighter silk would need another ink.
+TEST(what_lies_on_the_wallpaper_can_be_read) {
+    // White on the dark silk, charcoal on the light one, and Lumen ID's emerald on both, with the vignette over the silk
     struct Place {
         const char *name;
         double x, y, width, height;
+        bool green;
+        bool writing;
     };
     for (const auto [w, h] : {std::pair{1280., 800.}, {1707., 960.}, {720., 1280.}}) {
         const Place places[] = {
-            {"Lumen ID", w / 2 - 22, 40, 44, 44},
-            {"the date", w / 2 - 80, 106, 160, 22},
-            {"the name", w / 2 - 20, h - 116, 40, 24},
-            {"the hint", w / 2 - 100, h - 80, 200, 18},
-            {"the machine", w - 186, 14, 172, 24},
+            {"Lumen ID", w / 2 - 22, 26, 44, 44, false, false},
+            {"its checkmark", w / 2 - 22, 26, 44, 44, true, false},
+            {"the date", w / 2 - 80, 100, 160, 50, false, true},
+            {"the name", w / 2 - 30, h - 204, 60, 24, false, true},
         };
         for (const bool light : {false, true}) {
             const int width = int(w * 1.5), height = int(h * 1.5);
-            std::vector<uint8_t> pixels(size_t(width) * size_t(height) * 4);
-            os_shell::core::renderSilk(pixels, width, height, width * 4, light);
+            std::vector<uint8_t> silk(size_t(width) * size_t(height) * 4);
+            os_shell::core::renderSilk(silk, width, height, width * 4, light);
+            const auto veiled = [&](double y, double value) {
+                const auto fall = [](double way) { return way < .45 ? 1 - way : std::max(0., .55 * (1 - way) / .55); };
+                const double top = (light ? .42 : .40) * fall(std::min(1., y / (h * .46)));
+                const double bottom = (light ? .34 : .46) * fall(std::min(1., (h - y) / (h * .5)));
+                for (const double alpha : {top, bottom}) value += ((light ? .98 : .02) - value) * alpha;
+                return value;
+            };
             for (const auto &place : places) {
+                // The ink as it is painted: what is covered most in a picture of the glyph
+                FaceIdPose pose;
+                pose.green = pose.check = pose.closed = place.green;
+                const auto source = faceIdImage(pose, 1.5, light)->source();
+                const auto size = source->pixelSize();
+                std::vector<uint8_t> glyph;
+                REQUIRE(source->rasterize(size_t(size.width), size_t(size.height), size, glyph));
+                double ink = -1;
+                for (size_t at = 0; at < glyph.size() && ink < 0; at += 4) {
+                    if (glyph[at + 3] == 255) ink = luminance(glyph[at + 2] / 255., glyph[at + 1] / 255., glyph[at] / 255.);
+                }
+                REQUIRE(ink >= 0);
                 double worst = 99;
                 for (int y = int(place.y * 1.5); y < int((place.y + place.height) * 1.5); ++y) {
                     for (int x = int(place.x * 1.5); x < int((place.x + place.width) * 1.5); ++x) {
-                        const auto *at = &pixels[size_t(y * width + x) * 4];
-                        worst = std::min(worst, contrast(1, luminance(at[2] / 255., at[1] / 255., at[0] / 255.)));
+                        const auto *at = &silk[size_t(y * width + x) * 4];
+                        const double red = veiled(y / 1.5, at[2] / 255.), green = veiled(y / 1.5, at[1] / 255.), blue = veiled(y / 1.5, at[0] / 255.);
+                        if (place.writing) { // lets the ground through
+                            const auto tone = ShellPalette::wallpaperSecondary(light).components(uiui::TraitCollection{});
+                            const auto over = [&](double ground, double value) { return ground + (value - ground) * tone.alpha; };
+                            ink = luminance(over(red, tone.red), over(green, tone.green), over(blue, tone.blue));
+                        }
+                        worst = std::min(worst, contrast(ink, luminance(red, green, blue)));
                     }
                 }
                 std::printf("        %s, %s, at %.0fx%.0f: at least %.2f to 1\n", place.name, light ? "light" : "dark", w, h, worst);
-                CHECK(worst >= (light ? 1.4 : 4.5));
+                CHECK(worst >= (place.green ? 3 : 4.5));
             }
         }
     }
-}
-
-// ---- The input method ----
-
-TEST(the_input_method_is_asked_directly) {
-    check::TempDir dir;
-    const std::string path = dir.path + "/hanul-ime.sock";
-    EventLoop loop;
-    ImeWatch ime(loop);
-    ime.start(path); // not running
-    CHECK(ime.mode() == ImeWatch::Mode::None);
-    const int server = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    REQUIRE(bind(server, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0 && listen(server, 1) == 0);
-    int changes = 0;
-    ime.changed.connect([&] { ++changes; });
-    ime.start(path);
-    const int client = accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
-    REQUIRE(client >= 0);
-    char asked[16]{};
-    CHECK_EQ(recv(client, asked, sizeof(asked), 0), ssize_t(6));
-    CHECK_EQ(std::string(asked), "watch\n");
-    const auto say = [&](std::string_view text) { return send(client, text.data(), text.size(), MSG_NOSIGNAL) == ssize_t(text.size()); };
-    CHECK(say("{\"mode\":\"han")); // in two parts
-    loop.iterate(5ms);
-    CHECK(say("gul\",\"composing\":false}\n{\"mode\":\"hangul\",\"composing\":true}\n"));
-    CHECK(runUntil(loop, [&] { return ime.mode() == ImeWatch::Mode::Hangul; }));
-    CHECK(say("{\"mode\":\"en\"}\n"));
-    CHECK(runUntil(loop, [&] { return ime.mode() == ImeWatch::Mode::Latin; }));
-    CHECK_EQ(changes, 2);
-    close(client);
-    CHECK(runUntil(loop, [&] { return ime.mode() == ImeWatch::Mode::None; }));
-    const auto wakeups = loop.stats().wakeups;
-    loop.iterate(50ms); // and it is not listened to any longer
-    CHECK_EQ(loop.stats().wakeups, wakeups + 1);
-    close(server);
 }
 
 // ---- Power ----
@@ -608,52 +571,18 @@ TEST(power_needs_two_clicks_in_time) {
     CHECK_EQ(PowerConfirmation::kTimeout.count(), 4000);
 }
 
-TEST(power_menu_opens_only_when_asked) {
-    EventLoop loop;
-    std::vector<PowerAction> done;
-    const auto bar = makeView<PowerBar>(loop, [&](PowerAction action) { done.push_back(action); });
-    bar->setFrame({0, 0, PowerBar::kWidth, PowerBar::kHeight});
-    const auto click = [&](std::string_view id) {
-        for (const auto &[name, view] : bar->controls()) {
-            if (id == name) return std::static_pointer_cast<uiui::Button>(view)->sendActionsForControlEvents(uiui::ControlEvent::TouchUpInside), true;
-        }
-        return false;
-    };
-    CHECK_EQ(bar->controls().size(), size_t(1));
-    CHECK(!click("power/off"));
-    CHECK(click("power/menu"));
-    CHECK_EQ(bar->controls().size(), size_t(4));
-    CHECK(click("power/off"));
-    CHECK(done.empty());
-    CHECK_EQ(bar->hint(), "한 번 더 누르면 종료");
-    CHECK(click("power/reboot")); // another question
-    CHECK(done.empty());
-    bar->setOpen(false); // which takes the question with it
-    CHECK_EQ(bar->hint(), "");
-    bar->setOpen(true);
-    CHECK(click("power/reboot"));
-    CHECK(done.empty());
-    CHECK(click("power/reboot"));
-    CHECK(done == std::vector{PowerAction::Reboot});
-    CHECK(!bar->isOpen());
-    bar->setOpen(true);
-    CHECK(click("power/suspend"));
-    CHECK_EQ(done.size(), size_t(2));
-}
-
 // ---- Media ----
 
 TEST(media_card_shows_what_plays) {
     using os_services::MediaPlayer;
     MediaPlayer player;
     player.title = "밤편지";
-    CHECK(playerToShow(nullptr, true) == nullptr);
-    CHECK(playerToShow(&player, true) == nullptr); // stopped
+    CHECK(playerToShow(nullptr) == nullptr);
+    CHECK(playerToShow(&player) == nullptr); // stopped
     player.status = MediaPlayer::Status::Paused;
-    CHECK(playerToShow(&player, false) == nullptr); // nothing plays
-    CHECK(playerToShow(&player, true) == &player);  // paused from here
+    CHECK(playerToShow(&player) == &player);
     player.status = MediaPlayer::Status::Playing;
-    CHECK(playerToShow(&player, false) == &player);
+    CHECK(playerToShow(&player) == &player);
 
     const auto card = makeView<MediaCard>(MediaCard::Actions{});
     CHECK(card->isHidden());
@@ -772,27 +701,6 @@ TEST(dots_stop_at_the_edge) {
     CHECK_EQ(screen.state().dots, size_t(0));
 }
 
-TEST(the_capsule_opens_when_it_is_needed) {
-    Screen screen;
-    const auto find = [&](std::string_view name) {
-        const auto all = screen.controller->controls();
-        return std::any_of(all.begin(), all.end(), [&](const auto &control) { return control.first == name; });
-    };
-    CHECK(find("hint") && find("person") && !find("submit"));
-    screen.controller->handleKey(press(XKB_KEY_Shift_L));
-    CHECK(!find("submit"));
-    screen.enter(); // any key
-    CHECK(find("submit") && !find("hint"));
-    screen.type("ab");
-    screen.controller->handleKey(press(XKB_KEY_BackSpace));
-    screen.controller->handleKey(press(XKB_KEY_BackSpace));
-    CHECK(find("submit")); // empty, but somebody is typing
-    screen.type("ab");
-    screen.controller->handleKey(press(XKB_KEY_Escape));
-    CHECK(find("hint") && !find("submit"));
-    CHECK_EQ(screen.state().dots, size_t(0));
-}
-
 TEST(caps_lock_reaches_the_screen_while_checking) {
     Screen screen({.delay = 150ms});
     screen.type("x");
@@ -809,7 +717,7 @@ TEST(screen_rests_between_minutes) {
     for (int i = 0; i < 5; ++i) screen.loop.iterate(100ms);
     CHECK_EQ(screen.loop.stats().timerFires, fires);
     CHECK(!screen.state().media);
-    CHECK(screen.state().time.size() == 4 || screen.state().time.size() == 5);
+    CHECK_EQ(screen.state().time.size(), size_t(5));
 }
 
 TEST(theme_and_battery_come_from_the_system) {
@@ -1444,6 +1352,51 @@ TEST(a_match_does_not_outlive_sleep_or_its_time) {
     CHECK(!unlocked);
     space();
     CHECK(runUntil(loop, [&] { return unlocked; }));
+}
+
+TEST(a_match_goes_back_up_and_leaves_a_prompt) {
+    EventLoop loop;
+    MockBiometricClient client(loop, {.mode = MockBiometricClient::Mode::MatchedWait, .detectDelay = 5ms, .finishDelay = 10ms});
+    bool unlocked = false;
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    lock.onUnlocked = [&] { unlocked = true; };
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+    const auto find = [&](std::string_view name) {
+        const auto all = controller->controls();
+        return std::any_of(all.begin(), all.end(), [&](const auto &control) { return control.first == name; });
+    };
+    CHECK(find("submit") && !find("dismiss") && !find("retry"));
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "matched"; }));
+    CHECK(find("dismiss") && !find("submit"));
+    CHECK(find("lumen-id")); // the checkmark is there
+    CHECK(runUntil(loop, [&] { return !find("lumen-id"); }, 1500ms));
+    CHECK(find("dismiss"));
+    CHECK_EQ(controller->state().lumenId, "matched"); // and is still what is waited with
+    const auto fires = loop.stats().timerFires;
+    for (int i = 0; i < 5; ++i) loop.iterate(60ms);
+    CHECK_EQ(loop.stats().timerFires, fires);
+    controller->handleKey(press(XKB_KEY_space, " "));
+    CHECK(runUntil(loop, [&] { return unlocked; }));
+}
+
+TEST(lumen_id_comes_down_again_after_it_went_up) {
+    EventLoop loop;
+    const auto pill = makeView<LumenIdPill>(loop, [] {});
+    CHECK(!pill->isVisible());
+    pill->setPhase(LumenIdPhase::Matched);
+    CHECK(pill->isVisible());
+    pill->retract();
+    CHECK(!pill->isVisible());
+    pill->setPhase(LumenIdPhase::Scanning);
+    CHECK(pill->isVisible());
+    const auto fires = loop.stats().timerFires;
+    for (int i = 0; i < 3; ++i) loop.iterate(40ms);
+    CHECK(loop.stats().timerFires > fires); // and moves again
+    pill->setPhase(LumenIdPhase::Hidden);
+    CHECK(!pill->isVisible());
 }
 
 TEST(lumen_id_comes_to_rest) {

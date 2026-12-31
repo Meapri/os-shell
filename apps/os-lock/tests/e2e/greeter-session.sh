@@ -222,8 +222,8 @@ else
     # 3s idle check: 0 frames, 0 wakeups, 0 CPU ticks
     still "greeter idle"
 
-    # Wrong password: nothing moves, error shown, cancel_session sent, greeter stays alive
-    refuses "a wrong password moves nothing"
+    # Wrong password: field shakes, error shown, cancel_session sent, greeter stays alive
+    shakes "wrong password shakes the field"
     says 'checking=0 .*unlocked=0 failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "shows error after wrong password"
     yes_ "mock greetd received cancel_session" 'grep -q "\"cancel_session\"" /tmp/out/greetd-events.jsonl'
     expect "os-lock stays alive after wrong password" "$(kill -0 $pid_probe 2>/dev/null && echo 1 || echo 0) == 1"

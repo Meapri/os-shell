@@ -7,6 +7,9 @@ film() { # NAME SECONDS ARGS...   the glyph and its way down, from before the wi
 }
 gone() { until_ '! kill -0 $pid_probe 2>/dev/null' || bad "$1" "still running"; wait $pid_probe 2>/dev/null || true; saw probe '^unlocked$' "$1"; }
 film film-matched 2.6 --lumen-id matched; gone "a match opens the lock, without a password"
+film film-waiting 3.4 --lumen-id matched-wait; says 'unlocked=0 .*lumenId=matched' "a match waits for a key"
+still "once the checkmark has gone back up"
+inject type ' '; gone "and any key opens"
 film film-retry 2.8 --lumen-id not-recognized; say probe quit .2; wait $pid_probe 2>/dev/null || true
 film film-scanning 3.4 --lumen-id scanning; say probe quit .2; wait $pid_probe 2>/dev/null || true
 theme light; film film-matched-light 2.6 --lumen-id matched; gone "and in light"

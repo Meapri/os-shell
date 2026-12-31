@@ -6,10 +6,10 @@
 #include "minute_clock.hpp"
 #include "password_field.hpp"
 #include "password_input.hpp"
-#include "person_view.hpp"
 #include "silk_wallpaper_view.hpp"
 #include "status_pills.hpp"
 
+#include "Scene/GradientLayer.h"
 #include "os_services/paths.hpp"
 
 #include <pwd.h>
@@ -18,8 +18,7 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
-#include <array>
-#include <cmath>
+#include <filesystem>
 #include <limits>
 #include <string_view>
 
@@ -28,8 +27,11 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// The ring has tumbled and is checked after 0.35 s. Then it is seen for as long again: it is the last thing to fade.
-constexpr auto kCheckmarkHold = 680ms;
+constexpr double kAvatar = 52;
+constexpr double kJewelTop = 14;
+// The checkmark is drawn after 0.35 s. Then it is seen for a while, and glides back up into the camera's edge: sooner when the
+// lock opens by itself.
+constexpr auto kCheckmarkHold = 560ms, kCheckmarkHoldWaiting = 850ms;
 
 os_services::SystemControlService::Options quietOptions() {
     os_services::SystemControlService::Options options;
@@ -38,58 +40,272 @@ os_services::SystemControlService::Options quietOptions() {
     return options;
 }
 
-// Everything on the middle line. The date and the time hang from the top, below Lumen ID and the camera; the person and the
-// way to sign in stand at the foot. All between them belongs to the wallpaper, and the corner to the machine.
-class LockScreenView final : public uiui::View {
+// Quiets the wallpaper behind the clock and the controls. A view of its own, so that it can fade away and leave exactly the
+// desktop's picture.
+class VignetteView final : public uiui::View {
 public:
-    std::shared_ptr<SilkWallpaperView> wallpaper = makeView<SilkWallpaperView>();
-    std::shared_ptr<ClockView> clock = makeView<ClockView>();
-    std::shared_ptr<StatusPills> status = makeView<StatusPills>();
-    std::shared_ptr<MediaCard> media;
-    std::shared_ptr<LumenIdPill> lumenId;
-    std::shared_ptr<PersonView> person;
-    std::shared_ptr<PasswordField> field;
-    std::shared_ptr<PowerBar> power;
-
-    void assemble() {
-        for (const std::shared_ptr<uiui::View> &view : std::initializer_list<std::shared_ptr<uiui::View>>{
-                 wallpaper, clock, status, media, person, field, lumenId, power}) {
-            addSubview(view);
+    VignetteView() {
+        setUserInteractionEnabled(false);
+        for (const auto &gradient : {top_, bottom_}) {
+            gradient->setLocations(std::vector<double>{0, 0.45, 1});
+            gradient->setNoiseScale(1 / 255.0f); // no banding
+            layer()->addSublayer(gradient);
         }
+        bottom_->setStartPoint({0.5, 1});
+        bottom_->setEndPoint({0.5, 0});
+        updateColors();
     }
-
-    // A click beside them closes the menu, and the capsule while nothing is in it
-    void touchesBegan(const uiui::Touches &touches, const uiui::Event &event) override {
-        power->setOpen(false);
-        if (field->shownDots() == 0) field->setOpen(false);
-        if (onDismiss) onDismiss();
-        View::touchesBegan(touches, event);
-    }
-    std::function<void()> onDismiss;
 
 protected:
     void layoutSubviews() override {
-        const auto [w, h] = bounds().size;
-        if (w <= 0 || h <= 0) return;
-        wallpaper->setFrame(bounds());
+        const auto size = bounds().size;
+        top_->setFrame({0, 0, size.width, size.height * 0.46});
+        bottom_->setFrame({0, size.height * 0.5, size.width, size.height * 0.5});
+    }
+    void traitCollectionDidChange(const uiui::TraitCollection &previous) override {
+        View::traitCollectionDidChange(previous);
+        updateColors();
+    }
 
-        constexpr double kLumenId = 62, kClock = 102;                                  // its middle, and the date's top
-        constexpr double kFoot = 44, kName = 34, kAboveMedia = 24, kBelowClock = 12;
-        const double middle = w / 2;
-        place(*lumenId, {middle - LumenIdPill::kCanvas / 2, kLumenId - LumenIdPill::kCanvas / 2, LumenIdPill::kCanvas, LumenIdPill::kCanvas});
-        place(*clock, {middle - ClockView::kWidth / 2, kClock, ClockView::kWidth, ClockView::kHeight});
+private:
+    void updateColors() {
+        const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
+        // Dark ink wants a brighter top, white ink a darker one
+        const auto shades = [light](float edge) {
+            const ipr::Color base = light ? ipr::Color{0.98f, 0.985f, 1, 1} : ipr::Color{0.015f, 0.02f, 0.045f, 1};
+            std::vector<ipr::Color> colors(3, base);
+            colors[0].alpha = edge;
+            colors[1].alpha = edge * 0.55f;
+            colors[2].alpha = 0;
+            return colors;
+        };
+        top_->setColors(shades(light ? 0.42f : 0.40f));
+        bottom_->setColors(shades(light ? 0.34f : 0.46f));
+    }
+    std::shared_ptr<ipr::GradientLayer> top_ = std::make_shared<ipr::GradientLayer>(), bottom_ = std::make_shared<ipr::GradientLayer>();
+};
 
-        const double entry = h - kFoot - PasswordField::kCapsuleHeight;
-        const double person_ = entry - kName - (PersonView::kHeight - 24);
-        const double wide = std::min(PasswordField::kWidth, w - 32);
-        place(*field, {middle - wide / 2, entry, wide, PasswordField::kHeight});
-        place(*person, {middle - PersonView::kWidth / 2, person_, PersonView::kWidth, PersonView::kHeight});
-        const double top = person_ - kAboveMedia - MediaCard::kHeight;
-        place(*media, {middle - MediaCard::kWidth / 2, top, MediaCard::kWidth, MediaCard::kHeight});
-        media->setFits(top >= kClock + ClockView::kHeight + kBelowClock);
+class ProfileView final : public uiui::View {
+public:
+    static constexpr double kWidth = 260, kHeight = kAvatar + 8 + 20;
 
-        place(*power, {w - 10 - PowerBar::kWidth, 8, PowerBar::kWidth, PowerBar::kHeight});
-        place(*status, {w - 10 - PowerBar::kButton - 6 - StatusPills::kWidth, 8, StatusPills::kWidth, StatusPills::kHeight});
+    ProfileView(const std::string &name, const std::string &picture) {
+        setUserInteractionEnabled(false);
+        icon_ = makeView<SymbolView>("person.fill", 25, ink(ShellPalette::inkPrimary));
+        ring_->contentView()->addSubview(icon_);
+        std::error_code error;
+        if (const auto image = std::filesystem::is_regular_file(picture, error) ? uiui::Image::fromFile(picture) : nullptr) {
+            face_ = std::make_shared<uiui::ImageView>(image);
+            face_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
+            face_->layer()->setCornerRadius(kAvatar / 2 - 2);
+            face_->setClipsToBounds(true);
+            ring_->contentView()->addSubview(face_);
+            icon_->setHidden(true);
+        }
+        name_ = makeLabel(15, uiui::FontWeight::Semibold, ShellPalette::wallpaperPrimary, uiui::TextAlignment::Center);
+        name_->setText(name);
+    }
+    void assemble() {
+        addSubview(ring_);
+        addSubview(name_);
+    }
+
+protected:
+    void layoutSubviews() override {
+        ring_->setFrame(snapped({(kWidth - kAvatar) / 2, 0, kAvatar, kAvatar}, *this));
+        icon_->setBox({0, 0, kAvatar, kAvatar});
+        if (face_) face_->setFrame({2, 2, kAvatar - 4, kAvatar - 4});
+        name_->setFrame(snapped({0, kAvatar + 8, kWidth, 20}, *this));
+    }
+
+private:
+    std::shared_ptr<uiui::VisualEffectView> ring_ = makeGlass(kAvatar / 2);
+    std::shared_ptr<SymbolView> icon_;
+    std::shared_ptr<uiui::ImageView> face_;
+    std::shared_ptr<uiui::Label> name_;
+};
+
+// The quiet line below the password field. When Lumen ID can try again, a click on it does, too.
+class CaptionView final : public uiui::View {
+public:
+    static constexpr double kWidth = 520, kHeight = 22;
+
+    explicit CaptionView(std::function<void()> onClick) {
+        button_ = PressableView::create(kHeight / 2);
+        button_->onPrimary = std::move(onClick);
+        button_->onHover = [this](bool hovered) { label_->setTextColor(ink(hovered ? hoveredInk : ShellPalette::wallpaperSecondary)); };
+        label_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::wallpaperSecondary, uiui::TextAlignment::Center);
+        label_->setUserInteractionEnabled(false);
+        button_->addSubview(label_);
+    }
+    void assemble() {
+        addSubview(button_);
+        setAlpha(0);
+        setUserInteractionEnabled(false);
+    }
+    const std::shared_ptr<PressableView> &button() const { return button_; }
+
+    // Empty: it fades out with its words
+    void show(const std::string &text, bool clickable) {
+        setUserInteractionEnabled(clickable && !text.empty());
+        if (!isUserInteractionEnabled()) {
+            button_->resetInteraction();
+            label_->setTextColor(ink(ShellPalette::wallpaperSecondary));
+        }
+        if (!text.empty() && text != label_->text()) {
+            const bool replaces = alpha() > 0 && window();
+            label_->setText(text);
+            setNeedsLayout();
+            if (replaces) uiui::View::performWithoutAnimation([this] { setAlpha(0); });
+        }
+        fade(std::static_pointer_cast<uiui::View>(shared_from_this()), text.empty() ? 0 : 1, 0.25);
+    }
+
+protected:
+    void layoutSubviews() override {
+        const double width = std::min(kWidth, std::ceil(label_->intrinsicContentSize().width) + 24);
+        button_->setFrame(snapped({(kWidth - width) / 2, 0, width, kHeight}, *this));
+        label_->setFrame({0, 0, button_->bounds().size.width, kHeight});
+    }
+
+private:
+    static uiui::Color hoveredInk(bool light) {
+        return ShellPalette::grey(light ? 0 : 1, 1);
+    }
+    std::shared_ptr<PressableView> button_;
+    std::shared_ptr<uiui::Label> label_;
+};
+
+// Clean, glass-free unlocked prompt shown in place of the password field when waiting for a key or click.
+class DismissPill final : public uiui::View {
+public:
+    static constexpr double kWidth = 248, kHeight = 36;
+
+    explicit DismissPill(std::function<void()> onDismiss) {
+        button_ = PressableView::create(kHeight / 2);
+        button_->onPrimary = std::move(onDismiss);
+        using uiui::Color;
+        button_->setFill({
+            .rest = Color::clear(),
+            .hovered = ink(ShellPalette::faint),
+            .pressed = ink(ShellPalette::pressed),
+        });
+        icon_ = makeView<SymbolView>("lock.open.fill", 13.5, ink(ShellPalette::wallpaperSecondary), uiui::ImageSymbolWeight::Medium);
+        label_ = makeLabel(13.5, uiui::FontWeight::Medium, ShellPalette::wallpaperPrimary);
+        label_->setText("아무 키나 눌러 시작");
+        button_->addSubview(icon_);
+        button_->addSubview(label_);
+    }
+
+    void assemble() {
+        addSubview(button_);
+        setAlpha(0);
+        setUserInteractionEnabled(false);
+    }
+
+    void setShown(bool shown) {
+        if (shown == shown_) return;
+        shown_ = shown;
+        setUserInteractionEnabled(shown);
+        if (shown) {
+            uiui::View::performWithoutAnimation([this] { setTransform(ipr::Transform3D::translation(0, 6)); });
+        }
+        const uiui::AnimationOptions opts(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
+        uiui::View::animate(0.28, 0, opts, [this, shown] {
+            setAlpha(shown ? 1.0 : 0.0);
+            setTransform(shown ? ipr::Transform3D() : ipr::Transform3D::translation(0, 6));
+        });
+    }
+
+    const std::shared_ptr<PressableView> &button() const { return button_; }
+
+protected:
+    void layoutSubviews() override {
+        const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
+        addSoftShadow(*label_, 8, 1, light ? 0.0f : 0.42f);
+        button_->setFrame({0, 0, kWidth, kHeight});
+        const double textW = std::ceil(label_->intrinsicContentSize().width) + 2;
+        const double iconW = 16, gap = 7;
+        const double totalW = iconW + gap + textW;
+        const double x = (kWidth - totalW) / 2;
+        icon_->setBox(snapped({x, 0, iconW, kHeight}, *this));
+        label_->setFrame(snapped({x + iconW + gap, 0, textW, kHeight}, *this));
+    }
+
+private:
+    std::shared_ptr<PressableView> button_;
+    std::shared_ptr<SymbolView> icon_;
+    std::shared_ptr<uiui::Label> label_;
+    bool shown_ = false;
+};
+
+class LockScreenView final : public uiui::View {
+public:
+    std::shared_ptr<SilkWallpaperView> wallpaper = makeView<SilkWallpaperView>();
+    std::shared_ptr<VignetteView> vignette = std::make_shared<VignetteView>();
+    std::shared_ptr<ClockView> clock = makeView<ClockView>();
+    std::shared_ptr<StatusPills> status = makeView<StatusPills>();
+    std::shared_ptr<MediaCard> media;
+    std::shared_ptr<ProfileView> profile;
+    std::shared_ptr<LumenIdPill> lumenId;
+    std::shared_ptr<PasswordField> field;
+    std::shared_ptr<DismissPill> dismissPill;
+    std::shared_ptr<uiui::Label> message;
+    std::shared_ptr<CaptionView> caption;
+    std::shared_ptr<PowerBar> power;
+
+    void assemble() {
+        message = makeLabel(12.5, uiui::FontWeight::Semibold, [](bool light) {
+            return light ? uiui::Color(0.76f, 0.07f, 0.13f) : uiui::Color(1, 0.45f, 0.45f);
+        }, uiui::TextAlignment::Center);
+        message->setAlpha(0);
+        addSubview(wallpaper);
+        for (const auto &view : overlays()) addSubview(view);
+    }
+    // Everything the desktop does not have
+    std::vector<std::shared_ptr<uiui::View>> overlays() const {
+        return {vignette, clock, status, media, profile, lumenId, field, dismissPill, message, caption, power};
+    }
+
+protected:
+    void layoutSubviews() override {
+        const auto size = bounds().size;
+        const auto centered = [&](uiui::View &view, double y, double width, double height) {
+            view.setFrame(snapped({(size.width - width) / 2, y, width, height}, *this));
+        };
+        wallpaper->setFrame({0, 0, size.width, size.height});
+        vignette->setFrame({0, 0, size.width, size.height});
+        status->setFrame(snapped({size.width - 18 - 320, 16, 320, StatusPills::kHeight}, *this));
+
+        // Under the camera. Not its frame: it may be shaking.
+        constexpr double kCanvas = LumenIdPill::kCanvas;
+        lumenId->setBounds({0, 0, kCanvas, kCanvas});
+        const auto jewel = snapped({(size.width - kCanvas) / 2, kJewelTop - (kCanvas - LumenIdPill::kEdge) / 2, kCanvas, kCanvas}, *this);
+        lumenId->setCenter({jewel.origin.x + kCanvas / 2, jewel.origin.y + kCanvas / 2});
+
+        const double clockTop = lumenId->isVisible() ? std::clamp(size.height * 0.129, 100.0, 126.0)
+                                                     : std::clamp(size.height * 0.088, 48.0, 110.0);
+        centered(*clock, clockTop, std::min(size.width, 640.0), ClockView::kHeight);
+
+        double y = size.height - 18 - PowerBar::kHeight;
+        centered(*power, y, PowerBar::kWidth, PowerBar::kHeight);
+        y -= 14 + 18;
+        centered(*message, y, 520, 18);
+        centered(*caption, y - 2, CaptionView::kWidth, CaptionView::kHeight);
+        y -= 10 + PasswordField::kHeight;
+        // Not its frame: it may be shaking
+        field->setBounds({0, 0, PasswordField::kWidth, PasswordField::kHeight});
+        const auto box = snapped({(size.width - PasswordField::kWidth) / 2, y, PasswordField::kWidth, PasswordField::kHeight}, *this);
+        field->setCenter({box.origin.x + PasswordField::kWidth / 2, box.origin.y + PasswordField::kHeight / 2});
+        // DismissPill sits in the exact slot vacated by the password field once Lumen ID verifies the user
+        dismissPill->setBounds({0, 0, DismissPill::kWidth, DismissPill::kHeight});
+        const auto dBox = snapped({(size.width - DismissPill::kWidth) / 2, y + (PasswordField::kHeight - DismissPill::kHeight) / 2,
+                                   DismissPill::kWidth, DismissPill::kHeight}, *this);
+        dismissPill->setCenter({dBox.origin.x + DismissPill::kWidth / 2, dBox.origin.y + DismissPill::kHeight / 2});
+        y -= 14 + ProfileView::kHeight;
+        centered(*profile, y, ProfileView::kWidth, ProfileView::kHeight);
+        y -= 22 + MediaCard::kHeight;
+        centered(*media, y, MediaCard::kWidth, MediaCard::kHeight);
     }
 };
 
@@ -98,7 +314,7 @@ protected:
 LockServices::LockServices(uiui::wayland::EventLoop &loop) : LockServices(loop, quietOptions()) {}
 
 LockServices::LockServices(uiui::wayland::EventLoop &loop, os_services::SystemControlService::Options options)
-    : system(std::move(options)), ime(loop) {
+    : system(std::move(options)) {
     for (os_services::Service *service : std::initializer_list<os_services::Service *>{&system, &mpris}) {
         watches_.push_back(loop.watch(service->fd(), EPOLLIN, [service](uint32_t) { service->dispatch(); }));
     }
@@ -107,7 +323,6 @@ LockServices::LockServices(uiui::wayland::EventLoop &loop, os_services::SystemCo
 void LockServices::start(bool withMpris) {
     system.start();
     if (withMpris) mpris.start();
-    ime.start(ImeWatch::defaultSocket());
 }
 
 std::string discoverDefaultUser() {
@@ -157,8 +372,15 @@ struct LockScreenController::Impl {
               const bool passwordOnly = options.biometric && options.biometric->isBlocked();
               showMessage(passwordOnly ? "이제 비밀번호로만 열 수 있습니다" : "비밀번호를 다시 입력하세요");
           }),
+          biometricRetractDelay(eventLoop, [this] {
+              view->lumenId->retract();
+              if (!unlocked) return moveClock();
+              // Its last bit goes with everything else
+              const auto way = std::chrono::milliseconds(int(LumenIdPill::kRetract * 1000));
+              biometricFadeDelay.start(std::max(1ms, way - options.leaveDuration));
+          }),
           biometricFadeDelay(eventLoop, [this] {
-              playUnlockExit(true);
+              playUnlockExit();
           }),
           unlock(eventLoop, [this] {
               if (const auto done = options.onUnlocked) done(); // may destroy this
@@ -175,27 +397,27 @@ struct LockScreenController::Impl {
             .playPause = [mpris] { if (mpris) mpris->playPause(); },
             .next = [mpris] { if (mpris) mpris->next(); },
         });
+        view->profile = makeView<ProfileView>(options.userName, options.avatarPath);
         view->lumenId = makeView<LumenIdPill>(eventLoop, [this] { onBiometricAction(); });
-        view->field = makeView<PasswordField>(eventLoop, [this] { submit(); }, [this] { pressHint(); });
-        view->person = makeView<PersonView>(options.userName, options.avatarPath, [this] { askForPassword(); });
-        view->onDismiss = [this] { updateHint(); };
+        view->caption = makeView<CaptionView>([this] { onBiometricAction(); });
+        view->field = makeView<PasswordField>([this] { submit(); });
+        view->dismissPill = makeView<DismissPill>([this] { dismissBiometric(); });
         view->power = makeView<PowerBar>(eventLoop, options.onPower);
         view->assemble();
         view->wallpaper->setZoomed(!options.startsAtDesktop);
+        view->status->setCapsLock(input.capsLock());
         showTime();
         connectServices();
         connectBiometric();
-        updateHint();
     }
 
     ~Impl() {
         for (const auto &disconnect : connections) disconnect();
         // A handler of the views may still be running, and they can outlive this
-        view->field->submitButton()->setAction({});
-        view->field->hintButton()->setAction({});
-        view->person->button()->setAction({});
-        view->lumenId->button()->setAction({});
-        view->onDismiss = {};
+        view->field->submitButton()->onPrimary = {};
+        view->dismissPill->button()->onPrimary = {};
+        view->lumenId->button()->onPrimary = {};
+        view->caption->button()->onPrimary = {};
     }
 
     void completeOptions() {
@@ -244,12 +466,11 @@ struct LockScreenController::Impl {
                 setLight(options.initialLight.value_or(system->lightMode()));
             }
         }
-        if (auto *ime = options.ime) follow(ime->changed, [this, ime] { view->status->setInputMode(ime->mode()); });
         if (options.light) setLight(*options.light);
         if (!options.greeterMode) {
             if (auto *mpris = options.mpris) {
                 follow(mpris->changed, [this, mpris] {
-                    view->media->show(playerToShow(mpris->active(), view->media->isShown()), view->window() != nullptr);
+                    view->media->show(playerToShow(mpris->active()), view->window() != nullptr);
                 });
             }
         }
@@ -266,65 +487,59 @@ struct LockScreenController::Impl {
         if (options.biometricAutoStart) bio->startScan();
     }
 
+    // The clock makes room for Lumen ID, and takes it back
+    void moveClock() {
+        view->setNeedsLayout();
+        if (!view->window()) return;
+        const uiui::AnimationOptions fromHere(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
+        uiui::View::animateSpring(0.52, 0.12, 0, 0, fromHere, [this] { view->layoutIfNeeded(); });
+    }
+
+    void showPhase(LumenIdPhase phase) {
+        const bool wasVisible = view->lumenId->isVisible();
+        view->lumenId->setPhase(phase);
+        if (wasVisible != view->lumenId->isVisible()) moveClock();
+    }
+
     void onBiometricPhase(LumenIdPhase phase) {
         if (unlocked) return;
+        biometricRetractDelay.stop();
         if (phase != LumenIdPhase::Matched) biometricWaitingDismiss = false;
-        view->lumenId->setPhase(phase);
+        showPhase(phase);
         if ((phase == LumenIdPhase::FaceDetected || phase == LumenIdPhase::Matched) && options.onEngaged) options.onEngaged();
         if (phase == LumenIdPhase::Matched && !auth.isBusy() && !cooldown.isActive()) {
             showMessage("");
+            hidePasswordField(true);
             if (options.biometric && !options.biometric->autoDismiss()) {
                 biometricWaitingDismiss = true;
                 matchedAt = clockSeconds(CLOCK_BOOTTIME);
                 view->lumenId->setWaitingForDismiss(true);
-                view->field->setMode(PasswordField::Mode::WaitForKey);
-            } else {
-                view->field->setMode(PasswordField::Mode::Hidden);
-                if (options.biometricPrimary) {
-                    auth.authenticateBiometric([this](const AuthResult &result) { finishBiometric(result, false); });
-                }
+                view->dismissPill->setShown(true);
+                biometricRetractDelay.start(kCheckmarkHoldWaiting);
+            } else if (options.biometricPrimary) {
+                auth.authenticateBiometric([this](const AuthResult &result) { finishBiometric(result, false); });
             }
         } else if (phase != LumenIdPhase::Matched) {
-            view->field->setMode(PasswordField::Mode::Entry);
+            view->dismissPill->setShown(false);
+            hidePasswordField(false);
         }
-        updateHint();
+        updateCaption();
     }
 
-    // One line for all there is to say. Nothing that went wrong: how to sign in.
-    void updateHint() {
-        const auto phase = view->lumenId->phase();
-        const auto mode = view->field->mode();
-        const bool open = view->field->isOpen();
-        std::string text = message;
-        if (mode == PasswordField::Mode::Entry && input.capsLock()) {
-            text += (text.empty() ? "" : " · ") + std::string("Caps Lock이 켜져 있습니다");
-        }
-        retrying = false;
-        if (mode == PasswordField::Mode::WaitForKey) {
-            text = "계속하려면 아무 키나 누르세요";
-        } else if (text.empty() && mode == PasswordField::Mode::Entry && !auth.isBusy()) {
-            retrying = view->lumenId->isRetryable() && !options.biometric->isBlocked();
-            if (phase == LumenIdPhase::NotRecognized) text = "얼굴을 인식하지 못했습니다 · 다시 시도";
-            else if (retrying) text = open ? "Lumen ID 다시 시도" : "비밀번호 입력 또는 Lumen ID 다시 시도";
-            else if (open) text = "";
-            else if (phase == LumenIdPhase::Hidden) text = "비밀번호 입력";
-            else text = "Lumen ID 또는 비밀번호 입력";
-        }
-        // Below the capsule there is nothing left to press but another try
-        view->field->setHint(text, mode == PasswordField::Mode::WaitForKey || (mode == PasswordField::Mode::Entry && (retrying || !open)));
+    void hidePasswordField(bool hidden) {
+        if (hidden == passwordFieldHidden) return;
+        passwordFieldHidden = hidden;
+        view->field->setUserInteractionEnabled(!hidden);
+        const uiui::AnimationOptions opts(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
+        uiui::View::animate(0.22, 0, opts, [this, hidden] {
+            view->field->setAlpha(hidden ? 0.0 : 1.0);
+            view->field->setTransform(hidden ? ipr::Transform3D::scale(0.92, 0.92) : ipr::Transform3D());
+        });
     }
 
-    void pressHint() {
-        if (biometricWaitingDismiss || retrying) onBiometricAction();
-        else askForPassword();
-    }
-
-    void askForPassword() {
-        if (unlocked) return;
-        if (biometricWaitingDismiss) return onBiometricAction();
-        view->power->setOpen(false);
-        view->field->setOpen(true);
-        updateHint();
+    // An error takes its place
+    void updateCaption() {
+        view->caption->show(message.empty() ? view->lumenId->caption() : std::string{}, view->lumenId->isActionable());
     }
 
     void onBiometricAction() {
@@ -366,25 +581,33 @@ struct LockScreenController::Impl {
     }
 
     // Only what the desktop does not have goes. The wallpaper stays where it is, for whoever takes over from here.
-    void fadeControls(bool dissolveLumenId) {
+    void fadeControls() {
         const double duration = std::chrono::duration<double>(options.leaveDuration).count();
-        view->power->setOpen(false);
-        const uiui::AnimationOptions fromHere(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
-        uiui::View::animate(duration, 0, fromHere, [this] {
-            for (const std::shared_ptr<uiui::View> &control : std::initializer_list<std::shared_ptr<uiui::View>>{
-                     view->clock, view->status, view->media, view->person, view->field, view->power}) {
-                control->setAlpha(0);
+        const uiui::AnimationOptions liftOpts(uiui::AnimationCurve::EaseInOut, 1, false, false, false, true);
+        auto liftTransform = [](double dy, double scale) {
+            auto t = ipr::Transform3D::scale(scale, scale);
+            t.m42 = dy;
+            return t;
+        };
+        uiui::View::animate(duration, 0, liftOpts, [this, &liftTransform] {
+            view->vignette->setAlpha(0);
+            view->clock->setAlpha(0);
+            view->clock->setTransform(liftTransform(-22, 1.03));
+            view->status->setAlpha(0);
+            view->status->setTransform(liftTransform(-10, 1.0));
+            const auto lower = liftTransform(-14, 0.97);
+            for (const std::shared_ptr<uiui::View> &v : std::initializer_list<std::shared_ptr<uiui::View>>{
+                     view->media, view->profile, view->field, view->dismissPill, view->caption, view->message, view->power}) {
+                v->setAlpha(0);
+                v->setTransform(lower);
             }
         });
-        if (dissolveLumenId) {
-            view->lumenId->dissolve(duration);
-        } else {
-            fade(view->lumenId, 0, duration);
-        }
+        view->lumenId->retract(duration);
     }
 
-    void playUnlockExit(bool dissolveLumenId) {
-        fadeControls(dissolveLumenId);
+    void playUnlockExit() {
+        biometricRetractDelay.stop();
+        fadeControls();
         // Not the end of the animation: a surface that is not visible gets no frames.
         unlock.start(options.leaveDuration);
         if (options.onLeaving) options.onLeaving();
@@ -396,17 +619,19 @@ struct LockScreenController::Impl {
             biometricWaitingDismiss = false;
             if (options.biometric) options.biometric->cancel();
             if (immediateFade) {
-                playUnlockExit(true);
+                playUnlockExit();
             } else {
-                biometricFadeDelay.start(kCheckmarkHold);
+                biometricRetractDelay.start(kCheckmarkHold);
             }
             return;
         }
         biometricWaitingDismiss = false;
         view->lumenId->setWaitingForDismiss(false);
-        view->field->setMode(PasswordField::Mode::Entry);
-        view->lumenId->setPhase(LumenIdPhase::Timeout);
-        updateHint();
+        view->dismissPill->setShown(false);
+        hidePasswordField(false);
+        biometricRetractDelay.stop();
+        showPhase(LumenIdPhase::Timeout);
+        updateCaption();
         if (!result.message.empty()) showMessage(result.message);
     }
 
@@ -420,8 +645,10 @@ struct LockScreenController::Impl {
     }
 
     void showMessage(const std::string &text) {
+        if (!text.empty()) view->message->setText(text); // an old one fades out with its words
         message = text;
-        updateHint();
+        fade(view->message, text.empty() ? 0 : 1, 0.2);
+        updateCaption();
     }
 
     static bool isModifierKey(uint32_t keysym) {
@@ -449,6 +676,7 @@ struct LockScreenController::Impl {
         noticeSleep();
         if (waited) {
             input.track(key);
+            view->status->setCapsLock(input.capsLock());
             if (key.pressed && !isModifierKey(key.keysym)) dismissBiometric();
             return;
         }
@@ -458,21 +686,19 @@ struct LockScreenController::Impl {
             submit();
         } else {
             view->field->setCharacters(input.secret().characters());
-            if (!input.secret().empty()) view->power->setOpen(false);
             if (!input.secret().empty() && options.onEngaged) options.onEngaged();
         }
-        if (key.pressed && !isModifierKey(key.keysym)) {
-            if (key.keysym != XKB_KEY_Escape) view->field->setOpen(true);
-            else if (view->power->isOpen()) view->power->setOpen(false);
-            else if (!auth.isBusy()) view->field->setOpen(false);
-        }
-        updateHint();
+        if (key.pressed && key.keysym == XKB_KEY_Escape) view->power->confirmation().cancel();
+        view->status->setCapsLock(input.capsLock());
     }
 
     void submit() {
         if (unlocked || auth.isBusy() || input.secret().empty()) return;
         if (cooldown.isActive()) {
-            return; // what was typed stays, and so does what is said about the pause
+            // What was typed stays
+            fade(view->message, 0.35, 0);
+            fade(view->message, 1, 0.3);
+            return;
         }
         if (options.biometric) options.biometric->cancel();
         auth.authenticate(input.take(), [this](const AuthResult &result) { finish(result); });
@@ -482,19 +708,20 @@ struct LockScreenController::Impl {
     }
 
     void finish(const AuthResult &result) {
-        view->field->setChecking(false);
         if (result.ok()) {
             unlocked = true;
             if (options.biometric) options.biometric->cancel();
-            playUnlockExit(false);
+            playUnlockExit();
             return;
         }
+        view->field->setChecking(false);
         if (result.outcome == AuthResult::Outcome::Unavailable) {
             showMessage("비밀번호를 확인할 수 없습니다" + (result.message.empty() ? "" : " · " + result.message));
             return;
         }
         ++failures;
         if (options.biometric) options.biometric->passwordFailed();
+        view->field->shake();
         std::string text = result.message.empty() ? "비밀번호가 올바르지 않습니다" : result.message;
         if (const auto wait = cooldownAfter(failures); wait > 0s) {
             text += " · " + std::to_string(wait.count()) + "초 후 다시 시도하세요";
@@ -508,13 +735,13 @@ struct LockScreenController::Impl {
     PamAuthenticator auth;
     std::shared_ptr<LockScreenView> view;
     MinuteClock clock;
-    uiui::wayland::Timer cooldown, biometricFadeDelay, unlock;
+    uiui::wayland::Timer cooldown, biometricRetractDelay, biometricFadeDelay, unlock;
     std::vector<std::function<void()>> connections;
     std::string message;
     int failures = 0;
     bool unlocked = false;
     bool biometricWaitingDismiss = false;
-    bool retrying = false; // what the hint offers
+    bool passwordFieldHidden = false;
     double matchedAt = 0, asleep = 0;
 };
 
@@ -534,7 +761,7 @@ void LockScreenController::enter() {
 }
 
 void LockScreenController::leave() {
-    if (!impl_->unlocked) impl_->fadeControls(true);
+    if (!impl_->unlocked) impl_->fadeControls();
 }
 
 bool LockScreenController::handleKey(const uiui::wayland::KeyInput &key) {
@@ -575,13 +802,10 @@ std::vector<std::pair<std::string, ipr::Point>> LockScreenController::controls()
         const auto size = control->bounds().size;
         if (const auto point = control->convertPointToView({size.width / 2, size.height / 2}, view)) points.emplace_back(name, *point);
     };
-    const bool entry = view->field->mode() == PasswordField::Mode::Entry;
-    if (entry) add("person", view->person->button());
-    if (view->field->isOpen()) add("submit", view->field->submitButton());
-    if (view->field->mode() == PasswordField::Mode::WaitForKey) add("dismiss", view->field->hintButton());
-    else if (impl_->retrying) add("retry", view->field->hintButton());
-    else if (entry && !view->field->isOpen()) add("hint", view->field->hintButton());
-    if (view->lumenId->isActionable()) add("lumen-id", view->lumenId->button());
+    if (!impl_->passwordFieldHidden) add("submit", view->field->submitButton());
+    if (impl_->biometricWaitingDismiss) add("dismiss", view->dismissPill->button());
+    if (view->lumenId->isVisible() && view->lumenId->isActionable()) add("lumen-id", view->lumenId->button());
+    if (view->caption->isUserInteractionEnabled()) add("retry", view->caption->button());
     for (const auto &[name, control] : view->media->controls()) add(name, control);
     for (const auto &[name, control] : view->power->controls()) add(name, control);
     return points;

@@ -16,7 +16,6 @@
 #include "UiUiLinux/InputEvents.h"
 #include "os_services/mpris_service.hpp"
 #include "os_services/system_control_service.hpp"
-#include "ime_watch.hpp"
 #include "lumen_id_client.hpp"
 #include "pam_auth.hpp"
 #include "power_bar.hpp"
@@ -33,8 +32,8 @@ namespace os_lock {
 
 class SilkPrefetch;
 
-// The services the lock screen needs, on the application's loop. No helper process runs while the screen is locked: sound is
-// not among them, and the input method is asked directly.
+// The services the lock screen needs, on the application's loop. The input method and sound are not among
+// them, so no helper process runs while the screen is locked.
 class LockServices {
 public:
     explicit LockServices(uiui::wayland::EventLoop &loop);
@@ -43,7 +42,6 @@ public:
 
     os_services::SystemControlService system;
     os_services::MprisService mpris;
-    ImeWatch ime;
 
 private:
     std::vector<std::unique_ptr<uiui::wayland::EventLoop::Watch>> watches_;
@@ -55,10 +53,9 @@ std::string discoverDefaultUser();
 std::string resolveUserDisplayName(const std::string &user);
 
 struct LockScreenOptions {
-    // All may be null, and must outlive the controller
+    // Both may be null, and must outlive the controller
     os_services::SystemControlService *system = nullptr;
     os_services::MprisService *mpris = nullptr;
-    ImeWatch *ime = nullptr;
     std::unique_ptr<AuthBackend> auth = nullptr; // needed
     // After the right password, once the controls have faded away. The wallpaper stays. It may destroy the
     // controller, and is called even if the surface gets no more frames.

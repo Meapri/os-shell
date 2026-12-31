@@ -1,5 +1,5 @@
-// Draws the Lumen ID glyph: four brackets around a face that can look around in depth, close into a ring, tumble like a
-// gyroscope and settle as a checkmark. Nothing but its white ink; there is no glass behind it.
+// Draws the Lumen ID glyph, and nothing around it: four brackets around a face that can look around in depth, close
+// into a ring, tumble like a gyroscope and settle as a checkmark.
 //
 // All of it is a function of one FaceIdPose, so any state can turn into any other one midway.
 #pragma once
@@ -23,13 +23,13 @@ struct FaceIdPose {
     double tumble = 0;
     // 0..1: the ink is emerald, and how much of the checkmark is drawn
     double green = 0, check = 0;
-
     bool operator==(const FaceIdPose &) const = default;
 };
 
-// A square around the middle of the glyph, with room for it at its largest
-inline constexpr double kFaceIdCanvas = 60;
+// The picture is a square around the middle of the glyph, with room for all it does
+inline constexpr double kFaceIdCanvas = 64;
 
-std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale);
+// White on dark, charcoal on light, and emerald on both once it is `green`
+std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale, bool light);
 
 } // namespace os_lock

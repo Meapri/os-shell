@@ -11,7 +11,7 @@
 namespace os_lock {
 
 std::string koreanDate(const std::tm &time); // 12월 30일 수요일
-std::string clockText(const std::tm &time);  // 9:41, on twelve hours as in the bar
+std::string clockText(const std::tm &time);  // 09:41
 std::time_t nextMinute(std::time_t now);
 std::tm localTime(std::time_t now);
 

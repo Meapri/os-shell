@@ -1,19 +1,27 @@
+// The date, and under it the time in digits of glass.
 #pragma once
 
-#include "glass_writing.hpp"
-#include "view_helpers.hpp"
+#include "UiUi/Views/ImageView/ImageView.h"
+#include "UiUi/Views/Label/Label.h"
 
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace os_lock {
 
-// The date, and right below it the time in clear glass, both on the middle line
+// Premultiplied BGRA8, tightly packed. Every digit takes the same width, so the time does not shift as it
+// passes. Exposed for tests.
+struct ClockPicture {
+    int width = 0, height = 0;
+    std::vector<uint8_t> pixels;
+};
+ClockPicture renderClock(const std::string &time, double pointSize, double scale, bool light);
+
 class ClockView final : public uiui::View {
 public:
-    static constexpr double kSize = 168;
-    static constexpr double kDate = 30, kCap = kSize * .727;  // heights: the date's line, a numeral
-    static constexpr double kTime = 46;                       // where the numerals begin
-    static constexpr double kWidth = 640, kHeight = kTime + kCap;
+    static constexpr double kHeight = 168;
 
     ClockView();
     void assemble();
@@ -23,13 +31,14 @@ public:
 
 protected:
     void layoutSubviews() override;
+    void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
 
 private:
-    std::shared_ptr<Caption> date_ = makeView<Caption>(Surface::Wallpaper, 22, uiui::FontWeight::Semibold);
-    std::shared_ptr<GlassWriting> numerals_ = makeView<GlassWriting>();
-    const uiui::Font font_ = uiui::Font::systemFont(kSize, uiui::FontWeight::Medium);
-    std::string time_;
-    ipr::Size size_; // of the time's own line
+    std::shared_ptr<uiui::Label> date_;
+    std::shared_ptr<uiui::ImageView> digits_ = std::make_shared<uiui::ImageView>();
+    std::string time_, drawnTime_;
+    double drawnScale_ = 0;
+    bool drawnLight_ = false;
 };
 
 } // namespace os_lock
