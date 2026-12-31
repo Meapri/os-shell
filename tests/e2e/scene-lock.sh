@@ -13,15 +13,16 @@ shell; plain red '#ff0000'; put red 100 60 1080 640; inject move 640 780; settle
 n=warm; start_; yes_ "warm" locked; sleep 1.5; open_ warm
 case $LANE in
 safe)
-  n=sleep; start_ --before-sleep; sleep 1.2; is "sleep: no show" "$(grep -c closing $O/lock-sleep.log)" 0; cat $O/lock-sleep.log; is "sleep: no curtain" "$(curtains)" 0; open_ sleep
+  n=sleep; start_ --before-sleep; sleep 1.2; is "sleep: no show" "$(grep -c closing $O/lock-sleep.log)" 0; cat $O/lock-sleep.log; is "sleep: the curtain hangs" "$(curtains)" 1; open_ sleep
   n=dead; start_; sleep 1.5; kill -9 $pid; wait $pid 2>/dev/null; sleep .5; yes_ "dead: still locked" locked
   /tmp/bin/uiui-record 560 300 160 200 1.4 /tmp/again > /tmp/again.seen & rec=$!; until_ "grep -q recording /tmp/again.seen"
   n=again; start_; wait $rec; is "again: the desktop is not seen in between" "$(reds /tmp/again)" 0; rm -f /tmp/again.raw is "again: no show" "$(grep -c closing $O/lock-again.log)" 0; cat $O/lock-again.log; open_ again
-  n=mid; start_; sleep .22; kill -9 $pid; wait $pid 2>/dev/null; yes_ "killed in the middle: locked" locked
+  n=mid; start_; yes_ "mid: locked" 'locked && grep -q "^closing" $O/lock-mid.log'; sleep .08; kill -9 $pid; wait $pid 2>/dev/null; sleep .3
+  is "mid: nothing covered it yet" "$(grep -c "^locked" $O/lock-mid.log)" 0; yes_ "killed in the middle: locked" locked
   n=back; start_; sleep 1; is "back: no show" "$(grep -c closing $O/lock-back.log)" 0; open_ back; shot back ;;
 screens)
   hyprctl output create headless SECOND > /dev/null; sleep 2; settle
-  n=two; start_; yes_ "two: locked" 'grep -q "^locked" $O/lock-two.log'; cat $O/lock-two.log; sleep 1.6; is "two: no curtain" "$(curtains)" 0; grim -o SECOND $O/second.png; open_ two; shot two; grim -o SECOND $O/second-after.png
+  n=two; start_; yes_ "two: locked" 'grep -q "^locked" $O/lock-two.log'; cat $O/lock-two.log; sleep 1.6; is "two: the covers are the curtains now" "$(curtains)" 2; grim -o SECOND $O/second.png; open_ two; shot two; grim -o SECOND $O/second-after.png
   hyprctl output remove SECOND > /dev/null; sleep 1
   hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'; sleep .5; n=off; start_; yes_ "off: locked" 'grep -q "^locked" $O/lock-off.log'; cat $O/lock-off.log; sleep .5; hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'; sleep 1; shot off; open_ off; shot off-after ;;
 full)

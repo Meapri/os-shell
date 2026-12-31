@@ -18,8 +18,10 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <limits>
+#include <numbers>
 #include <string_view>
 
 namespace os_lock {
@@ -32,6 +34,7 @@ constexpr double kJewelTop = 14;
 // The checkmark is drawn after 0.35 s. Then it is seen for a while, and glides back up into the camera's edge: sooner when the
 // lock opens by itself.
 constexpr auto kCheckmarkHold = 560ms, kCheckmarkHoldWaiting = 850ms;
+constexpr auto kLongestExpectation = 2500ms; // the daemon may have to start first
 
 os_services::SystemControlService::Options quietOptions() {
     os_services::SystemControlService::Options options;
@@ -253,6 +256,9 @@ public:
     std::shared_ptr<uiui::Label> message;
     std::shared_ptr<CaptionView> caption;
     std::shared_ptr<PowerBar> power;
+    bool expectsLumenId = false; // it is not there yet
+
+    bool hasRoomForLumenId() const { return expectsLumenId || lumenId->isVisible(); }
 
     void assemble() {
         message = makeLabel(12.5, uiui::FontWeight::Semibold, [](bool light) {
@@ -279,7 +285,7 @@ protected:
         const auto centered = [&](uiui::View &view, double y, double width, double height) {
             place(view, {(size.width - width) / 2, y, width, height});
         };
-        wallpaper->setFrame({0, 0, size.width, size.height});
+        place(*wallpaper, {0, 0, size.width, size.height});
         vignette->setFrame({0, 0, size.width, size.height});
         place(*status, {size.width - 18 - 320, 16, 320, StatusPills::kHeight});
 
@@ -289,7 +295,7 @@ protected:
         const auto jewel = snapped({(size.width - kCanvas) / 2, kJewelTop - (kCanvas - LumenIdPill::kEdge) / 2, kCanvas, kCanvas}, *this);
         lumenId->setCenter({jewel.origin.x + kCanvas / 2, jewel.origin.y + kCanvas / 2});
 
-        const double clockTop = lumenId->isVisible() ? std::clamp(size.height * 0.129, 100.0, 126.0)
+        const double clockTop = hasRoomForLumenId() ? std::clamp(size.height * 0.129, 100.0, 126.0)
                                                      : std::clamp(size.height * 0.088, 48.0, 110.0);
         centered(*clock, clockTop, std::min(size.width, 640.0), ClockView::kHeight);
 
@@ -388,6 +394,7 @@ struct LockScreenController::Impl {
           biometricFadeDelay(eventLoop, [this] {
               playUnlockExit();
           }),
+          expectation(eventLoop, [this] { showPhase(options.biometric->phase()); }),
           unlock(eventLoop, [this] {
               if (const auto done = options.onUnlocked) done(); // may destroy this
           }) {
@@ -415,6 +422,7 @@ struct LockScreenController::Impl {
         showTime();
         connectServices();
         connectBiometric();
+        view->expectsLumenId = options.biometricSoon; // the cover as well, which has no biometric
     }
 
     ~Impl() {
@@ -490,6 +498,7 @@ struct LockScreenController::Impl {
         });
         connections.push_back([bio, id] { bio->unsubscribe(id); });
         onBiometricPhase(bio->phase());
+        if (options.biometricSoon) expectation.start(kLongestExpectation);
         if (options.biometricAutoStart) bio->startScan();
     }
 
@@ -502,9 +511,11 @@ struct LockScreenController::Impl {
     }
 
     void showPhase(LumenIdPhase phase) {
-        const bool wasVisible = view->lumenId->isVisible();
+        const bool hadRoom = view->hasRoomForLumenId();
+        view->expectsLumenId = false;
+        expectation.stop();
         view->lumenId->setPhase(phase);
-        if (wasVisible != view->lumenId->isVisible()) moveClock();
+        if (hadRoom != view->hasRoomForLumenId()) moveClock();
     }
 
     void onBiometricPhase(LumenIdPhase phase) {
@@ -592,33 +603,68 @@ struct LockScreenController::Impl {
         return t;
     }
 
-    // Unseen, but in their places: layout needs those without a transform.
-    void hideControls() {
-        uiui::View::performWithoutAnimation([this] {
-            for (const auto &v : view->overlays()) {
-                if (v == view->lumenId || v->alpha() <= 0) continue; // these come by themselves
-                hidden.push_back({v, v->alpha()});
-                v->setAlpha(0);
+    // All that can be seen. Not by the alpha of all of it together: glass sees nothing in a group.
+    void veil(double alpha) {
+        auto all = view->overlays();
+        all.push_back(view->wallpaper);
+        uiui::View::performWithoutAnimation([&] {
+            for (const auto &v : all) {
+                if (v->alpha() <= 0) continue;
+                veiled.push_back({v, v->alpha()});
+                v->setAlpha(alpha);
             }
         });
     }
 
-    // The lock closes from both ends of the screen: the clock settles from above, and the rest comes up from where the bar
-    // went, the lowest first. False when nothing was hidden.
-    bool showControls() {
-        for (const auto &[v, alpha] : hidden) {
-            const bool top = v == view->clock, corner = v == view->status;
-            const double wait = v == view->vignette || top || corner ? 0 : v == view->power ? .01 : v == view->profile ? .06 : .035;
-            uiui::View::animate(.24, wait, uiui::AnimationOptions(uiui::AnimationCurve::EaseOut), [&] {
-                if (v->alpha() <= 0) v->setAlpha(alpha);
-            });
+    // The wallpaper stays where the desktop has it, and covers what else is there. On it the controls settle from a little in
+    // front of the display, while the windows sink back behind it: one movement into the depth, the same way for all, and
+    // the one fades into the other. The spring is that of the way out of the lock (kUnlock... in taskbar_panel.cpp,
+    // reveal.hpp of liquid-glass-engine), only slower: soon at speed and then slower all the way, without a bounce, the
+    // outermost first and what is near the middle last. After `since` seconds of it, when none of them fades any more,
+    // another surface takes over in the middle of the movement.
+    void arrive(double since) {
+        constexpr double kFrom = 1.22, kSettle = .5, kPush = .35, kWait = .03, kSweep = .04, kFade = .145;
+        constexpr double kCoverWait = .1, kCover = .17, pace = 2 * std::numbers::pi / kSettle;
+        view->layoutIfNeeded();
+        const double halfWidth = view->bounds().size.width / 2, halfHeight = view->bounds().size.height / 2;
+        const auto delay = [&](const uiui::View &v) {
+            const double out = std::max(std::abs(v.center().x / halfWidth - 1), std::abs(v.center().y / halfHeight - 1));
+            return kWait + kSweep * (1 - std::min(out, 1.));
+        };
+        for (const auto &v : view->overlays()) {
             if (v == view->vignette) continue;
+            // These two have a way in of their own, and begin it elsewhere
+            if ((v == view->lumenId || v == view->dismissPill) && v->alpha() <= 0) continue;
+            const double late = delay(*v), way = pace * std::max(0., since - late), rest = 1 + (1 - kPush) * way;
+            const double scale = 1 + (kFrom - 1) * rest * std::exp(-way);
             uiui::View::performWithoutAnimation([&] {
-                v->setTransform(top ? liftTransform(-34, 1) : corner ? liftTransform(-14, 1) : liftTransform(30, 1));
+                auto near = ipr::Transform3D::scale(scale, scale);
+                near.m41 = (scale - 1) * (v->center().x - halfWidth);
+                near.m42 = (scale - 1) * (v->center().y - halfHeight);
+                v->setTransform(near);
             });
-            uiui::View::animateSpring(.48, 0, 0, wait, {}, [&] { v->setTransform(ipr::Transform3D::identity); });
+            uiui::View::animateSpring(kSettle, 0, pace * (kPush + (1 - kPush) * way) / rest, std::max(0., late - since), {},
+                                      [&] { v->setTransform(ipr::Transform3D::identity); });
         }
-        return !std::exchange(hidden, {}).empty();
+        for (const auto &[v, alpha] : std::exchange(veiled, {})) {
+            const bool wall = v == view->wallpaper;
+            const double wait = wall ? kCoverWait : v == view->vignette ? kWait : delay(*v);
+            uiui::View::animate(wall ? kCover : kFade, wait,
+                                uiui::AnimationOptions(wall ? uiui::AnimationCurve::EaseInOut : uiui::AnimationCurve::EaseOut),
+                                [&] { v->setAlpha(alpha); });
+        }
+    }
+
+    std::shared_ptr<SilkWallpaperView> becomeCurtain() {
+        for (const auto &disconnect : std::exchange(connections, {})) disconnect();
+        veiled.clear();
+        uiui::View::performWithoutAnimation([this] {
+            for (const auto &v : view->overlays()) v->removeFromSuperview();
+            view->wallpaper->setZoomed(true);
+        });
+        // Not just set: it may still be on its way there, if the screen went off
+        uiui::View::animate(0, 0, {}, [this] { view->wallpaper->setAlpha(1); });
+        return view->wallpaper;
     }
 
     // Only what the desktop does not have goes. The wallpaper stays where it is, for whoever takes over from here.
@@ -771,13 +817,13 @@ struct LockScreenController::Impl {
     PamAuthenticator auth;
     std::shared_ptr<LockScreenView> view;
     MinuteClock clock;
-    uiui::wayland::Timer cooldown, biometricRetractDelay, biometricFadeDelay, unlock;
+    uiui::wayland::Timer cooldown, biometricRetractDelay, biometricFadeDelay, expectation, unlock;
     std::vector<std::function<void()>> connections;
-    struct Hidden {
+    struct Veiled {
         std::shared_ptr<uiui::View> view;
         double alpha;
     };
-    std::vector<Hidden> hidden; // until `enter`
+    std::vector<Veiled> veiled;
     std::string message;
     int failures = 0;
     bool unlocked = false;
@@ -797,13 +843,20 @@ LockScreenController::create(uiui::wayland::EventLoop &loop, LockScreenOptions o
     return controller;
 }
 
-void LockScreenController::arrive(double since) {
-    impl_->hideControls();
-    impl_->view->wallpaper->zoomIn(since);
+void LockScreenController::veil(double alpha) {
+    impl_->veil(alpha);
 }
 
-void LockScreenController::enter() {
-    if (!impl_->showControls()) impl_->view->wallpaper->zoomIn();
+void LockScreenController::arrive(double since) {
+    impl_->arrive(since);
+}
+
+std::shared_ptr<SilkWallpaperView> LockScreenController::becomeCurtain() {
+    return impl_->becomeCurtain();
+}
+
+void LockScreenController::approach() {
+    impl_->view->wallpaper->zoomIn();
 }
 
 void LockScreenController::leave() {

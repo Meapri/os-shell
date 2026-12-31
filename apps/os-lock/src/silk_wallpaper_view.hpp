@@ -39,8 +39,7 @@ public:
     void setPrefetch(std::shared_ptr<SilkPrefetch> prefetch) { prefetch_ = std::move(prefetch); }
     // The desktop shows the picture as it is, the lock screen from a little closer
     void setZoomed(bool zoomed);
-    // `since`: how many seconds ago the desktop began to, when this goes on with it
-    void zoomIn(double since = 0);
+    void zoomIn();
     void zoomOut();
     int rasterizations() const { return rasterizations_; }
 

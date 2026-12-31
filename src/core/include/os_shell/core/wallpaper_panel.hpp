@@ -36,8 +36,6 @@ public:
     // covers it, and `play` steps back to the desktop's.
     void prepareUnlockReveal();
     void playUnlockReveal();
-    // As close as the lock screen shows it, together with os-lock's curtain
-    void playLockConceal();
 
     // The surface on an output, by connector name; the first one for an empty name
     uiui::LinuxHost *host(const std::string &output = {}) const;

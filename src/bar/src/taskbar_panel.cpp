@@ -33,8 +33,8 @@ constexpr double kAppRadius = 14;      // of the pill under an app, whose pictur
 constexpr double kTipHeight = 34, kTipPad = 16, kTipWidth = 320;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
-constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .08, kUnlockSweep = .07, kUnlockFade = .14;
-constexpr double kLockLeave = .3, kLockFade = .15;
+constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
+constexpr double kLockScale = .77, kLockSink = .45, kLockWait = .03, kLockFade = .15;
 
 std::tm localNow(long *nanoseconds = nullptr) {
     timespec now{};
@@ -1377,12 +1377,12 @@ struct TaskbarPanel::Impl {
     }
 
     // Smaller, and as far towards the middle of the screen as the surface has room for
-    ipr::Transform3D gathered() const {
-        auto low = ipr::Transform3D::scale(kUnlockScale, kUnlockScale);
+    ipr::Transform3D gathered(double scale) const {
+        auto low = ipr::Transform3D::scale(scale, scale);
         const double screen = rail() ? outputSize.width : outputSize.height;
         const double surface = rail() ? geometry.surfaceWidth : geometry.surfaceHeight;
-        const double thick = geometry.thickness, room = surface - kEdgeMargin - thick + thick * (1 - kUnlockScale) / 2;
-        const double way = std::min((1 - kUnlockScale) * (screen / 2 - kEdgeMargin - thick / 2), room);
+        const double thick = geometry.thickness, room = surface - kEdgeMargin - thick + thick * (1 - scale) / 2;
+        const double way = std::min((1 - scale) * (screen / 2 - kEdgeMargin - thick / 2), room);
         (rail() ? low.m41 : low.m42) = geometry.edge == BarEdge::Bottom || geometry.edge == BarEdge::Right ? -way : way;
         return low;
     }
@@ -1414,7 +1414,7 @@ struct TaskbarPanel::Impl {
         }
         View::performWithoutAnimation([this] {
             stage->setCenter(restCenter());
-            stage->setTransform(gathered());
+            stage->setTransform(gathered(kUnlockScale));
             for (const auto &arrival : arrivals()) {
                 arrival.view->setAlpha(arrival.from);
             }
@@ -1436,8 +1436,9 @@ struct TaskbarPanel::Impl {
         }
     }
 
-    // While the session locks the bar is put away, over its own edge of the screen, and the lock screen's controls come up
-    // from there. Nothing brings the bar back here, playUnlockReveal() does.
+    // While the session locks the bar sinks back towards the middle of the screen together with the windows, all of it at once
+    // (reveal.hpp of liquid-glass-engine), and the lock screen appears. playUnlockReveal() brings it back, or the timer of
+    // the shell.
     void playLockConceal() {
         if (down || !enabled || !shown) {
             return;
@@ -1445,13 +1446,11 @@ struct TaskbarPanel::Impl {
         stayForUnlock();
         hideTip();
         hideTimer.stop();
-        const auto away = geometry.hiddenOffset();
-        const auto rest = restCenter();
-        View::animateSpring(kLockLeave, 0, kUnlockPush * 2 * std::numbers::pi / kLockLeave, 0, {}, [&] {
-            stage->setCenter({rest.x + away.x, rest.y + away.y});
+        View::animateSpring(kLockSink, 0, kUnlockPush * 2 * std::numbers::pi / kLockSink, 0, {}, [this] {
+            stage->setTransform(gathered(kLockScale));
         });
         for (const auto &arrival : arrivals()) {
-            View::animate(kLockFade, .02, AnimationOptions(AnimationCurve::EaseInOut), [&] { arrival.view->setAlpha(arrival.from); });
+            View::animate(kLockFade, kLockWait, AnimationOptions(AnimationCurve::EaseInOut), [&] { arrival.view->setAlpha(arrival.from); });
         }
     }
 

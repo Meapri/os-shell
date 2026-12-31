@@ -38,6 +38,8 @@ public:
     // Stops any in-flight scan and clears pending daemon approval.
     virtual void cancel() = 0;
     virtual LumenIdPhase phase() const = 0;
+    // Whether a scan will probably show something, known before there is one
+    virtual bool isLikely() const = 0;
     // true: unlock immediately on Matched; false: show verified checkmark and wait for key/click to dismiss.
     virtual bool autoDismiss() const { return true; }
 
@@ -72,6 +74,7 @@ public:
     void startScan() override;
     void cancel() override;
     LumenIdPhase phase() const override { return phase_; }
+    bool isLikely() const override;
     bool autoDismiss() const override { return autoDismiss_; }
 
 private:
@@ -121,6 +124,7 @@ public:
     void startScan() override;
     void cancel() override;
     LumenIdPhase phase() const override { return phase_; }
+    bool isLikely() const override { return !isBlocked() && options_.mode != Mode::Unavailable; }
     bool autoDismiss() const override { return options_.mode != Mode::MatchedWait; }
 
 private:

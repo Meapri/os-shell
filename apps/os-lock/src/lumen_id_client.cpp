@@ -95,6 +95,10 @@ void LumenIdSocketClient::setPhase(LumenIdPhase next, const std::string &detail)
     }
 }
 
+bool LumenIdSocketClient::isLikely() const {
+    return !isBlocked() && !options_.user.empty() && ::access(options_.socketPath.c_str(), W_OK) == 0;
+}
+
 void LumenIdSocketClient::startScan() {
     closeSocket();
     if (isBlocked() || options_.user.empty() || options_.socketPath.empty()) {

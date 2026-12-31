@@ -10,15 +10,16 @@ lane() { [ -z "${LANE:-}" ] || [[ "$LANE" == "$1" ]]; }
 curtains() { hyprctl layers | grep -c 'namespace: os-lock-curtain'; }
 # A lock that is cut off changes 35 to 48 % of the picture's way in one frame, a fade 6 to 20. A wallpaper that jumps for
 # one frame flickers by 2.5 to 13 (steps.py), a frame out of order by 15 and more. What moves as it should stays below 0.7
-# over the bare desktop, 2.8 over windows and 4.1 with a face, which films the way into the lock as well. Now and then one
-# frame is late, and the next one takes two steps: up to 47 %, or a flicker a little above the usual. A cut is there every
-# time, so it is filmed up to three times, but a flicker of 8 fails at once. Every try is printed. Without KEEP it looks at
-# the middle of the screen, from the clock to the power buttons.
+# over the bare desktop, 2.8 over windows. A face is filmed once the way into the lock is over: what comes in there passes
+# over the windows, and that is no flicker. Now and then one frame is late, and the next one takes two steps: up to 47 %,
+# or a flicker a little above the usual. A cut is there every time, so it is filmed up to three times, but a flicker of 8
+# fails at once. Every try is printed. Without KEEP it looks at the middle of the screen, from the clock to the power
+# buttons.
 unlock() { # NAME MOST-FLICKER [TRY]
     local name=$1 pid recorder said step flicker film=/tmp/$1 region="560 30 160 740"
     [ -z "${KEEP:-}" ] || { film=$O/$name; region="0 0 1280 800"; }; local asked=$(glassed prepared)
     ~/.local/bin/os-lock --mock-password secret ${FACE:+--mock-lumen-id matched} > $O/$name-lock.log 2>&1 & pid=$!
-    yes_ "$name: locked" locked; [ -n "${FACE:-}" ] || { sleep 1; settle; shot $name-locked; }
+    yes_ "$name: locked" locked; if [ -n "${FACE:-}" ]; then sleep .8; else sleep 1; settle; shot $name-locked; fi
     local plates=$(glassed plates) # Locking over a window draws one frame of them, whatever comes later
     /tmp/bin/uiui-record $region ${LONG:-1.9} $film > /tmp/$name.seen & recorder=$!
     until_ "grep -q recording /tmp/$name.seen"; sleep .1
@@ -48,7 +49,7 @@ if lane hidden-windows; then
 fi
 if lane face; then
     [ -z "${LANE:-}" ] || { work; prefs true; settle; }
-    FACE=1 LONG=3.6 unlock face 5; yes_ "face: the bar has left again" '[ "$(bar)" = "false true" ]' bar
+    FACE=1 LONG=2.8 unlock face 3.5; yes_ "face: the bar has left again" '[ "$(bar)" = "false true" ]' bar
 fi
 if lane alone; then # the shell got ready, and nobody ever opened the lock
     [ -z "${LANE:-}" ] || { work; prefs true; settle; }

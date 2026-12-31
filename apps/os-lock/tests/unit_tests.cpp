@@ -635,7 +635,6 @@ TEST(says_when_it_may_open_and_when_it_leaves) {
     options.onLeaving = [&] { events.push_back("leaving"); left = std::chrono::steady_clock::now(); };
     options.onUnlocked = [&] { events.push_back("unlocked"); took = std::chrono::steady_clock::now() - left; };
     auto controller = LockScreenController::create(loop, std::move(options));
-    controller->enter();
     CHECK(events.empty());
     const auto type = [&](std::string_view text) {
         for (const char c : text) controller->handleKey(letter(c));
@@ -1186,6 +1185,20 @@ TEST(lumen_id_unavailable_stays_hidden) {
     lock.capsLock = false;
     const auto controller = LockScreenController::create(loop, std::move(lock));
     CHECK_EQ(controller->state().lumenId, "hidden");
+    CHECK(!client.isLikely()); // so the clock does not wait for it
+}
+
+TEST(a_cover_becomes_the_curtain) {
+    Screen screen;
+    screen.controller->view()->setFrame({0, 0, 1280, 800});
+    screen.controller->view()->layoutIfNeeded();
+    screen.controller->veil(0.004);
+    screen.controller->arrive(0);
+    const auto wallpaper = screen.controller->becomeCurtain();
+    const auto &left = screen.controller->view()->subviews();
+    REQUIRE(left.size() == 1);
+    CHECK(left.front() == wallpaper);
+    CHECK_EQ(wallpaper->alpha(), 1.0);
 }
 
 TEST(greetd_biometric_immediate_success_and_fallback) {

@@ -332,7 +332,6 @@ void Shell::concealDesktop() {
     if (!panels_) return;
     closeAllExcept({});
     revealPrepared_ = false;
-    panels_->wallpaper.playLockConceal();
     panels_->taskbar.playLockConceal();
     // Behind the lock by then, where nobody sees it: another lock screen would open onto a desktop without its bar
     revealLater();

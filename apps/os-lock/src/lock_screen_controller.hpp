@@ -31,6 +31,7 @@
 namespace os_lock {
 
 class SilkPrefetch;
+class SilkWallpaperView;
 
 // The services the lock screen needs, on the application's loop. The input method and sound are not among
 // them, so no helper process runs while the screen is locked.
@@ -65,7 +66,7 @@ struct LockScreenOptions {
     // The controls begin to fade: `leaveDuration` later comes onUnlocked.
     std::function<void()> onLeaving = {};
     std::chrono::milliseconds leaveDuration{300};
-    // The wallpaper starts as the desktop shows it, and `enter` moves closer to it
+    // The wallpaper starts as the desktop shows it, and `approach` moves closer to it
     bool startsAtDesktop = false;
     // Default: SystemControlService
     std::function<void(PowerAction)> onPower = {};
@@ -87,6 +88,8 @@ struct LockScreenOptions {
     bool biometricPrimary = true;
     // Start scanning immediately upon controller creation (set false when Locker starts after frame 1).
     bool biometricAutoStart = true;
+    // A scan starts soon after the lock screen came: the clock leaves room for it from the start, and has not to move then.
+    bool biometricSoon = false;
     // A match that waits for a key says who was there then. Later, or after sleep, the face is looked at again.
     std::chrono::milliseconds biometricMatchLifetime{10000};
     // Default: how long the machine has slept since it started
@@ -100,11 +103,14 @@ public:
     static std::shared_ptr<LockScreenController> create(uiui::wayland::EventLoop &loop, LockScreenOptions options);
     ~LockScreenController() override;
 
-    // Before the first frame, where the desktop has made way: takes over the wallpaper, which began to come closer `since`
-    // seconds ago, and keeps the controls for `enter`.
+    // The controls settle where the desktop goes, on the same wallpaper. `since`: they began to so many seconds ago on
+    // another surface, and this one goes on for it. `veil` before: all but transparent until then.
     void arrive(double since);
-    // The lock covers the desktop now
-    void enter();
+    void veil(double alpha);
+    // The lock may open soon: the wallpaper moves to where the way out of the lock begins
+    void approach();
+    // Nothing but the wallpaper from now on, as the way out of the lock begins with it. Nobody sees this happen.
+    std::shared_ptr<SilkWallpaperView> becomeCurtain();
     // The controls fade away, on the screens where nobody typed. Nothing else happens.
     void leave();
 

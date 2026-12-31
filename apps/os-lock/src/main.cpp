@@ -4,6 +4,7 @@
 // In session-lock mode, only the right password opens it. Whatever else ends this process, the compositor
 // keeps the session locked.
 #include "greetd_auth.hpp"
+#include "held_output.hpp"
 #include "lock_screen_controller.hpp"
 #include "lumen_id_client.hpp"
 #include "silk_wallpaper_view.hpp"
@@ -230,10 +231,11 @@ bool readInitialLightTheme(const Arguments &arguments) {
 class Locker {
     // The controls are out of the way before the desktop comes, but nobody waits for it
     static constexpr std::chrono::milliseconds kLeave{110}, kLongestWait{150}, kDissolve{180};
-    // The way in. The bar and the windows are gone after 0.18 s (reveal.hpp of liquid-glass-engine), and the curtain
-    // has closed over the rest. The lock's own picture is asked for a little before, since it takes kFirstFrame.
-    static constexpr std::chrono::milliseconds kCloseWait{60}, kClose{120}, kFirstFrame{30}, kCover{135};
-    static constexpr std::chrono::milliseconds kLongestHang{250}, kKeepCurtain{1200};
+    // The way in: the controls settle on the cover (LockScreenController::arrive), which hides the desktop after 0.27 s. Once
+    // all of them are seen the lock's own surfaces get their picture, which they have ready, and go on with the movement.
+    static constexpr std::chrono::milliseconds kCover{285}, kLongestFrame{60};
+    static constexpr std::chrono::milliseconds kLongestHang{250};
+    static constexpr std::chrono::milliseconds kQuiet{2000}; // nothing moves by then, or not much
     // Not 0: the picture would be uploaded when it is first seen, in the middle of the animation
     static constexpr double kUnseen = .004;
 
@@ -296,18 +298,11 @@ public:
         lock_->setLockedHandler([this] {
             report("locked");
             if (stage_ != Stage::Covered) cover(); // no screen is on
-            View::performWithoutAnimation([this] { // nobody sees them move any more
-                for (const auto &[name, curtain] : curtains_) {
-                    curtain.silk->setAlpha(1);
-                    curtain.silk->setZoomed(true);
-                }
-            });
-            if (!curtains_.empty()) curtainEnd_.start(kKeepCurtain);
+            hangCurtains();
             if (authenticated_) {
                 open();
                 return;
             }
-            for (const auto &[name, screen] : screens_) screen.controller->enter();
             // Who closes the lid would open it again
             if (biometric_ && !arguments_.beforeSleep && !std::exchange(scanning_, true)) {
                 app_.loop().post([this] {
@@ -358,19 +353,32 @@ private:
     struct Screen {
         std::shared_ptr<LockScreenController> controller;
         std::unique_ptr<LinuxHost> host; // goes first
+        HeldOutput *output = nullptr;    // the host's, of a lock
     };
     // The lock screen's wallpaper once more, on a panel above the desktop. The lock opens onto the same picture, which
     // then dissolves: a lock surface itself can only be there or be gone.
     struct Curtain {
         std::shared_ptr<SilkWallpaperView> silk;
-        std::unique_ptr<LinuxHost> host; // goes first
+        std::unique_ptr<LinuxHost> host;                      // goes first
+        wayland::IprVulkanSurfaceBackend *backend = nullptr; // the host's
         // Or its monitor is gone
         bool isDrawn() const { return !host->isShown() || host->surface().isMapped(); }
     };
+    // The whole lock screen once more, on such a panel, before there is a lock surface. Nobody can do anything with it.
+    struct Cover {
+        std::shared_ptr<LockScreenController> controller;
+        std::unique_ptr<LinuxHost> host;                      // goes first
+        wayland::IprVulkanSurfaceBackend *backend = nullptr; // the host's
+        bool isDrawn() const { return !host->isShown() || host->surface().isMapped(); }
+    };
+    struct NoAuth final : AuthBackend {
+        AuthResult authenticate(Secret) override { return {AuthResult::Outcome::Unavailable, ""}; }
+    };
 
     // The lock is taken: no key and no click reaches the session any more. Until a lock surface has its first frame
-    // the compositor still draws the desktop, and only then confirms the lock. In that time the desktop makes way: the
-    // shell takes its bar back, the compositor the windows, and the curtain closes over whatever is left.
+    // the compositor still draws the desktop, and only then confirms the lock. In that time the bar and the windows go
+    // into the middle of the screen, by the shell and the compositor, and the lock screen settles in front of them, on the
+    // same wallpaper: the cover first, and its lock surface goes on from there.
     enum class Stage { Hanging, Closing, Covered };
 
     // False when there is nothing to close
@@ -378,23 +386,26 @@ private:
         try {
             for (const auto &output : app_.outputs()) {
                 if (output.name.empty()) continue;
-                auto &curtain = curtains_.emplace(output.name, makeCurtain(output.name)).first->second;
-                curtain.silk->setZoomed(false);
-                curtain.silk->setAlpha(kUnseen);
-                if (const auto found = prefetched_.find(output.name); found != prefetched_.end()) curtain.silk->setPrefetch(std::move(found->second));
-                curtain.host->setAppearance(initialLight_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
-                curtain.host->show();
+                std::shared_ptr<SilkPrefetch> prefetch;
+                if (const auto found = prefetched_.find(output.name); found != prefetched_.end()) prefetch = std::move(found->second);
+                auto &cover = covers_[output.name];
+                cover.controller = makeController(std::move(prefetch), true);
+                cover.host = makePanel(output.name, cover.controller, cover.backend);
+                cover.controller->veil(kUnseen);
+                cover.host->setAppearance(initialLight_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
+                cover.host->show();
             }
         } catch (const std::exception &error) {
             std::fprintf(stderr, "os-lock: %s\n", error.what());
-            curtains_.clear();
+            covers_.clear();
         }
-        if (curtains_.empty()) return false;
-        for (const auto &output : app_.outputs()) { // the lock's surfaces are ready by the time they are shown
+        if (covers_.empty()) return false;
+        for (const auto &output : app_.outputs()) { // all but their picture on the screen, while nothing moves yet
             if (output.name.empty()) continue;
             auto &screen = screens_[output.name];
             if (!screen.controller) screen.controller = makeController({});
             if (!screen.host) attachHost(output.name, screen);
+            screen.host->show();
         }
         stage_ = Stage::Hanging;
         stageTimer_.start(std::chrono::milliseconds(4), std::chrono::milliseconds(4));
@@ -402,9 +413,9 @@ private:
     }
 
     void advance() {
-        if (stage_ == Stage::Closing) return cover();
+        if (stage_ == Stage::Closing) return follow();
         if (stage_ != Stage::Hanging) return stageTimer_.stop();
-        if (!std::ranges::all_of(curtains_, [](const auto &entry) { return entry.second.isDrawn(); })) {
+        if (!std::ranges::all_of(covers_, [](const auto &entry) { return entry.second.isDrawn(); })) {
             if (wayland::monotonicSeconds() - start_ > std::chrono::duration<double>(kLongestHang).count()) cover();
             return;
         }
@@ -412,14 +423,26 @@ private:
         closing_ = wayland::monotonicSeconds();
         report("closing");
         tellShell("concealDesktop");
-        const auto seconds = [](auto time) { return std::chrono::duration<double>(time).count(); };
-        for (const auto &[name, curtain] : curtains_) {
-            curtain.silk->zoomIn();
-            View::animate(seconds(kClose), seconds(kCloseWait), AnimationOptions(AnimationCurve::EaseInOut),
-                          [&silk = curtain.silk] { silk->setAlpha(1); });
+        for (const auto &[name, cover] : covers_) {
+            cover.controller->arrive(0);
         }
-        stageTimer_.start(kCover);
-        startServices(); // while the curtain is still unseen: it takes some frames, and the lock screen has something to say
+        drawn_ = framesDrawn();
+        stageTimer_.start(std::chrono::milliseconds(1), std::chrono::milliseconds(1));
+        startServices(); // while the cover is hardly seen: it takes some frames, and the lock screen has something to say
+    }
+
+    uint64_t framesDrawn() const { return covers_.empty() ? 0 : covers_.begin()->second.host->surface().stats().updates; }
+
+    // The movement begins with a frame of the cover, and the lock takes over right after another one, in its place: in
+    // between, that step of the movement would be too short or too long, and is seen.
+    void follow() {
+        const double now = wayland::monotonicSeconds();
+        const auto after = [now](double since, std::chrono::milliseconds time) { return now - since > std::chrono::duration<double>(time).count(); };
+        if (std::exchange(drawn_, framesDrawn()) != drawn_) {
+            if (moving_ == 0) moving_ = now;
+            if (after(moving_, kCover)) return cover();
+        }
+        if (after(closing_, kCover + kLongestFrame)) cover(); // the screen went off
     }
 
     // SystemControlService (battery/Wi-Fi/D-Bus) and MPRIS
@@ -435,12 +458,14 @@ private:
     void cover() {
         stageTimer_.stop();
         if (std::exchange(stage_, Stage::Covered) == Stage::Closing) {
-            const double since = wayland::monotonicSeconds() - closing_ + std::chrono::duration<double>(kFirstFrame).count();
-            for (const auto &[name, screen] : screens_) {
-                if (screen.controller) screen.controller->arrive(since);
+            const double since = wayland::monotonicSeconds() - (moving_ > 0 ? moving_ : closing_);
+            for (const auto &output : app_.outputs()) {
+                const auto screen = screens_.find(output.name);
+                // The next frame, where the cover would have it
+                if (screen != screens_.end() && screen->second.controller) screen->second.controller->arrive(since + 1 / output.refreshHz);
             }
         } else {
-            curtains_.clear(); // not drawn in time, or not wanted
+            covers_.clear(); // not drawn in time, or not wanted
         }
         prefetched_.clear();
         coverOutputs();
@@ -454,20 +479,23 @@ private:
             auto &screen = screens_[output.name];
             if (!screen.controller) screen.controller = makeController({});
             if (!screen.host) attachHost(output.name, screen);
+            if (screen.output) screen.output->release();
             screen.host->show();
         }
     }
 
-    std::shared_ptr<LockScreenController> makeController(std::shared_ptr<SilkPrefetch> prefetch) {
+    std::shared_ptr<LockScreenController> makeController(std::shared_ptr<SilkPrefetch> prefetch, bool cover = false) {
         LockScreenOptions options;
         options.system = &services_.system;
         options.mpris = arguments_.greeter ? nullptr : &services_.mpris;
         options.greeterMode = arguments_.greeter;
         options.user = targetUser_;
-        options.biometric = biometric_.get();
-        options.biometricPrimary = !primaryBiometricAssigned_;
         options.biometricAutoStart = false;
-        primaryBiometricAssigned_ = true;
+        options.biometricSoon = makesWay_ && biometric_ && biometric_->isLikely();
+        if (!cover) {
+            options.biometric = biometric_.get();
+            options.biometricPrimary = !std::exchange(primaryBiometricAssigned_, true);
+        }
         if (arguments_.greeter || arguments_.themeFile) {
             options.light = initialLight_;
         } else {
@@ -475,10 +503,15 @@ private:
             options.initialLight = initialLight_;
         }
         options.silkPrefetch = std::move(prefetch);
+        if (cover) {
+            options.startsAtDesktop = true;
+            options.auth = std::make_unique<NoAuth>();
+            return LockScreenController::create(app_.loop(), std::move(options));
+        }
         if (!arguments_.greeter) {
             options.startsAtDesktop = true;
             options.leaveDuration = kLeave;
-            options.onEngaged = [this] { hangCurtains(); };
+            options.onEngaged = [this] { approach(); };
             options.onLeaving = [this] { leave(); };
         }
         if (arguments_.mockPassword) {
@@ -508,14 +541,26 @@ private:
         openBy_ = std::chrono::steady_clock::now() + kLeave + kLongestWait;
         for (const auto &[name, screen] : screens_) screen.controller->leave(); // where nobody typed
         prepare_.start(kLeave / 3);
-        hangCurtains();
+        approach();
     }
 
-    // Below the lock, where nobody sees them yet. The first frame of one takes longer than the controls may stand
-    // still, so they are there before the password is complete.
+    // Somebody is there, the lock may open soon
+    void approach() {
+        if (!lock_ || lock_->isFinished()) return;
+        for (const auto &[name, screen] : screens_) {
+            if (screen.host && screen.host->isShown()) screen.controller->approach();
+        }
+        if (lock_->isLocked()) hangCurtains(); // on a monitor that came later. Before, a cover may still be seen.
+    }
+
+    // Below the lock, where nobody sees them yet. A new one and its first frame take 0.1 s, longer than any animation may
+    // stand still: that of the face, or of the first character. So they hang there from the start, and are what is left of
+    // the covers, if there were any.
     void hangCurtains() {
         if (!lock_ || lock_->isFinished() || !app_.capabilities().layerShell) return;
-        curtainEnd_.stop();
+        for (auto &[name, cover] : std::exchange(covers_, {})) {
+            curtains_[name] = {cover.controller->becomeCurtain(), std::move(cover.host), cover.backend};
+        }
         try {
             for (const auto &[name, screen] : screens_) {
                 if (!screen.host || !screen.host->isShown()) continue;
@@ -530,9 +575,30 @@ private:
             std::fprintf(stderr, "os-lock: %s\n", error.what());
             curtains_.clear();
         }
+        trim_.start(kQuiet);
+    }
+
+    // A cover needed glass, text and more, 0.1 GB of it. Its picture stays, and all that takes long to make.
+    void trimCurtains() {
+        for (const auto &[name, curtain] : curtains_) curtain.backend->vulkanRenderer().trimTransientResources();
+        malloc_trim(0);
     }
 
     Curtain makeCurtain(const std::string &output) {
+        Curtain curtain;
+        curtain.silk = std::make_shared<SilkWallpaperView>();
+        curtain.silk->assemble();
+        curtain.silk->setZoomed(true);
+        auto controller = std::make_shared<ViewController>();
+        controller->setView(curtain.silk);
+        curtain.host = makePanel(output, std::move(controller), curtain.backend);
+        return curtain;
+    }
+
+    // Above the desktop, and below a lock. The compositor knows it by its name (liquid-glass-engine).
+    std::unique_ptr<LinuxHost> makePanel(
+        const std::string &output, std::shared_ptr<ViewController> controller, wayland::IprVulkanSurfaceBackend *&backend
+    ) {
         wayland::LayerConfig config;
         config.nameSpace = "os-lock-curtain";
         config.output = output;
@@ -541,20 +607,13 @@ private:
         config.size = {0, 0};
         config.exclusiveZone = -1;
         config.keyboard = wayland::KeyboardInteractivity::None;
-        Curtain curtain;
-        curtain.silk = std::make_shared<SilkWallpaperView>();
-        curtain.silk->assemble();
-        curtain.silk->setZoomed(true);
-        curtain.host = LinuxHost::createPanel(
-            app_, std::move(config), std::make_unique<wayland::IprVulkanSurfaceBackend>(device_), [&] {
-                auto controller = std::make_shared<ViewController>();
-                controller->setView(curtain.silk);
-                return controller;
-            }
-        );
-        // Clicks and keys belong to the desktop from the moment it is open
-        curtain.host->surface().setInputRegion(std::vector<wayland::Rect>{});
-        return curtain;
+        auto drawing = std::make_unique<wayland::IprVulkanSurfaceBackend>(device_);
+        backend = drawing.get();
+        auto host = LinuxHost::createPanel(app_, std::move(config), std::move(drawing), [&] { return controller; });
+        host->setUsesCompositorGlass(false);
+        // Clicks and keys belong to the desktop, or to the lock
+        host->surface().setInputRegion(std::vector<wayland::Rect>{});
+        return host;
     }
 
     void attachHost(const std::string &output, Screen &screen) {
@@ -573,10 +632,9 @@ private:
             );
             screen.host->setUsesCompositorGlass(false);
         } else {
-            screen.host = LinuxHost::createLockScreen(
-                app_, *lock_, output, std::make_unique<wayland::IprVulkanSurfaceBackend>(device_),
-                [&] { return screen.controller; }
-            );
+            auto held = std::make_unique<HeldOutput>(device_);
+            screen.output = held.get();
+            screen.host = LinuxHost::createLockScreen(app_, *lock_, output, std::move(held), [&] { return screen.controller; });
         }
         screen.host->setKeyHandler([controller = screen.controller.get()](const wayland::KeyInput &key) {
             return controller->handleKey(key);
@@ -592,6 +650,7 @@ private:
         }
         opened_ = true;
         prepare_.stop();
+        trim_.stop();
         if (biometric_) biometric_->cancel();
         if (lock_) {
             lock_->unlock(); // returns once the compositor has done it
@@ -629,19 +688,20 @@ private:
     std::unique_ptr<wayland::SessionLock> lock_;
     std::map<std::string, Screen> screens_;
     std::map<std::string, Curtain> curtains_; // by output
+    std::map<std::string, Cover> covers_;     // the same
     // Before the lock opens it waits for the curtains, afterwards for their end
     wayland::Timer curtainTimer_{app_.loop(), [this] { opened_ ? app_.quit(0) : open(); }};
     std::chrono::steady_clock::time_point openBy_;
     // Not at once: the first frame of the leaving controls is the dearest, and the shell would draw its bar in the same
     // moment. That frame then came one refresh late, and the next one jumped.
     wayland::Timer prepare_{app_.loop(), [] { tellShell("revealDesktop prepare"); }};
+    wayland::Timer trim_{app_.loop(), [this] { trimCurtains(); }};
     bool makesWay_ = false;
     Stage stage_ = Stage::Covered;
-    double closing_ = 0;
-    std::map<std::string, std::shared_ptr<SilkPrefetch>> prefetched_; // for the curtains
+    double closing_ = 0, moving_ = 0;
+    uint64_t drawn_ = 0; // frames of the first cover
+    std::map<std::string, std::shared_ptr<SilkPrefetch>> prefetched_; // for the covers
     wayland::Timer stageTimer_{app_.loop(), [this] { advance(); }};
-    // Nobody needs them before somebody types, and each is a screen full of pixels
-    wayland::Timer curtainEnd_{app_.loop(), [this] { curtains_.clear(); }};
     bool authenticated_ = false, opened_ = false, servicesStarted_ = false, scanning_ = false, primaryBiometricAssigned_ = false;
 };
 
