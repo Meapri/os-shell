@@ -30,6 +30,7 @@ Exit status 2 for arguments it does not know.
 - `~/.local/state/quickshell-bar-{prefs.json,edge}` and `os-shell-prefs.json`, through `os_services`.
 - Layout, Aero Snap and border resizing are set live in Hyprland and end with the session. The app sets them again after a reload while it is open.
 - `systemctl --user enable|disable|restart hanul-ime.service`. It never touches fcitx5.
+- `pactl set-card-profile` for the codec of a Bluetooth headset. WirePlumber remembers it. The list is what PipeWire offers for the connected device (`BluetoothSound`), followed through `pactl subscribe` while the section is open.
 
 ## Lumen ID
 

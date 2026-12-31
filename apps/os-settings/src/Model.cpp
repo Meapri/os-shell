@@ -19,6 +19,8 @@ constexpr const char *kImeUnit = "hanul-ime.service";
 constexpr int kWifiWarmUpMs = 3000;
 constexpr auto kKeepLayout = std::chrono::seconds(6);
 constexpr int kAuditLines = 15;
+// A headset sets its stream up again for another codec
+constexpr int kCodecSwitchMs = 8000;
 
 ProcessOptions plainLocale(int timeoutMs = 15000) {
     ProcessOptions options;
@@ -319,7 +321,7 @@ void Model::enterAsync(Section section) {
             readImeUnit();
             break;
         case Section::Trackpad: ensureInputsWatched(); break;
-        case Section::Bluetooth:
+        case Section::Bluetooth: followBluetoothSound(true); break;
         case Section::Battery: break;
         case Section::Windows:
             readWindowOptions();
@@ -345,6 +347,7 @@ void Model::enter(Section section, bool initial) {
     windowsStatus.clear();
     lumenIdStatus.clear();
     copyStatus.clear();
+    if (section != Section::Bluetooth) followBluetoothSound(false);
     closeScan();
     if (initial) return;
     startDeferred();
@@ -498,6 +501,88 @@ void Model::toggleBluetoothDevice(const BluetoothDevice &device) {
         if (!ok) bluetoothStatus = "'" + name + "'" + (connect ? "에 연결하지 못했어요" : "의 연결을 끊지 못했어요");
         refreshSoon();
     });
+}
+
+// `pactl subscribe` tells when a card appears, goes or has changed its profile
+void Model::followBluetoothSound(bool follow) {
+    if (!follow) {
+        if (cardEvents_) processes_.kill(std::exchange(cardEvents_, 0));
+        bluetoothSound.clear();
+        codecTarget.clear();
+        ++codecSwitch_;
+        return;
+    }
+    if (!cardEvents_) {
+        ProcessOptions options = plainLocale(0);
+        cardEvents_ = processes_.stream({"pactl", "subscribe"}, [this](std::string_view line) {
+            if (line.find(" on card ") != std::string_view::npos) readBluetoothSound();
+        }, [this](const ProcessResult &) {
+            // The sound server went away. It comes back when it was only restarted
+            cardEvents_ = 0;
+            after(3000, [this] {
+                if (section_ == Section::Bluetooth) followBluetoothSound(true);
+            });
+        }, options);
+    }
+    readBluetoothSound();
+}
+
+void Model::readBluetoothSound() {
+    if (readingSound_) {
+        readSoundAgain_ = true;
+        return;
+    }
+    readingSound_ = true;
+    processes_.run({"pactl", "-f", "json", "list", "cards"}, [this](const ProcessResult &r) {
+        readingSound_ = false;
+        if (section_ != Section::Bluetooth) {
+            readSoundAgain_ = false;
+            return;
+        }
+        if (std::exchange(readSoundAgain_, false)) readBluetoothSound();
+        auto next = r.ok() ? parseBluetoothSound(r.out) : std::vector<BluetoothSound>{};
+        if (next == bluetoothSound) return;
+        bluetoothSound = std::move(next);
+        if (!codecTarget.empty()) {
+            // PipeWire names the new profile once the device plays with it, or goes back to one that works
+            const auto card = std::ranges::find(bluetoothSound, codecCard_, &BluetoothSound::card);
+            const auto *now = card == bluetoothSound.end() ? nullptr : card->active();
+            if (card == bluetoothSound.end()) codecSettled("코덱을 바꾸는 동안 연결이 끊겼어요");
+            else if (now && now->name == codecName_) codecSettled("");
+        }
+        refreshSoon();
+    }, plainLocale(5000));
+}
+
+const BluetoothSound *Model::soundOf(const std::string &address) const {
+    const auto found = std::ranges::find(bluetoothSound, address, &BluetoothSound::address);
+    return found == bluetoothSound.end() ? nullptr : &*found;
+}
+
+void Model::setBluetoothCodec(const BluetoothSound &sound, const BluetoothCodec &codec) {
+    if (!codecTarget.empty() || codec.active) return;
+    codecTarget = codec.profile;
+    codecCard_ = sound.card;
+    codecName_ = codec.name;
+    bluetoothStatus.clear();
+    refreshSoon();
+    const auto turn = ++codecSwitch_;
+    // The session manager remembers what is chosen this way for the next connection
+    processes_.run({"pactl", "set-card-profile", sound.card, codec.profile}, [this, turn](const ProcessResult &r) {
+        if (turn != codecSwitch_ || codecTarget.empty()) return;
+        if (!r.ok()) codecSettled("코덱을 바꾸지 못했어요: " + reasonOf(r));
+        else readBluetoothSound();
+    }, plainLocale(5000));
+    after(kCodecSwitchMs, [this, turn] {
+        if (turn == codecSwitch_ && !codecTarget.empty()) codecSettled("기기가 " + codecName_ + " 코덱으로 바꾸지 않았어요");
+    });
+}
+
+void Model::codecSettled(const std::string &message) {
+    codecTarget.clear();
+    ++codecSwitch_;
+    bluetoothStatus = message;
+    refreshSoon();
 }
 
 // ---- Input ----

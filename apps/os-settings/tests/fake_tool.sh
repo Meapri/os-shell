@@ -3,7 +3,7 @@
 S=/tmp/fake; name=${0##*/}
 get() { cat "$S/$1" 2>/dev/null || echo "$2"; }
 set_() { echo "$2" > "$S/$1.new"; mv "$S/$1.new" "$S/$1"; }
-case "$name $*" in "wpctl get-volume"* | "pactl subscribe" | "nmcli -t"* | "nmcli -g"* | "nmcli radio wifi" | "systemctl --user"*) ;; *) echo "$name $*" >> $S/calls ;; esac
+case "$name $*" in "wpctl get-volume"* | "pactl subscribe" | "pactl -f json list cards" | "nmcli -t"* | "nmcli -g"* | "nmcli radio wifi" | "systemctl --user"*) ;; *) echo "$name $*" >> $S/calls ;; esac
 case $name in
     wpctl)
         kind=sink; [[ "$*" == *SOURCE* ]] && kind=source
@@ -12,7 +12,19 @@ case $name in
             set-volume) set_ $kind.volume "$3"; echo "Event 'change' on $kind #1" >> $S/events ;;
             set-mute) set_ $kind.mute "$3"; echo "Event 'change' on $kind #1" >> $S/events ;;
         esac ;;
-    pactl) exec tail -n0 -f $S/events ;;
+    pactl)
+        case "$*" in
+            subscribe) exec tail -n0 -f $S/events ;;
+            *"list cards")
+                # Named the way PipeWire 1.6 does: the best profile of each kind has no codec in its name
+                on=$(get codec a2dp-sink); rows=
+                while IFS='|' read -r profile priority description; do
+                    rows+="${rows:+,}\"$profile\":{\"description\":\"$description\",\"sinks\":1,\"sources\":0,\"priority\":$priority,\"available\":true}"
+                done <<< "$(get codecs $'off|0|Off\nbap-duplex|535|High Fidelity Duplex (BAP Source/Sink, codec LC3)\na2dp-sink|151|High Fidelity Playback (A2DP Sink, codec LDAC)\na2dp-sink-aac|148|High Fidelity Playback (A2DP Sink, codec AAC)\na2dp-sink-sbc_xq|146|High Fidelity Playback (A2DP Sink, codec SBC-XQ)\na2dp-sink-sbc|147|High Fidelity Playback (A2DP Sink, codec SBC)\nheadset-head-unit|5|Headset Head Unit (HSP/HFP, codec LC3-SWB)\nheadset-head-unit-cvsd|2|Headset Head Unit (HSP/HFP, codec CVSD)')"
+                echo "[{\"name\":\"alsa_card.pci\",\"properties\":{},\"profiles\":{},\"active_profile\":\"HiFi\"},{\"name\":\"bluez_card.AA_BB_CC_00_00_01\",\"properties\":{\"api.bluez5.address\":\"AA:BB:CC:00:00:01\"},\"profiles\":{$rows},\"active_profile\":\"$on\"}]" ;;
+            # The headset takes a moment, and refuses AAC
+            set-card-profile*) { sleep .6; [ "$3" = a2dp-sink-aac ] || set_ codec "$3"; echo "Event 'change' on card #60" >> $S/events; } > /dev/null 2>&1 & ;;
+        esac ;;
     nmcli)
         case "$*" in
             "radio wifi") get wifi enabled ;;

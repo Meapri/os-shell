@@ -303,6 +303,8 @@ void Page::bluetooth() {
                                has("keyboard") ? "keyboard" : "bluetooth";
             const auto name = device.name.empty() ? device.address : device.name;
             std::string state = connected ? "연결됨" : "연결 안 됨";
+            const auto *sound = connected ? model_.soundOf(device.address) : nullptr;
+            if (const auto *codec = sound ? sound->active() : nullptr) state += " · " + codec->name;
             if (device.battery >= 0) state += " · 배터리 " + std::to_string(device.battery) + "%";
             // Only this row waits, not the list
             const bool busy = model_.bluetoothBusy.contains(device.address);
@@ -315,9 +317,28 @@ void Page::bluetooth() {
     cards_->group("연결된 기기");
     if (connected) list(true);
     else cards_->row({"연결된 기기가 없어요", "", symbol("link", 15)});
+    for (const auto &device : radio.devices) {
+        const auto *sound = device.connected ? model_.soundOf(device.address) : nullptr;
+        if (sound) codecs(device.name.empty() ? device.address : device.name, *sound);
+    }
     if (size_t(connected) < radio.devices.size()) {
         cards_->group("페어링한 기기");
         list(false);
+    }
+}
+
+// What a device can be sent its sound with. With a single way there is nothing to choose.
+void Page::codecs(const std::string &device, const BluetoothSound &sound) {
+    if (sound.codecs.size() < 2) return;
+    cards_->group(device + " 오디오 코덱");
+    for (const auto &codec : sound.codecs) {
+        const bool busy = model_.codecTarget == codec.profile;
+        const bool free = model_.codecTarget.empty() && !codec.active;
+        buttonRow({.title = codec.name, .detail = codec.detail,
+                   .icon = symbol(codec.active ? "checkmark" : codec.call ? "mic" : "speaker.wave.2", 15),
+                   .key = sound.card + "/" + codec.name}, "코덱/" + codec.name,
+                  busy ? "바꾸는 중" : codec.active ? "사용 중" : "사용",
+                  free ? Action([this, sound, codec] { model_.setBluetoothCodec(sound, codec); }) : Action{});
     }
 }
 

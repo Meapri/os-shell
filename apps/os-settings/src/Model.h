@@ -4,6 +4,7 @@
 // `changed` follows every change, once per pass of the event loop however much happened.
 #pragma once
 
+#include "BluetoothSound.h"
 #include "InputsConfig.h"
 #include "LineProcess.h"
 #include "LumenIdScan.h"
@@ -75,6 +76,10 @@ class Model {
     std::set<std::string> bluetoothBusy; // addresses
     std::string bluetoothStatus;
     void toggleBluetoothDevice(const os_services::BluetoothDevice &device);
+    std::vector<BluetoothSound> bluetoothSound; // of the devices that are connected
+    const BluetoothSound *soundOf(const std::string &address) const;
+    std::string codecTarget; // the profile being switched to
+    void setBluetoothCodec(const BluetoothSound &sound, const BluetoothCodec &codec);
 
     // ---- Input ----
     bool imeKnown = false, imeActive = false, imeEnabled = false, imeRestarting = false;
@@ -154,6 +159,9 @@ class Model {
     void ensureAgentStarted();
     void ensureInputsWatched();
     void enterAsync(Section section);
+    void followBluetoothSound(bool follow);
+    void readBluetoothSound();
+    void codecSettled(const std::string &message);
     void readInitialBrightness();
     void readInitialBattery();
     void readTheme();
@@ -192,6 +200,11 @@ class Model {
     std::string lastDisplaySummary_;
     bool wasMaximized_ = false;
     std::optional<bool> wifiWasOn_;
+    // While the Bluetooth section is open
+    os_services::ProcessRunner::Id cardEvents_ = 0;
+    bool readingSound_ = false, readSoundAgain_ = false;
+    std::string codecCard_, codecName_;
+    size_t codecSwitch_ = 0;
     bool agentWasOnline_ = false, imeBusy_ = false;
     std::string imeModeToRestore_;
     std::set<std::string> chosenOptions_; // "snap", "resize": changed here, so kept over a reload

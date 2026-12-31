@@ -32,6 +32,7 @@ class Page final : public uiui::ViewController {
     void windows();
     void network();
     void bluetooth();
+    void codecs(const std::string &device, const BluetoothSound &sound);
     void sound();
     void trackpad();
     void keyboard();

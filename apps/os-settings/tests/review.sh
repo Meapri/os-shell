@@ -1,5 +1,5 @@
 # Sourced by the four scene-review-*.sh: every section, and what opens over the window, for eyes.
-# THEME dark|light, SIZE 880x600|760x480. Not part of the nine behavior scenes.
+# THEME dark|light, SIZE 880x600|760x480. Not part of the ten behavior scenes.
 . /tmp/tests/helpers.sh; echo "os-settings: visual review, $THEME, $SIZE"
 F=/tmp/fake; W=${SIZE%x*} H=${SIZE#*x}
 echo '[{"id":"face-1","label":"기본 얼굴","createdAt":1798600000,"samples":5},{"id":"face-2","label":"안경 쓴 모습","createdAt":1798686400,"samples":5}]' > $F/lumen.profiles

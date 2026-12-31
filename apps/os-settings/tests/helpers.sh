@@ -16,7 +16,7 @@ press() {
         [ -n "$at" ] || { bad "press $1" "no such control"; return; }
         y=${at#* }
         if (( y > Y + H - 20 )); then inject move $((X + 500)) $((Y + 300)) move $((X + 501)) $((Y + 301)) wheel 2
-        elif (( y < Y + 52 && ${2:-0} == 0 )); then inject move $((X + 500)) $((Y + 300)) move $((X + 501)) $((Y + 301)) wheel -2
+        elif (( y < Y + 70 && ${2:-0} == 0 )); then inject move $((X + 500)) $((Y + 300)) move $((X + 501)) $((Y + 301)) wheel -2
         else break; fi
         sleep .5
     done

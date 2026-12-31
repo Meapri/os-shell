@@ -1,4 +1,5 @@
 // The parts without a window: the inputs.lua patcher, the command line, the single-instance socket.
+#include "BluetoothSound.h"
 #include "InputsConfig.h"
 #include "LumenIdScan.h"
 #include "Options.h"
@@ -320,6 +321,46 @@ void readsLumenId() {
     CHECK(test.phase == Phase::Done && test.detail == "일치도 83% · 412 ms");
 }
 
+void readsBluetoothSound() {
+    const auto card = [](const std::string &active, const std::string &profiles) {
+        return R"([{"name":"alsa_card.x","properties":{"device.api":"alsa"},"profiles":{"HiFi":{"priority":9}},"active_profile":"HiFi"},
+                   {"name":"bluez_card.A","properties":{"api.bluez5.address":"AA:BB"},"active_profile":")" + active +
+               R"(","profiles":{)" + profiles + "}}]";
+    };
+    const auto profile = [](const std::string &name, int priority, const std::string &codec, bool available = true) {
+        return "\"" + name + R"(":{"description":"설명 (codec )" + codec + R"j()","priority":)j" + std::to_string(priority) +
+               R"(,"available":)" + (available ? "true}" : "false}");
+    };
+    const std::string many = profile("off", 0, "") + "," + profile("audio-gateway", 256, "") + "," +
+        profile("headset-head-unit", 5, "LC3-SWB") + "," + profile("headset-head-unit-cvsd", 2, "CVSD") + "," +
+        profile("a2dp-sink-sbc", 140, "SBC") + "," + profile("a2dp-sink-sbc_xq", 139, "SBC-XQ") + "," +
+        profile("a2dp-sink-aptx_hd", 150, "aptX HD") + "," + profile("a2dp-sink", 151, "LDAC") + "," +
+        profile("bap-duplex", 535, "LC3") + "," + profile("bap-source", 534, "LC3") + "," + profile("a2dp-sink-aac", 149, "AAC", false);
+
+    auto sounds = parseBluetoothSound(card("a2dp-sink", many));
+    CHECK(sounds.size() == 1 && sounds[0].card == "bluez_card.A" && sounds[0].address == "AA:BB");
+    std::vector<std::string> names;
+    for (const auto &codec : sounds[0].codecs) names.push_back(codec.name);
+    CHECK(names == std::vector<std::string>{"LE Audio (LC3)", "LDAC", "aptX HD", "SBC", "SBC-XQ", "핸즈프리"});
+    CHECK(sounds[0].active() && sounds[0].active()->name == "LDAC" && sounds[0].active()->profile == "a2dp-sink");
+    CHECK(sounds[0].codecs.back().call && sounds[0].codecs.back().profile == "headset-head-unit");
+
+    // Another codec of calls is still hands-free
+    sounds = parseBluetoothSound(card("headset-head-unit-cvsd", many));
+    CHECK(sounds[0].active() && sounds[0].active()->call && sounds[0].active()->profile == "headset-head-unit-cvsd");
+    CHECK(sounds[0].codecs.size() == 6);
+    CHECK(!parseBluetoothSound(card("off", many))[0].active());
+
+    // The best profile only says what it is in its description, where one label can begin another
+    for (const auto &[label, name] : {std::pair{"aptX", "aptX"}, {"aptX HD", "aptX HD"}, {"aptX-LL", "aptX LL"},
+                                      {"SBC-XQ", "SBC-XQ"}, {"SBC", "SBC"}, {"Opus", "Opus"}, {"Opus 05", "Opus 05"}, {"?", "기본 코덱"}}) {
+        CHECK(parseBluetoothSound(card("off", profile("a2dp-sink", 1, label)))[0].codecs[0].name == name);
+    }
+    CHECK(parseBluetoothSound(card("off", profile("a2dp-sink-new_one", 1, "New")))[0].codecs[0].name == "new_one");
+    CHECK(parseBluetoothSound(card("off", profile("audio-gateway", 1, ""))).empty()); // a phone
+    CHECK(parseBluetoothSound("").empty() && parseBluetoothSound("[]").empty() && parseBluetoothSound("{\"a\":1}").empty());
+}
+
 void movesWindowButtons() {
     CHECK(buttonLayout("right") == ":minimize,maximize,close" && buttonLayout("left") == "close,minimize,maximize:");
     CHECK(withButtonLayout("[Settings]\ngtk-theme-name=a\ngtk-decoration-layout=:\ngtk-xft-rgba=none\n", ":close") ==
@@ -341,6 +382,7 @@ void movesWindowButtons() {
 
 int main() {
     movesWindowButtons();
+    readsBluetoothSound();
     parsesInputs();
     patchesInputs();
     writesInputs();
