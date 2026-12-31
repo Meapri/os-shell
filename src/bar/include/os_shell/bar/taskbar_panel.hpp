@@ -36,7 +36,7 @@ class TaskbarPanel final : public PanelInterface {
     // still covers it; `play` has it grow into place out of the middle of the screen.
     void prepareUnlockReveal();
     void playUnlockReveal();
-    // Into the lock screen, the same way back
+    // Into the lock screen: over the edge of the screen
     void playLockConceal();
 
     void openTrayMenu(const std::string &key);

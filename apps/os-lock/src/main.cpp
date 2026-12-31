@@ -230,9 +230,9 @@ bool readInitialLightTheme(const Arguments &arguments) {
 class Locker {
     // The controls are out of the way before the desktop comes, but nobody waits for it
     static constexpr std::chrono::milliseconds kLeave{110}, kLongestWait{150}, kDissolve{180};
-    // The way in. The bar and the windows are gone after 0.25 s (reveal.hpp of liquid-glass-engine), and the curtain
+    // The way in. The bar and the windows are gone after 0.18 s (reveal.hpp of liquid-glass-engine), and the curtain
     // has closed over the rest. The lock's own picture is asked for a little before, since it takes kFirstFrame.
-    static constexpr std::chrono::milliseconds kCloseWait{110}, kClose{150}, kFirstFrame{30}, kCover{200};
+    static constexpr std::chrono::milliseconds kCloseWait{60}, kClose{120}, kFirstFrame{30}, kCover{135};
     static constexpr std::chrono::milliseconds kLongestHang{250}, kKeepCurtain{1200};
     // Not 0: the picture would be uploaded when it is first seen, in the middle of the animation
     static constexpr double kUnseen = .004;
@@ -507,7 +507,7 @@ private:
     void leave() {
         openBy_ = std::chrono::steady_clock::now() + kLeave + kLongestWait;
         for (const auto &[name, screen] : screens_) screen.controller->leave(); // where nobody typed
-        tellShell("revealDesktop prepare");
+        prepare_.start(kLeave / 3);
         hangCurtains();
     }
 
@@ -591,6 +591,7 @@ private:
             return;
         }
         opened_ = true;
+        prepare_.stop();
         if (biometric_) biometric_->cancel();
         if (lock_) {
             lock_->unlock(); // returns once the compositor has done it
@@ -631,6 +632,9 @@ private:
     // Before the lock opens it waits for the curtains, afterwards for their end
     wayland::Timer curtainTimer_{app_.loop(), [this] { opened_ ? app_.quit(0) : open(); }};
     std::chrono::steady_clock::time_point openBy_;
+    // Not at once: the first frame of the leaving controls is the dearest, and the shell would draw its bar in the same
+    // moment. That frame then came one refresh late, and the next one jumped.
+    wayland::Timer prepare_{app_.loop(), [] { tellShell("revealDesktop prepare"); }};
     bool makesWay_ = false;
     Stage stage_ = Stage::Covered;
     double closing_ = 0;

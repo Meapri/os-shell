@@ -7,13 +7,16 @@ curtains() { hyprctl layers | grep -c 'namespace: os-lock-curtain'; }
 plain() { DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /usr/bin/kitty --config NONE --class $1 -o background=$2 -o cursor_blink_interval=0 -o confirm_os_window_close=0 sh -c 'printf "\033[?25l"; sleep 9999' > /dev/null 2>&1 & until_ '[ -n "$(address '$1')" ]'; sleep .6; }
 start_() { ~/.local/bin/os-lock --mock-password secret --stats "$@" > $O/lock-$n.log 2> $O/lock-$n.err < <(sleep 12) & pid=$!; }
 open_() { inject type 'secret<Enter>'; wait $pid; is "$1: opens" $? 0; sleep 1.2; settle; }
+reds() { python3 -I -c 'import sys; d = open(sys.argv[1] + ".raw", "rb").read(); n, w, h, _ = map(int, open(sys.argv[1] + ".txt").readline().split()); s = w * h * 4
+print(sum(max(r - g for r, g in zip(d[i * s + 2 : i * s + s : 404], d[i * s + 1 : i * s + s : 404])) > 60 for i in range(n)))' $1; } # frames with the red window
 shell; plain red '#ff0000'; put red 100 60 1080 640; inject move 640 780; settle
 n=warm; start_; yes_ "warm" locked; sleep 1.5; open_ warm
 case $LANE in
 safe)
   n=sleep; start_ --before-sleep; sleep 1.2; is "sleep: no show" "$(grep -c closing $O/lock-sleep.log)" 0; cat $O/lock-sleep.log; is "sleep: no curtain" "$(curtains)" 0; open_ sleep
   n=dead; start_; sleep 1.5; kill -9 $pid; wait $pid 2>/dev/null; sleep .5; yes_ "dead: still locked" locked
-  n=again; start_; sleep 1.2; is "again: no show" "$(grep -c closing $O/lock-again.log)" 0; cat $O/lock-again.log; open_ again
+  /tmp/bin/uiui-record 560 300 160 200 1.4 /tmp/again > /tmp/again.seen & rec=$!; until_ "grep -q recording /tmp/again.seen"
+  n=again; start_; wait $rec; is "again: the desktop is not seen in between" "$(reds /tmp/again)" 0; rm -f /tmp/again.raw is "again: no show" "$(grep -c closing $O/lock-again.log)" 0; cat $O/lock-again.log; open_ again
   n=mid; start_; sleep .22; kill -9 $pid; wait $pid 2>/dev/null; yes_ "killed in the middle: locked" locked
   n=back; start_; sleep 1; is "back: no show" "$(grep -c closing $O/lock-back.log)" 0; open_ back; shot back ;;
 screens)

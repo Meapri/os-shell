@@ -34,6 +34,7 @@ constexpr double kTipHeight = 34, kTipPad = 16, kTipWidth = 320;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .08, kUnlockSweep = .07, kUnlockFade = .14;
+constexpr double kLockLeave = .3, kLockFade = .15;
 
 std::tm localNow(long *nanoseconds = nullptr) {
     timespec now{};
@@ -1435,8 +1436,8 @@ struct TaskbarPanel::Impl {
         }
     }
 
-    // The same way back while the session locks, ahead of the windows: the middle goes first and the ends last.
-    // Nothing brings the bar back here, playUnlockReveal() does.
+    // While the session locks the bar is put away, over its own edge of the screen, and the lock screen's controls come up
+    // from there. Nothing brings the bar back here, playUnlockReveal() does.
     void playLockConceal() {
         if (down || !enabled || !shown) {
             return;
@@ -1444,13 +1445,13 @@ struct TaskbarPanel::Impl {
         stayForUnlock();
         hideTip();
         hideTimer.stop();
-        View::animateSpring(kUnlockGrow, 0, kUnlockPush * 2 * std::numbers::pi / kUnlockGrow, 0, {}, [this] {
-            stage->setTransform(gathered());
+        const auto away = geometry.hiddenOffset();
+        const auto rest = restCenter();
+        View::animateSpring(kLockLeave, 0, kUnlockPush * 2 * std::numbers::pi / kLockLeave, 0, {}, [&] {
+            stage->setCenter({rest.x + away.x, rest.y + away.y});
         });
         for (const auto &arrival : arrivals()) {
-            View::animate(kUnlockFade, std::max(0., kUnlockSweep - arrival.delay), AnimationOptions(AnimationCurve::EaseInOut), [&] {
-                arrival.view->setAlpha(arrival.from);
-            });
+            View::animate(kLockFade, .02, AnimationOptions(AnimationCurve::EaseInOut), [&] { arrival.view->setAlpha(arrival.from); });
         }
     }
 

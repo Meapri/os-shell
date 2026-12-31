@@ -8,38 +8,47 @@ bar() { st '[.surfaces.bar.mapped, .surfaces.barSensor.mapped] | map(tostring) |
 prefs() { echo "{\"version\":1,\"edge\":\"${EDGE:-bottom}\",\"autoHide\":$1,\"windowControlsCorner\":\"right\"}" > ~/.local/state/prefs.new; mv ~/.local/state/prefs.new ~/.local/state/quickshell-bar-prefs.json; sleep .4; }
 lane() { [ -z "${LANE:-}" ] || [[ "$LANE" == "$1" ]]; }
 curtains() { hyprctl layers | grep -c 'namespace: os-lock-curtain'; }
-# A lock that is cut off changes 35 to 48 % of the picture's way in one frame, a fade 6 to 17. A wallpaper that jumps back
-# and forth rises by 4.5 to 6, the fade over a window by 1.6. Without KEEP it looks at the middle of the screen, from the
-# clock to the power buttons.
-unlock() { # NAME
-    local name=$1 pid recorder said rise step film=/tmp/$1 region="560 30 160 740"
+# A lock that is cut off changes 35 to 48 % of the picture's way in one frame, a fade 6 to 20. A wallpaper that jumps for
+# one frame flickers by 2.5 to 13 (steps.py), a frame out of order by 15 and more. What moves as it should stays below 0.7
+# over the bare desktop, 2.8 over windows and 4.1 with a face, which films the way into the lock as well. Now and then one
+# frame is late, and the next one takes two steps: up to 47 %, or a flicker a little above the usual. A cut is there every
+# time, so it is filmed up to three times, but a flicker of 8 fails at once. Every try is printed. Without KEEP it looks at
+# the middle of the screen, from the clock to the power buttons.
+unlock() { # NAME MOST-FLICKER [TRY]
+    local name=$1 pid recorder said step flicker film=/tmp/$1 region="560 30 160 740"
     [ -z "${KEEP:-}" ] || { film=$O/$name; region="0 0 1280 800"; }; local asked=$(glassed prepared)
     ~/.local/bin/os-lock --mock-password secret ${FACE:+--mock-lumen-id matched} > $O/$name-lock.log 2>&1 & pid=$!
     yes_ "$name: locked" locked; [ -n "${FACE:-}" ] || { sleep 1; settle; shot $name-locked; }
     local plates=$(glassed plates) # Locking over a window draws one frame of them, whatever comes later
-    /tmp/bin/uiui-record $region ${LONG:-1.6} $film > /tmp/$name.seen & recorder=$!
+    /tmp/bin/uiui-record $region ${LONG:-1.9} $film > /tmp/$name.seen & recorder=$!
     until_ "grep -q recording /tmp/$name.seen"; sleep .1
-    [ -n "${FACE:-}" ] || /tmp/bin/uiui-inject type 'secret<Enter>' > /dev/null
+    # os-lock gets ready with the first key: not in the very moment of the last one
+    [ -n "${FACE:-}" ] || { /tmp/bin/uiui-inject type s; sleep .3; /tmp/bin/uiui-inject type 'ecret<Enter>'; } > /dev/null
     wait $pid; is "$name: os-lock ends" $? 0; locked && bad "$name: open" "still locked"
     is "$name: nothing of it stays" "$(curtains)" 0; is "$name: nor in its log" "$(cat $O/$name-lock.log)" ""
     is "$name: the bar is there" "$(bar)" "true false"
-    wait $recorder; said=$(tail -1 /tmp/$name.seen); step=$(python3 -I /tmp/e2e/steps.py $film); [ -n "${KEEP:-}" ] || rm $film.raw
-    is "$name: glass all the way" $(( $(glassed plates) - plates )) 0; rise=$(sed 's/.*rise=\([0-9.]*\).*/\1/' <<< "$said"); is "$name: no cut, and nothing goes back" "$(awk "BEGIN {print ($step < 25 && $rise < 3)}")" 1
-    echo "        $said, $step % in one frame, glass prepared $(( $(glassed prepared) - asked )) times"
+    wait $recorder; said=$(tail -1 /tmp/$name.seen); read -r step flicker <<< "$(python3 -I /tmp/e2e/steps.py $film)"; [ -n "${KEEP:-}" ] || rm $film.raw
+    is "$name: glass all the way" $(( $(glassed plates) - plates )) 0
+    echo "        $said, $step % in one frame, flicker $flicker, glass prepared $(( $(glassed prepared) - asked )) times"
+    local good=$(awk "BEGIN {print ($step < 25 && $flicker < $2)}")
+    if [ $good = 0 ] && ((${3:-1} < 3 && ${flicker%.*} < 8)); then sleep .5; settle; unlock $1 $2 $((${3:-1} + 1)); return; fi
+    is "$name: no cut, and nothing goes back" $good 1
 }
 work() { window work "작업 창" "$([ "${THEME:-light}" = light ] && echo light)"; put work 100 60 1080 660; inject move 640 300; settle; }
 shell; inject move 640 300; settle
-if lane docked-empty; then [ -z "${EDGE:-}" ] || prefs false; unlock docked-empty; settle; shot docked-empty; rest "docked-empty" 3; fi
-if lane hidden-empty; then prefs true; unlock hidden-empty; sleep 1.5; settle; shot hidden-empty; rest "hidden-empty" 3; prefs false; fi
+# Once before: the shader caches of a new sandbox are empty, those of a desktop are not
+~/.local/bin/os-lock --mock-password secret > /dev/null 2>&1 & until_ locked; sleep 1; /tmp/bin/uiui-inject type 'secret<Enter>' > /dev/null; wait $!; sleep 1; settle
+if lane docked-empty; then [ -z "${EDGE:-}" ] || prefs false; unlock docked-empty 1.5; settle; shot docked-empty; rest "docked-empty" 3; fi
+if lane hidden-empty; then prefs true; unlock hidden-empty 1.5; sleep 1.5; settle; shot hidden-empty; rest "hidden-empty" 3; prefs false; fi
 if lane docked-windows || lane hidden-windows; then work; fi
-if lane docked-windows; then unlock docked-windows; rest "docked-windows" 3; fi
+if lane docked-windows; then unlock docked-windows 3.5; rest "docked-windows" 3; fi
 if lane hidden-windows; then
     prefs true; yes_ "the bar has left" '[ "$(bar)" = "false true" ]' bar; settle
-    LONG=3.4 unlock hidden-windows; yes_ "hidden-windows: the bar has left again" '[ "$(bar)" = "false true" ]' bar; rest "hidden-windows" 3
+    LONG=3.4 unlock hidden-windows 3.5; yes_ "hidden-windows: the bar has left again" '[ "$(bar)" = "false true" ]' bar; rest "hidden-windows" 3
 fi
 if lane face; then
     [ -z "${LANE:-}" ] || { work; prefs true; settle; }
-    FACE=1 LONG=3.6 unlock face; yes_ "face: the bar has left again" '[ "$(bar)" = "false true" ]' bar
+    FACE=1 LONG=3.6 unlock face 5; yes_ "face: the bar has left again" '[ "$(bar)" = "false true" ]' bar
 fi
 if lane alone; then # the shell got ready, and nobody ever opened the lock
     [ -z "${LANE:-}" ] || { work; prefs true; settle; }

@@ -48,11 +48,11 @@ One controller per surface. It follows light and dark by itself, and calls `onUn
 
 ## Out of the desktop
 
-The way into the lock is the way out of it, backwards. Hyprland takes keys and clicks from the session with the request for the lock, but it draws the desktop until every monitor has a lock surface with a picture, and only then confirms the lock. `os-lock` uses that time and nothing after it: once `locked` came, no frame has anything of the desktop.
+What opens unfolds, what is put away goes at once: the way into the lock is quicker than the way out, and not the same one backwards. Hyprland takes keys and clicks from the session with the request for the lock, but it draws the desktop until every monitor has a lock surface with a picture, and only then confirms the lock. `os-lock` uses that time and nothing after it: once `locked` came, no frame has anything of the desktop.
 
 1. The lock is requested at once, as ever, and the curtain hung over the desktop, all but transparent. Its first frame starts the rest.
-2. `concealDesktop`: the bar goes back to the middle of the screen, its middle first. The windows follow 0.07 s later as one picture, the ones behind first (`liquid-glass-engine`, `reveal.hpp`), and the curtain closes over whatever is left. The wallpaper comes 6 % closer.
-3. After 0.2 s the lock surfaces are shown. They go on with the wallpaper where the curtain has it, and once the lock is confirmed the clock and the controls come from where they go when it opens. `SystemControlService` and MPRIS start with step 2, while the curtain is still unseen: that takes some frames.
+2. `concealDesktop`: the bar leaves over its edge of the screen. The windows sink back by 8 % and fade within 0.18 s, together, as one picture (`liquid-glass-engine`, `reveal.hpp`), and the curtain closes over whatever is left. The wallpaper comes 6 % closer.
+3. After 0.14 s the lock surfaces are shown. They go on with the wallpaper where the curtain has it, and once the lock is confirmed it closes from both ends of the screen: the clock settles from above, and the controls come up from where the bar went, the lowest first. `SystemControlService` and MPRIS start with step 2, while the curtain is still unseen: that takes some frames.
 
 There is none of it with `--before-sleep`, and none where the session was locked before (boot, or after a lock screen that died): `os-lock` asks Hyprland first, and takes no answer for a locked one. A curtain that is not drawn within 0.25 s is left out. The shell brings its bar back by itself 1.5 s later, behind the lock, in case another lock screen opens it.
 
@@ -60,7 +60,7 @@ There is none of it with `--before-sleep`, and none where the session was locked
 
 A lock surface is there or gone, nothing in between. So `os-lock` hangs a curtain: the same wallpaper on a click-through overlay panel, below the lock from the first character on (`onEngaged`), because its first frame takes longer than an animation may stand still.
 
-1. The right password: the controls fade in 0.11 s. `revealDesktop prepare` tells `os-shell` to map its bar with nothing on it yet.
+1. The right password: the controls fade in 0.11 s. A third of the way in, once the first and dearest frame of that is drawn, `revealDesktop prepare` tells `os-shell` to map its bar with nothing on it yet.
 2. The lock opens onto the curtain, which looks the same. `revealDesktop`: as on a Pixel, the bar grows out of the middle of the screen as one, its outermost things seen first and the middle of the dock last, and the curtain dissolves over the desktop and its windows in 0.18 s.
 3. The lock screen shows the wallpaper from 6 % closer (`os_shell::core::kLockZoom`). The curtain and the shell's wallpaper step back together, without a bounce.
 

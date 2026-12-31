@@ -603,20 +603,20 @@ struct LockScreenController::Impl {
         });
     }
 
-    // Where the controls go when the lock opens is where they come from, the ones at the foot a little later. False when
-    // nothing was hidden.
+    // The lock closes from both ends of the screen: the clock settles from above, and the rest comes up from where the bar
+    // went, the lowest first. False when nothing was hidden.
     bool showControls() {
         for (const auto &[v, alpha] : hidden) {
             const bool top = v == view->clock, corner = v == view->status;
-            const double wait = v == view->vignette || top || corner ? 0 : v == view->profile ? .03 : v == view->power ? .07 : .05;
+            const double wait = v == view->vignette || top || corner ? 0 : v == view->power ? .01 : v == view->profile ? .06 : .035;
             uiui::View::animate(.24, wait, uiui::AnimationOptions(uiui::AnimationCurve::EaseOut), [&] {
                 if (v->alpha() <= 0) v->setAlpha(alpha);
             });
             if (v == view->vignette) continue;
             uiui::View::performWithoutAnimation([&] {
-                v->setTransform(top ? liftTransform(-22, 1.03) : corner ? liftTransform(-10, 1) : liftTransform(-14, .97));
+                v->setTransform(top ? liftTransform(-34, 1) : corner ? liftTransform(-14, 1) : liftTransform(30, 1));
             });
-            uiui::View::animateSpring(.45, 0, 0, wait, {}, [&] { v->setTransform(ipr::Transform3D::identity); });
+            uiui::View::animateSpring(.48, 0, 0, wait, {}, [&] { v->setTransform(ipr::Transform3D::identity); });
         }
         return !std::exchange(hidden, {}).empty();
     }
