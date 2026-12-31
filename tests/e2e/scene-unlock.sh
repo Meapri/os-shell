@@ -8,7 +8,8 @@ bar() { st '[.surfaces.bar.mapped, .surfaces.barSensor.mapped] | map(tostring) |
 prefs() { echo "{\"version\":1,\"edge\":\"${EDGE:-bottom}\",\"autoHide\":$1,\"windowControlsCorner\":\"right\"}" > ~/.local/state/prefs.new; mv ~/.local/state/prefs.new ~/.local/state/quickshell-bar-prefs.json; sleep .4; }
 lane() { [ -z "${LANE:-}" ] || [[ "$LANE" == "$1" ]]; }
 curtains() { hyprctl layers | grep -c 'namespace: os-lock-curtain'; }
-# A lock that is cut off changes 35 to 48 % of the picture's way in one frame, a fade 6 to 20. A wallpaper that jumps for
+# A lock that is cut off changes 35 to 48 % of the picture's way in one frame, a fade 6 to 20, or
+# 27 where the wallpaper stays and only the controls go: there is less way to go. A wallpaper that jumps for
 # one frame flickers by 2.5 to 13 (steps.py), a frame out of order by 15 and more. What moves as it should stays below 0.7
 # over the bare desktop, 2.8 over windows. A face is filmed once the way into the lock is over: what comes in there passes
 # over the windows, and that is no flicker. Now and then one frame is late, and the next one takes two steps: up to 47 %,
@@ -31,7 +32,7 @@ unlock() { # NAME MOST-FLICKER [TRY]
     wait $recorder; said=$(tail -1 /tmp/$name.seen); read -r step flicker <<< "$(python3 -I /tmp/e2e/steps.py $film)"; [ -n "${KEEP:-}" ] || rm $film.raw
     is "$name: glass all the way" $(( $(glassed plates) - plates )) 0
     echo "        $said, $step % in one frame, flicker $flicker, glass prepared $(( $(glassed prepared) - asked )) times"
-    local good=$(awk "BEGIN {print ($step < 25 && $flicker < $2)}")
+    local good=$(awk "BEGIN {print ($step < 30 && $flicker < $2)}")
     if [ $good = 0 ] && ((${3:-1} < 3 && ${flicker%.*} < 8)); then sleep .5; settle; unlock $1 $2 $((${3:-1} + 1)); return; fi
     is "$name: no cut, and nothing goes back" $good 1
 }

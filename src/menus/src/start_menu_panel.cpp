@@ -1,6 +1,7 @@
 #include "os_shell/menus/start_menu_panel.hpp"
 
 #include "kit.hpp"
+#include "os_shell/glass.hpp"
 #include "model.hpp"
 #include "panel_surface.hpp"
 
@@ -537,7 +538,7 @@ struct StartMenuPanel::Impl {
         surface_ = std::make_unique<PanelSurface>(context_, placement(), [this](View &root) { build(root); }, std::nullopt);
         deadline_ = std::make_unique<wayland::Timer>(context_.app.loop(), [this] { hideNow(); });
         auto &host = surface_->host();
-        host.setGlassProfile(glass_.sheet, wayland::GlassProfile::Regular);
+        host.setGlassProfile(glass_.sheet, kGlassProfile);
         host.setAdaptiveAppearance(true);
         // The compositor draws the cursor, and its real pointer drives every hover
         host.windowScene()->setPlatformPointerHovers(true);

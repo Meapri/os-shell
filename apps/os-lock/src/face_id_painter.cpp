@@ -120,9 +120,8 @@ void addCheck(cairo_t *cr, double amount) {
     cairo_line_to(cr, b.x, b.y);
 }
 
-void drawGlyph(cairo_t *cr, const FaceIdPose &pose, bool light) {
-    const Rgb emerald = light ? Rgb{0.000, 0.365, 0.175} : Rgb{0.195, 0.880, 0.450}; // the light silk is a middle grey here
-    const Rgb ink = mix(light ? Rgb{0.055, 0.06, 0.085} : Rgb{0.985, 0.99, 1.0}, emerald, unit(pose.green));
+void drawGlyph(cairo_t *cr, const FaceIdPose &pose) {
+    const Rgb ink = mix(Rgb{0.985, 0.99, 1.0}, Rgb{0.195, 0.880, 0.450}, unit(pose.green));
     // A smaller glyph needs relatively more weight
     const double weight = mix(0.150, 0.128, unit((pose.glyph - 11) / 8));
     cairo_save(cr);
@@ -170,8 +169,8 @@ void drawGlyph(cairo_t *cr, const FaceIdPose &pose, bool light) {
 
 class FaceSource final : public ipr::ImageSource {
 public:
-    FaceSource(const FaceIdPose &pose, double scale, bool light)
-        : pose_(pose), scale_(scale), light_(light), size_(int(std::lround(kFaceIdCanvas * scale))) {}
+    FaceSource(const FaceIdPose &pose, double scale)
+        : pose_(pose), scale_(scale), size_(int(std::lround(kFaceIdCanvas * scale))) {}
     ipr::Size pixelSize() const override { return {double(size_), double(size_)}; }
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
         if (contentSize != pixelSize() || width < size_t(size_) || height < size_t(size_)) return false;
@@ -180,7 +179,7 @@ public:
         const Context context(cairo_create(surface.get()));
         cairo_translate(context.get(), size_ / 2.0, size_ / 2.0);
         cairo_scale(context.get(), scale_, scale_);
-        drawGlyph(context.get(), pose_, light_);
+        drawGlyph(context.get(), pose_);
         cairo_surface_flush(surface.get());
         return true;
     }
@@ -188,14 +187,13 @@ public:
 private:
     FaceIdPose pose_;
     double scale_;
-    bool light_;
     int size_;
 };
 
 } // namespace
 
-std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale, bool light) {
-    return uiui::Image::fromSource(std::make_shared<FaceSource>(pose, scale, light), scale);
+std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale) {
+    return uiui::Image::fromSource(std::make_shared<FaceSource>(pose, scale), scale);
 }
 
 } // namespace os_lock

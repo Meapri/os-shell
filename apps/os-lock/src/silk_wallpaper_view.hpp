@@ -11,6 +11,14 @@
 
 namespace os_lock {
 
+// The shade over the wallpaper, 0 to 1. On the desktop liquid-glass-engine lays it there, as deep as it finds the wallpaper to
+// need, but not on what a lock shows: the lock paints it into its picture. These are the engine's own numbers for the silk, for
+// where there is nobody to ask (Locker does), and for a change between light and dark behind the lock.
+struct SilkShade {
+    float onLight = .14f, onDark = 0;
+    float of(bool light) const { return light ? onLight : onDark; }
+};
+
 // Pre-renders the initial silk frame on a worker while Vulkan initializes, then moves the buffer out once
 // (zero copy, zero retained CPU RAM).
 class SilkPrefetch {
@@ -20,8 +28,8 @@ public:
     SilkPrefetch(const SilkPrefetch &) = delete;
     SilkPrefetch &operator=(const SilkPrefetch &) = delete;
 
-    void start(int width, int height, bool light);
-    bool take(int width, int height, bool light, std::vector<uint8_t> &out);
+    void start(int width, int height, bool light, float shade);
+    bool take(int width, int height, bool light, float shade, std::vector<uint8_t> &out);
     void clear();
 
 private:
@@ -29,6 +37,7 @@ private:
     std::thread worker_;
     int width_ = 0, height_ = 0;
     bool light_ = false;
+    float shade_ = 0;
     std::vector<uint8_t> pixels_;
 };
 
@@ -37,10 +46,7 @@ public:
     SilkWallpaperView();
     void assemble();
     void setPrefetch(std::shared_ptr<SilkPrefetch> prefetch) { prefetch_ = std::move(prefetch); }
-    // The desktop shows the picture as it is, the lock screen from a little closer
-    void setZoomed(bool zoomed);
-    void zoomIn();
-    void zoomOut();
+    void setShade(SilkShade shade) { shade_ = shade; } // before the first layout
     int rasterizations() const { return rasterizations_; }
 
 protected:
@@ -52,6 +58,7 @@ private:
     std::shared_ptr<SilkPrefetch> prefetch_;
     int width_ = 0, height_ = 0, rasterizations_ = 0;
     bool light_ = true;
+    SilkShade shade_;
 };
 
 } // namespace os_lock

@@ -37,14 +37,14 @@ std::string localArtPath(const std::string &url) {
 }
 
 MediaCard::MediaCard(Actions actions) {
-    title_ = makeLabel(14.5, uiui::FontWeight::Semibold, ShellPalette::inkPrimary);
-    artist_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::inkSecondary);
-    art_->setBackgroundColor(ink(ShellPalette::faint));
+    title_ = makeLabel(14.5, uiui::FontWeight::Semibold, ShellPalette::primary);
+    artist_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::secondary);
+    art_->setBackgroundColor(ShellPalette::faint);
     art_->layer()->setCornerRadius(12);
     art_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
     art_->setClipsToBounds(true);
     art_->setUserInteractionEnabled(false);
-    note_ = makeView<SymbolView>("music.note", 24, ink(ShellPalette::inkSecondary));
+    note_ = makeView<SymbolView>("music.note", 24, ShellPalette::secondary);
     cover_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
     cover_->setHidden(true);
     art_->addSubview(note_);
@@ -65,11 +65,11 @@ void MediaCard::assemble() {
 }
 
 MediaCard::Button MediaCard::makeButton(const char *symbol, double pointSize, std::function<void()> action) {
-    Button button{PressableView::create(kButton / 2), makeView<SymbolView>(symbol, pointSize, ink(ShellPalette::inkPrimary))};
+    Button button{PressableView::create(kButton / 2), makeView<SymbolView>(symbol, pointSize, ShellPalette::primary)};
     button.view->setFill({
         .rest = uiui::Color::clear(),
-        .hovered = ink(ShellPalette::faint),
-        .pressed = ink(ShellPalette::pressed),
+        .hovered = ShellPalette::faint,
+        .pressed = ShellPalette::pressed,
     });
     button.view->onPrimary = std::move(action);
     button.icon->setBox({0, 0, kButton, kButton});

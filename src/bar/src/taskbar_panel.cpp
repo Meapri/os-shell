@@ -34,7 +34,7 @@ constexpr double kTipHeight = 34, kTipPad = 16, kTipWidth = 320;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
-constexpr double kLockScale = .77, kLockSink = .45, kLockWait = .03, kLockFade = .15;
+constexpr double kLockScale = .77, kLockSink = .24, kLockWait = .02, kLockFade = .115;
 
 std::tm localNow(long *nanoseconds = nullptr) {
     timespec now{};

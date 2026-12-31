@@ -13,18 +13,12 @@ public:
 
 } // namespace
 
-uiui::Color ink(uiui::Color (*color)(bool light)) {
-    return uiui::Color::dynamic([color](const uiui::TraitCollection &traits) {
-        return color(traits.userInterfaceStyle != uiui::UserInterfaceStyle::Dark);
-    });
-}
-
 std::shared_ptr<uiui::Label> makeLabel(
-    double pointSize, uiui::FontWeight weight, uiui::Color (*color)(bool light), uiui::TextAlignment alignment
+    double pointSize, uiui::FontWeight weight, uiui::Color color, uiui::TextAlignment alignment
 ) {
     auto label = std::make_shared<uiui::Label>();
     label->setFont(uiui::Font::systemFont(pointSize, weight));
-    label->setTextColor(ink(color));
+    label->setTextColor(std::move(color));
     label->setTextAlignment(alignment);
     label->setUserInteractionEnabled(false);
     return label;

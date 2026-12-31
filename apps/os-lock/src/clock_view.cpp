@@ -14,22 +14,23 @@ namespace {
 
 constexpr double kPointSize = 112;
 constexpr double kDateHeight = 28;
+constexpr double kCorner = 2.5; // how much of either edge a corner loses
+constexpr double kOpacity = 0.80; // flat, and the silk is seen through it
 
 template <typename T, void (*release)(T *)> struct Release {
     void operator()(T *object) const { release(object); }
 };
 using Surface = std::unique_ptr<cairo_surface_t, Release<cairo_surface_t, cairo_surface_destroy>>;
 using Context = std::unique_ptr<cairo_t, Release<cairo_t, cairo_destroy>>;
-using Pattern = std::unique_ptr<cairo_pattern_t, Release<cairo_pattern_t, cairo_pattern_destroy>>;
 
-// Resolve Pretendard Semibold via Fontconfig once per process instead of on every render/minute tick.
+// Resolve Pretendard Bold via Fontconfig once per process instead of on every render/minute tick.
 cairo_font_face_t *clockFontFace() {
     static struct CachedFace {
         cairo_font_face_t *face = nullptr;
         CachedFace() {
             FcPattern *wanted = FcPatternCreate();
             FcPatternAddString(wanted, FC_FAMILY, reinterpret_cast<const FcChar8 *>("Pretendard"));
-            FcPatternAddInteger(wanted, FC_WEIGHT, FC_WEIGHT_SEMIBOLD);
+            FcPatternAddInteger(wanted, FC_WEIGHT, FC_WEIGHT_BOLD);
             FcConfigSubstitute(nullptr, wanted, FcMatchPattern);
             cairo_ft_font_options_substitute(nullptr, wanted);
             FcDefaultSubstitute(wanted);
@@ -88,17 +89,85 @@ const ClockMetrics &metricsFor(double pixelSize) {
     return cached;
 }
 
-struct Stop {
-    double at, white, alpha;
+using Path = std::unique_ptr<cairo_path_t, Release<cairo_path_t, cairo_path_destroy>>;
+struct Point {
+    double x = 0, y = 0;
 };
-Pattern vertical(double top, double bottom, std::initializer_list<Stop> stops, bool light) {
-    Pattern pattern(cairo_pattern_create_linear(0, top, 0, bottom));
-    for (const auto &stop : stops) {
-        // A trace of blue: smoke on the pearl silk, and light instead of gray where the dark silk shows through
-        const double red = light ? stop.white : stop.white * 0.955, blue = light ? std::min(1.0, stop.white * 1.3 + 0.02) : stop.white;
-        cairo_pattern_add_color_stop_rgba(pattern.get(), stop.at, red, (red + stop.white) / 2, blue, stop.alpha);
+Point operator-(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
+Point between(Point a, Point b, double t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; }
+double length(Point a) { return std::hypot(a.x, a.y); }
+
+// A line is a curve as well: its handles are on it
+struct Curve {
+    Point a, b, c, d;
+};
+// What is left of it after its first `t`
+Curve after(const Curve &s, double t) {
+    const auto ab = between(s.a, s.b, t), bc = between(s.b, s.c, t), cd = between(s.c, s.d, t);
+    const auto abc = between(ab, bc, t), bcd = between(bc, cd, t);
+    return {between(abc, bcd, t), bcd, cd, s.d};
+}
+Curve reversed(const Curve &s) { return {s.d, s.c, s.b, s.a}; }
+
+// Takes the sharp corners off the current path, as the digits of a phone's lock screen have none
+void roundCorners(cairo_t *cr, double cut) {
+    const Path path(cairo_copy_path(cr));
+    cairo_new_path(cr);
+    std::vector<Curve> outline;
+    Point start, at;
+    const auto lineTo = [&](Point to) {
+        if (length(to - at) > 1e-3) outline.push_back({at, between(at, to, 1 / 3.), between(at, to, 2 / 3.), to});
+        at = to;
+    };
+    const auto finish = [&] {
+        lineTo(start);
+        const size_t count = outline.size();
+        std::vector<bool> sharp(count);
+        for (size_t i = 0; i < count; ++i) {
+            const auto &from = outline[(i + count - 1) % count];
+            const auto in = from.d - from.c, out = outline[i].b - outline[i].a;
+            sharp[i] = in.x * out.x + in.y * out.y < 0.9 * length(in) * length(out); // turns by more than 26 degrees
+        }
+        for (size_t i = 0; i < count; ++i) {
+            auto &piece = outline[i];
+            const Point corner = piece.a;
+            const double share = std::min(0.45, cut / std::max(1e-3, length(piece.d - piece.a)));
+            const bool next = sharp[(i + 1) % count];
+            if (sharp[i]) piece = after(piece, share);
+            if (next) piece = reversed(after(reversed(piece), sharp[i] ? share / (1 - share) : share));
+            if (i == 0) {
+                cairo_move_to(cr, piece.a.x, piece.a.y);
+            } else if (sharp[i]) {
+                Point end;
+                cairo_get_current_point(cr, &end.x, &end.y);
+                const auto near = between(end, corner, 0.6), far = between(piece.a, corner, 0.6);
+                cairo_curve_to(cr, near.x, near.y, far.x, far.y, piece.a.x, piece.a.y);
+            }
+            cairo_curve_to(cr, piece.b.x, piece.b.y, piece.c.x, piece.c.y, piece.d.x, piece.d.y);
+        }
+        if (count > 0 && sharp[0]) {
+            const auto near = between(outline.back().d, start, 0.6), far = between(outline[0].a, start, 0.6);
+            cairo_curve_to(cr, near.x, near.y, far.x, far.y, outline[0].a.x, outline[0].a.y);
+        }
+        cairo_close_path(cr);
+        outline.clear();
+    };
+    for (int i = 0; i < path->num_data; i += path->data[i].header.length) {
+        const auto *data = &path->data[i];
+        const auto point = [data](int index) { return Point{data[index].point.x, data[index].point.y}; };
+        switch (data->header.type) {
+        case CAIRO_PATH_MOVE_TO: start = at = point(1); break;
+        case CAIRO_PATH_LINE_TO: lineTo(point(1)); break;
+        case CAIRO_PATH_CURVE_TO:
+            outline.push_back({at, point(1), point(2), point(3)});
+            at = point(3);
+            break;
+        case CAIRO_PATH_CLOSE_PATH:
+            if (!outline.empty()) finish();
+            at = start;
+            break;
+        }
     }
-    return pattern;
 }
 
 struct ClockLayout {
@@ -118,13 +187,13 @@ ClockLayout layoutFor(const std::string &time, const ClockMetrics &metrics, doub
 }
 
 void drawClock(uint8_t *data, int width, int height, int stride, const std::string &time,
-               const ClockMetrics &metrics, double margin, double size, double scale, bool light) {
+               const ClockMetrics &metrics, double margin, double size, double scale) {
     Surface surface(cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, width, height, stride));
     Context context(cairo_create(surface.get()));
     cairo_t *cr = context.get();
     selectFont(cr, size);
 
-    const double top = margin, bottom = margin + metrics.zero.height, baseline = margin - metrics.zero.y_bearing;
+    const double baseline = margin - metrics.zero.y_bearing;
     double x = margin;
     for (const char c : time) {
         const char text[] = {c, 0};
@@ -139,27 +208,17 @@ void drawClock(uint8_t *data, int width, int height, int stride, const std::stri
         x += cellWidth;
     }
 
-    // The body lets the silk through, more so towards the bottom
-    const auto body = light ? vertical(top, bottom, {{0, 0.10, 0.86}, {0.55, 0.13, 0.76}, {1, 0.17, 0.66}}, true)
-                            : vertical(top, bottom, {{0, 1, 0.97}, {0.45, 1, 0.88}, {1, 1, 0.76}}, false);
-    cairo_set_source(cr, body.get());
-    cairo_fill_preserve(cr);
-    // The rim catches light above and below
-    const auto rim = light ? vertical(top, bottom, {{0, 0.62, 0.62}, {0.3, 0.3, 0.10}, {0.7, 0.3, 0.06}, {1, 0.7, 0.46}}, true)
-                           : vertical(top, bottom, {{0, 1, 1}, {0.35, 1, 0.45}, {0.7, 1, 0.35}, {1, 1, 0.95}}, false);
-    cairo_clip_preserve(cr);
-    cairo_set_source(cr, rim.get());
-    cairo_set_line_width(cr, 2 * 1.1 * scale); // half of it is clipped away
-    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_stroke(cr);
+    roundCorners(cr, kCorner * scale);
+    cairo_set_source_rgba(cr, 1, 1, 1, kOpacity);
+    cairo_fill(cr);
     cairo_surface_flush(surface.get());
 }
 
 // Rasterizes on demand straight into the renderer's upload buffer without retaining a duplicate CPU bitmap.
 class ClockSource final : public ipr::ImageSource {
 public:
-    ClockSource(std::string time, double pointSize, double scale, bool light)
-        : time_(std::move(time)), pointSize_(pointSize), scale_(scale), light_(light) {
+    ClockSource(std::string time, double pointSize, double scale)
+        : time_(std::move(time)), pointSize_(pointSize), scale_(scale) {
         const auto &metrics = metricsFor(pointSize_ * scale_);
         layout_ = layoutFor(time_, metrics, scale_);
     }
@@ -169,20 +228,19 @@ public:
         pixels.assign(width * height * 4, 0);
         const double size = pointSize_ * scale_;
         const auto &metrics = metricsFor(size);
-        drawClock(pixels.data(), layout_.width, layout_.height, int(width * 4), time_, metrics, layout_.margin, size, scale_, light_);
+        drawClock(pixels.data(), layout_.width, layout_.height, int(width * 4), time_, metrics, layout_.margin, size, scale_);
         return true;
     }
 
 private:
     std::string time_;
     double pointSize_, scale_;
-    bool light_;
     ClockLayout layout_;
 };
 
 } // namespace
 
-ClockPicture renderClock(const std::string &time, double pointSize, double scale, bool light) {
+ClockPicture renderClock(const std::string &time, double pointSize, double scale) {
     const double size = pointSize * scale;
     const auto &metrics = metricsFor(size);
     const auto layout = layoutFor(time, metrics, scale);
@@ -190,15 +248,15 @@ ClockPicture renderClock(const std::string &time, double pointSize, double scale
     picture.width = layout.width;
     picture.height = layout.height;
     picture.pixels.assign(size_t(picture.width) * size_t(picture.height) * 4, 0);
-    drawClock(picture.pixels.data(), picture.width, picture.height, picture.width * 4, time, metrics, layout.margin, size, scale, light);
+    drawClock(picture.pixels.data(), picture.width, picture.height, picture.width * 4, time, metrics, layout.margin, size, scale);
     return picture;
 }
 
 ClockView::ClockView() {
     setUserInteractionEnabled(false);
     date_ = makeLabel(
-        20, uiui::FontWeight::Medium,
-        ShellPalette::wallpaperSecondary,
+        20, uiui::FontWeight::Semibold,
+        ShellPalette::secondary,
         uiui::TextAlignment::Center
     );
     digits_->setContentGravity(ipr::ContentGravity::Center);
@@ -218,17 +276,15 @@ void ClockView::setTime(const std::string &date, const std::string &time) {
 
 void ClockView::layoutSubviews() {
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-    const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
     const double width = bounds().size.width;
     date_->setFrame(snapped({0, 0, width, kDateHeight}, *this));
-    addSoftShadow(*date_, 6, 1, light ? 0.0f : 0.30f);
-    addSoftShadow(*digits_, 16, 5, light ? 0.10f : 0.28f);
-    if (time_ != drawnTime_ || scale != drawnScale_ || light != drawnLight_) {
+    addSoftShadow(*date_, 6, 1, 0.30f);
+    addSoftShadow(*digits_, 16, 5, 0.12f);
+    if (time_ != drawnTime_ || scale != drawnScale_) {
         drawnTime_ = time_;
         drawnScale_ = scale;
-        drawnLight_ = light;
         digits_->setImage(uiui::Image::fromSource(
-            std::make_shared<ClockSource>(time_, kPointSize, scale, light), scale
+            std::make_shared<ClockSource>(time_, kPointSize, scale), scale
         ));
     }
     if (const auto &image = digits_->image()) {

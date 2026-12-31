@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <clocale>
 #include <cmath>
@@ -152,22 +153,20 @@ void tellShell(std::string_view command) {
     ::close(fd);
 }
 
-// True only when Hyprland says that nobody has locked the session. Behind a lock that failed, and at boot, the desktop
-// must not come into view, so everything else counts as locked.
-bool isSessionOpen() {
+// What Hyprland says to that, within 0.1 s. Empty where there is none.
+std::string askCompositor(std::string_view question) {
     const char *runtime = std::getenv("XDG_RUNTIME_DIR"), *instance = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
-    if (!runtime || !instance) return false;
+    if (!runtime || !instance) return {};
     const std::string path = std::string(runtime) + "/hypr/" + instance + "/.socket.sock";
     sockaddr_un address{};
-    if (path.size() >= sizeof(address.sun_path)) return false;
+    if (path.size() >= sizeof(address.sun_path)) return {};
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
+    if (fd < 0) return {};
     const timeval limit{0, 100000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
     address.sun_family = AF_UNIX;
     std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    constexpr std::string_view question = "j/locked";
     std::string answer;
     if (::connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0 &&
         ::send(fd, question.data(), question.size(), MSG_NOSIGNAL) == ssize_t(question.size())) {
@@ -175,7 +174,29 @@ bool isSessionOpen() {
         for (ssize_t size; answer.size() < 4096 && (size = ::recv(fd, buffer, sizeof(buffer), 0)) > 0;) answer.append(buffer, size_t(size));
     }
     ::close(fd);
+    return answer;
+}
+
+// True only when Hyprland says that nobody has locked the session. Behind a lock that failed, and at boot, the desktop
+// must not come into view, so everything else counts as locked.
+bool isSessionOpen() {
+    const auto answer = askCompositor("j/locked");
     return answer.find("false") != std::string::npos && answer.find("true") == std::string::npos;
+}
+
+// The shade over the wallpaper of each monitor, 0 to 1: "DP-1=140 HDMI-A-1=0", in thousandths. None without liquid-glass-engine.
+std::map<std::string, float> wallpaperShades() {
+    std::map<std::string, float> shades;
+    std::istringstream words(askCompositor("/repl return hl.plugin.lumen_glass.stats().wallpaper_shade"));
+    for (std::string word; words >> word;) {
+        std::erase(word, '"');
+        const auto at = word.find('=');
+        int thousandths = -1;
+        if (at == 0 || at == std::string::npos) continue;
+        std::from_chars(word.data() + at + 1, word.data() + word.size(), thousandths);
+        if (thousandths >= 0 && thousandths <= 500) shades[word.substr(0, at)] = float(thousandths) / 1000;
+    }
+    return shades;
 }
 
 // Held for as long as this process has the session locked (or owns the greeter runtime dir).
@@ -231,9 +252,9 @@ bool readInitialLightTheme(const Arguments &arguments) {
 class Locker {
     // The controls are out of the way before the desktop comes, but nobody waits for it
     static constexpr std::chrono::milliseconds kLeave{110}, kLongestWait{150}, kDissolve{180};
-    // The way in: the controls settle on the cover (LockScreenController::arrive), which hides the desktop after 0.27 s. Once
+    // The way in: the controls settle on the cover (LockScreenController::arrive), which hides the desktop after 0.21 s. Once
     // all of them are seen the lock's own surfaces get their picture, which they have ready, and go on with the movement.
-    static constexpr std::chrono::milliseconds kCover{285}, kLongestFrame{60};
+    static constexpr std::chrono::milliseconds kCover{215}, kLongestFrame{60};
     static constexpr std::chrono::milliseconds kLongestHang{250};
     static constexpr std::chrono::milliseconds kQuiet{2000}; // nothing moves by then, or not much
     // Not 0: the picture would be uploaded when it is first seen, in the middle of the animation
@@ -267,6 +288,7 @@ public:
     // Pre-builds the initial lock screen controller(s) and starts background silk rendering while Vulkan initializes.
     void prepare() {
         makesWay_ = !arguments_.greeter && !arguments_.beforeSleep && isSessionOpen();
+        if (!arguments_.greeter) shades_ = wallpaperShades();
         for (const auto &output : app_.outputs()) {
             if (output.name.empty()) continue;
             auto &screen = screens_[output.name];
@@ -277,13 +299,13 @@ public:
             const int pxH = int(std::lround(output.size.height * scale));
             if (pxW > 0 && pxH > 0) {
                 prefetch = std::make_shared<SilkPrefetch>();
-                prefetch->start(pxW, pxH, initialLight_);
+                prefetch->start(pxW, pxH, initialLight_, shadeOn(output.name).of(initialLight_));
                 if (makesWay_) {
                     auto &curtain = prefetched_[output.name] = std::make_shared<SilkPrefetch>();
-                    curtain->start(pxW, pxH, initialLight_);
+                    curtain->start(pxW, pxH, initialLight_, shadeOn(output.name).of(initialLight_));
                 }
             }
-            screen.controller = makeController(std::move(prefetch));
+            screen.controller = makeController(output.name, std::move(prefetch));
         }
     }
 
@@ -389,7 +411,7 @@ private:
                 std::shared_ptr<SilkPrefetch> prefetch;
                 if (const auto found = prefetched_.find(output.name); found != prefetched_.end()) prefetch = std::move(found->second);
                 auto &cover = covers_[output.name];
-                cover.controller = makeController(std::move(prefetch), true);
+                cover.controller = makeController(output.name, std::move(prefetch), true);
                 cover.host = makePanel(output.name, cover.controller, cover.backend);
                 cover.controller->veil(kUnseen);
                 cover.host->setAppearance(initialLight_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
@@ -403,7 +425,7 @@ private:
         for (const auto &output : app_.outputs()) { // all but their picture on the screen, while nothing moves yet
             if (output.name.empty()) continue;
             auto &screen = screens_[output.name];
-            if (!screen.controller) screen.controller = makeController({});
+            if (!screen.controller) screen.controller = makeController(output.name, {});
             if (!screen.host) attachHost(output.name, screen);
             screen.host->show();
         }
@@ -477,14 +499,22 @@ private:
         for (const auto &output : app_.outputs()) {
             if (output.name.empty()) continue; // not described yet
             auto &screen = screens_[output.name];
-            if (!screen.controller) screen.controller = makeController({});
+            if (!screen.controller) screen.controller = makeController(output.name, {});
             if (!screen.host) attachHost(output.name, screen);
             if (screen.output) screen.output->release();
             screen.host->show();
         }
     }
 
-    std::shared_ptr<LockScreenController> makeController(std::shared_ptr<SilkPrefetch> prefetch, bool cover = false) {
+    SilkShade shadeOn(const std::string &output) const {
+        SilkShade shade;
+        if (const auto found = shades_.find(output); found != shades_.end()) (initialLight_ ? shade.onLight : shade.onDark) = found->second;
+        return shade;
+    }
+
+    std::shared_ptr<LockScreenController> makeController(
+        const std::string &output, std::shared_ptr<SilkPrefetch> prefetch, bool cover = false
+    ) {
         LockScreenOptions options;
         options.system = &services_.system;
         options.mpris = arguments_.greeter ? nullptr : &services_.mpris;
@@ -503,15 +533,14 @@ private:
             options.initialLight = initialLight_;
         }
         options.silkPrefetch = std::move(prefetch);
+        options.silkShade = shadeOn(output);
         if (cover) {
-            options.startsAtDesktop = true;
             options.auth = std::make_unique<NoAuth>();
             return LockScreenController::create(app_.loop(), std::move(options));
         }
         if (!arguments_.greeter) {
-            options.startsAtDesktop = true;
             options.leaveDuration = kLeave;
-            options.onEngaged = [this] { approach(); };
+            options.onEngaged = [this] { hangCurtains(); };
             options.onLeaving = [this] { leave(); };
         }
         if (arguments_.mockPassword) {
@@ -541,23 +570,15 @@ private:
         openBy_ = std::chrono::steady_clock::now() + kLeave + kLongestWait;
         for (const auto &[name, screen] : screens_) screen.controller->leave(); // where nobody typed
         prepare_.start(kLeave / 3);
-        approach();
-    }
-
-    // Somebody is there, the lock may open soon
-    void approach() {
-        if (!lock_ || lock_->isFinished()) return;
-        for (const auto &[name, screen] : screens_) {
-            if (screen.host && screen.host->isShown()) screen.controller->approach();
-        }
-        if (lock_->isLocked()) hangCurtains(); // on a monitor that came later. Before, a cover may still be seen.
+        hangCurtains();
     }
 
     // Below the lock, where nobody sees them yet. A new one and its first frame take 0.1 s, longer than any animation may
     // stand still: that of the face, or of the first character. So they hang there from the start, and are what is left of
-    // the covers, if there were any.
+    // the covers, if there were any. Again with everybody who comes: there may be another monitor. Not before the lock is
+    // there: a cover may still be seen.
     void hangCurtains() {
-        if (!lock_ || lock_->isFinished() || !app_.capabilities().layerShell) return;
+        if (!lock_ || !lock_->isLocked() || lock_->isFinished() || !app_.capabilities().layerShell) return;
         for (auto &[name, cover] : std::exchange(covers_, {})) {
             curtains_[name] = {cover.controller->becomeCurtain(), std::move(cover.host), cover.backend};
         }
@@ -588,7 +609,7 @@ private:
         Curtain curtain;
         curtain.silk = std::make_shared<SilkWallpaperView>();
         curtain.silk->assemble();
-        curtain.silk->setZoomed(true);
+        curtain.silk->setShade(shadeOn(output));
         auto controller = std::make_shared<ViewController>();
         controller->setView(curtain.silk);
         curtain.host = makePanel(output, std::move(controller), curtain.backend);
@@ -663,7 +684,6 @@ private:
             return;
         }
         for (const auto &[name, curtain] : curtains_) {
-            curtain.silk->zoomOut();
             View::animate(std::chrono::duration<double>(kDissolve).count(), 0, AnimationOptions(AnimationCurve::EaseOut),
                           [&silk = curtain.silk] { silk->setAlpha(0); });
         }
@@ -701,6 +721,7 @@ private:
     double closing_ = 0, moving_ = 0;
     uint64_t drawn_ = 0; // frames of the first cover
     std::map<std::string, std::shared_ptr<SilkPrefetch>> prefetched_; // for the covers
+    std::map<std::string, float> shades_; // by monitor, for the light or dark it starts in
     wayland::Timer stageTimer_{app_.loop(), [this] { advance(); }};
     bool authenticated_ = false, opened_ = false, servicesStarted_ = false, scanning_ = false, primaryBiometricAssigned_ = false;
 };

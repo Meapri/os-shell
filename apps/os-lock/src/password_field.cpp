@@ -14,7 +14,7 @@ const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, fals
 
 PasswordField::PasswordField(std::function<void()> submit) {
     const auto &content = glass_->contentView();
-    placeholder_ = makeLabel(15, uiui::FontWeight::Medium, ShellPalette::inkSecondary);
+    placeholder_ = makeLabel(15, uiui::FontWeight::Medium, ShellPalette::secondary);
     content->addSubview(placeholder_);
 
     window_->setClipsToBounds(true);
@@ -23,7 +23,7 @@ PasswordField::PasswordField(std::function<void()> submit) {
     content->addSubview(window_);
     for (size_t index = 0; index < dots_.size(); ++index) {
         auto dot = std::make_shared<uiui::View>();
-        dot->setBackgroundColor(ink(ShellPalette::inkPrimary));
+        dot->setBackgroundColor(ShellPalette::primary);
         dot->layer()->setCornerRadius(kDot / 2);
         dot->setFrame({2 + double(index) * kPitch, (kHeight - kDot) / 2, kDot, kDot});
         dot->setAlpha(0);
@@ -33,12 +33,12 @@ PasswordField::PasswordField(std::function<void()> submit) {
 
     submit_ = PressableView::create(kButton / 2);
     submit_->onPrimary = std::move(submit);
-    arrow_ = makeView<SymbolView>("arrow.right", 15, ink(ShellPalette::inkSecondary), uiui::ImageSymbolWeight::Bold);
+    arrow_ = makeView<SymbolView>("arrow.right", 15, ShellPalette::secondary, uiui::ImageSymbolWeight::Bold);
     arrow_->setBox({0, 0, kButton, kButton});
     submit_->addSubview(arrow_);
     content->addSubview(submit_);
     spinner_ = std::make_shared<uiui::ActivityIndicatorView>();
-    spinner_->setColor(ink(ShellPalette::inkSecondary));
+    spinner_->setColor(ShellPalette::secondary);
     spinner_->setUserInteractionEnabled(false);
     content->addSubview(spinner_);
     updateState();
@@ -57,15 +57,15 @@ void PasswordField::updateState() {
     using uiui::Color;
     if (ready) {
         submit_->setFill({
-            .rest = ink(ShellPalette::solid),
-            .hovered = ink([](bool light) { return ShellPalette::grey(light ? 0 : 1, 0.80f); }),
-            .pressed = ink([](bool light) { return ShellPalette::grey(light ? 0 : 1, 0.55f); }),
+            .rest = ShellPalette::solid,
+            .hovered = ShellPalette::white(0.80f),
+            .pressed = ShellPalette::white(0.55f),
         });
-        arrow_->setTintColor(ink(ShellPalette::paper));
+        arrow_->setTintColor(ShellPalette::paper);
     } else {
-        const auto quiet = ink(ShellPalette::faint);
+        const auto quiet = ShellPalette::faint;
         submit_->setFill({.rest = quiet, .hovered = quiet, .pressed = quiet});
-        arrow_->setTintColor(ink(ShellPalette::inkSecondary));
+        arrow_->setTintColor(ShellPalette::secondary);
     }
 }
 

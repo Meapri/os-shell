@@ -536,6 +536,10 @@ TEST(silk) {
     std::vector<uint8_t> small(16);
     renderSilk(small, 100, 100, 400, true); // too small a buffer is left alone
     CHECK(small == std::vector<uint8_t>(16));
+    renderSilk(again, kWidth, kHeight, kWidth * 4, true, .2f); // what black over it would leave, to a rounding
+    int off = 0;
+    for (size_t i = 0; i < light.size(); i += 4) off = std::max(off, std::abs(int(again[i]) - int(std::lround(light[i] * .8))));
+    CHECK(off <= 1);
 }
 
 TEST(tones) {
@@ -578,7 +582,8 @@ TEST(glass_card) {
     const auto card = makeCompositorGlassCard(24);
     const auto glass = std::dynamic_pointer_cast<uiui::GlassEffect>(card->effect());
     REQUIRE(glass);
-    CHECK(glass->style() == uiui::GlassEffectStyle::Regular);
+    CHECK(glass->style() == uiui::GlassEffectStyle::Clear);
+    CHECK_EQ(card->glassTintAmountOverride().value_or(0), 1.0);
     CHECK(!glass->tintColor()); // tinted glass would not be the compositor's
     CHECK_EQ(card->effectiveCornerRadius(), 24.0);
     card->setFrame({0, 0, 272, 48});

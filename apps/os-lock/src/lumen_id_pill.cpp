@@ -13,6 +13,8 @@ constexpr double kGlyph = 18.5, kButtonGlyph = 11.4; // half their extents
 constexpr double kButtonInk = 0.86;
 constexpr double kTarget = 44;       // what can be clicked
 constexpr double kInvisible = 0.1;   // device pixels
+constexpr double kShadow = 3;
+constexpr float kShadowOpacity = 0.4f;
 constexpr auto kFrame = std::chrono::nanoseconds(16'666'667);
 
 const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
@@ -314,13 +316,11 @@ void LumenIdPill::apply() {
     if (!isVisible()) return;
     const auto next = pose();
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-    const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
-    if (!face_->image() || next != drawn_ || scale != drawnScale_ || light != drawnLight_) {
-        face_->setImage(faceIdImage(next, scale, light));
-    }
+    // The green is not far from the brightest folds of the light silk
+    addSoftShadow(*face_, kShadow, 0, kShadowOpacity);
+    if (!face_->image() || next != drawn_ || scale != drawnScale_) face_->setImage(faceIdImage(next, scale));
     drawn_ = next;
     drawnScale_ = scale;
-    drawnLight_ = light;
 }
 
 void LumenIdPill::traitCollectionDidChange(const uiui::TraitCollection &previous) {

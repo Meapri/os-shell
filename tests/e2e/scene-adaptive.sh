@@ -1,6 +1,7 @@
 # Glass and ink follow what is behind them: THEME=dark puts everything over a white page, THEME=light over a black one.
 if [ "$THEME" = dark ]; then PAGE=ffffff IS=light INK=dark NAME=dark-theme-over-white; else PAGE=000000 IS=dark INK=light NAME=light-theme-over-black; fi
 echo "The $THEME theme over a #$PAGE page"
+hyprctl eval 'hl.plugin.lumen_glass.configure({ enabled = true, budget_mib = 32, adaptive = true })' > /dev/null # also where the desktop has it off
 agentd; shell
 glassed() { hyprctl repl "return hl.plugin.lumen_glass.stats().$1" | tail -1 | tr -d '"' | cut -d. -f1; }
 looks() { st ".surfaces.$1.appearance"; }

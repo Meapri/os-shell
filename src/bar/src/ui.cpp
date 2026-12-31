@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "os_shell/glass.hpp"
 
 #include "UiUi/Animation/Spring.h"
 #include "UiUi/Application/Application.h"
@@ -225,11 +226,7 @@ std::shared_ptr<View> plate(double radius, const Color &color, bool circle) {
     return view;
 }
 
-std::shared_ptr<VisualEffectView> glass(double radius) {
-    auto view = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
-    view->setContinuousCornerRadius(radius);
-    return view;
-}
+std::shared_ptr<VisualEffectView> glass(double radius) { return makeShellGlass(radius); }
 
 void lay(VisualEffectView &glass, const std::shared_ptr<View> &view) {
     TraitCollection plain;

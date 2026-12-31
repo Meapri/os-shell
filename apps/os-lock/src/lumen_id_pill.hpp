@@ -96,7 +96,6 @@ private:
 
     FaceIdPose drawn_;
     double drawnScale_ = 0;
-    bool drawnLight_ = false;
     bool waitingForDismiss_ = false, retracted_ = false;
 };
 

@@ -29,7 +29,7 @@ struct FaceIdPose {
 // The picture is a square around the middle of the glyph, with room for all it does
 inline constexpr double kFaceIdCanvas = 64;
 
-// White on dark, charcoal on light, and emerald on both once it is `green`
-std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale, bool light);
+// White, and emerald once it is `green`: the same on a light wallpaper, which has a shadow over it
+std::shared_ptr<const uiui::Image> faceIdImage(const FaceIdPose &pose, double scale);
 
 } // namespace os_lock

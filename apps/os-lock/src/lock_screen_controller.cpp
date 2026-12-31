@@ -9,7 +9,6 @@
 #include "silk_wallpaper_view.hpp"
 #include "status_pills.hpp"
 
-#include "Scene/GradientLayer.h"
 #include "os_services/paths.hpp"
 
 #include <pwd.h>
@@ -43,58 +42,13 @@ os_services::SystemControlService::Options quietOptions() {
     return options;
 }
 
-// Quiets the wallpaper behind the clock and the controls. A view of its own, so that it can fade away and leave exactly the
-// desktop's picture.
-class VignetteView final : public uiui::View {
-public:
-    VignetteView() {
-        setUserInteractionEnabled(false);
-        for (const auto &gradient : {top_, bottom_}) {
-            gradient->setLocations(std::vector<double>{0, 0.45, 1});
-            gradient->setNoiseScale(1 / 255.0f); // no banding
-            layer()->addSublayer(gradient);
-        }
-        bottom_->setStartPoint({0.5, 1});
-        bottom_->setEndPoint({0.5, 0});
-        updateColors();
-    }
-
-protected:
-    void layoutSubviews() override {
-        const auto size = bounds().size;
-        top_->setFrame({0, 0, size.width, size.height * 0.46});
-        bottom_->setFrame({0, size.height * 0.5, size.width, size.height * 0.5});
-    }
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        updateColors();
-    }
-
-private:
-    void updateColors() {
-        const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
-        // Dark ink wants a brighter top, white ink a darker one
-        const auto shades = [light](float edge) {
-            const ipr::Color base = light ? ipr::Color{0.98f, 0.985f, 1, 1} : ipr::Color{0.015f, 0.02f, 0.045f, 1};
-            std::vector<ipr::Color> colors(3, base);
-            colors[0].alpha = edge;
-            colors[1].alpha = edge * 0.55f;
-            colors[2].alpha = 0;
-            return colors;
-        };
-        top_->setColors(shades(light ? 0.42f : 0.40f));
-        bottom_->setColors(shades(light ? 0.34f : 0.46f));
-    }
-    std::shared_ptr<ipr::GradientLayer> top_ = std::make_shared<ipr::GradientLayer>(), bottom_ = std::make_shared<ipr::GradientLayer>();
-};
-
 class ProfileView final : public uiui::View {
 public:
     static constexpr double kWidth = 260, kHeight = kAvatar + 8 + 20;
 
     ProfileView(const std::string &name, const std::string &picture) {
         setUserInteractionEnabled(false);
-        icon_ = makeView<SymbolView>("person.fill", 25, ink(ShellPalette::inkPrimary));
+        icon_ = makeView<SymbolView>("person.fill", 25, ShellPalette::primary);
         ring_->contentView()->addSubview(icon_);
         std::error_code error;
         if (const auto image = std::filesystem::is_regular_file(picture, error) ? uiui::Image::fromFile(picture) : nullptr) {
@@ -105,7 +59,7 @@ public:
             ring_->contentView()->addSubview(face_);
             icon_->setHidden(true);
         }
-        name_ = makeLabel(15, uiui::FontWeight::Semibold, ShellPalette::wallpaperPrimary, uiui::TextAlignment::Center);
+        name_ = makeLabel(15, uiui::FontWeight::Semibold, ShellPalette::primary, uiui::TextAlignment::Center);
         name_->setText(name);
     }
     void assemble() {
@@ -136,8 +90,8 @@ public:
     explicit CaptionView(std::function<void()> onClick) {
         button_ = PressableView::create(kHeight / 2);
         button_->onPrimary = std::move(onClick);
-        button_->onHover = [this](bool hovered) { label_->setTextColor(ink(hovered ? hoveredInk : ShellPalette::wallpaperSecondary)); };
-        label_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::wallpaperSecondary, uiui::TextAlignment::Center);
+        button_->onHover = [this](bool hovered) { label_->setTextColor(hovered ? ShellPalette::primary : ShellPalette::secondary); };
+        label_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::secondary, uiui::TextAlignment::Center);
         label_->setUserInteractionEnabled(false);
         button_->addSubview(label_);
     }
@@ -153,7 +107,7 @@ public:
         setUserInteractionEnabled(clickable && !text.empty());
         if (!isUserInteractionEnabled()) {
             button_->resetInteraction();
-            label_->setTextColor(ink(ShellPalette::wallpaperSecondary));
+            label_->setTextColor(ShellPalette::secondary);
         }
         if (!text.empty() && text != label_->text()) {
             const bool replaces = alpha() > 0 && window();
@@ -172,9 +126,6 @@ protected:
     }
 
 private:
-    static uiui::Color hoveredInk(bool light) {
-        return ShellPalette::grey(light ? 0 : 1, 1);
-    }
     std::shared_ptr<PressableView> button_;
     std::shared_ptr<uiui::Label> label_;
 };
@@ -190,11 +141,11 @@ public:
         using uiui::Color;
         button_->setFill({
             .rest = Color::clear(),
-            .hovered = ink(ShellPalette::faint),
-            .pressed = ink(ShellPalette::pressed),
+            .hovered = ShellPalette::faint,
+            .pressed = ShellPalette::pressed,
         });
-        icon_ = makeView<SymbolView>("lock.open.fill", 13.5, ink(ShellPalette::wallpaperSecondary), uiui::ImageSymbolWeight::Medium);
-        label_ = makeLabel(13.5, uiui::FontWeight::Medium, ShellPalette::wallpaperPrimary);
+        icon_ = makeView<SymbolView>("lock.open.fill", 13.5, ShellPalette::secondary, uiui::ImageSymbolWeight::Medium);
+        label_ = makeLabel(13.5, uiui::FontWeight::Medium, ShellPalette::primary);
         label_->setText("아무 키나 눌러 시작");
         button_->addSubview(icon_);
         button_->addSubview(label_);
@@ -224,8 +175,7 @@ public:
 
 protected:
     void layoutSubviews() override {
-        const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
-        addSoftShadow(*label_, 8, 1, light ? 0.0f : 0.42f);
+        addSoftShadow(*label_, 8, 1, 0.42f);
         button_->setFrame({0, 0, kWidth, kHeight});
         const double textW = std::ceil(label_->intrinsicContentSize().width) + 2;
         const double iconW = 16, gap = 7;
@@ -245,7 +195,6 @@ private:
 class LockScreenView final : public uiui::View {
 public:
     std::shared_ptr<SilkWallpaperView> wallpaper = makeView<SilkWallpaperView>();
-    std::shared_ptr<VignetteView> vignette = std::make_shared<VignetteView>();
     std::shared_ptr<ClockView> clock = makeView<ClockView>();
     std::shared_ptr<StatusPills> status = makeView<StatusPills>();
     std::shared_ptr<MediaCard> media;
@@ -255,22 +204,25 @@ public:
     std::shared_ptr<DismissPill> dismissPill;
     std::shared_ptr<uiui::Label> message;
     std::shared_ptr<CaptionView> caption;
-    std::shared_ptr<PowerBar> power;
+    std::shared_ptr<PowerMenu> power;
     bool expectsLumenId = false; // it is not there yet
 
     bool hasRoomForLumenId() const { return expectsLumenId || lumenId->isVisible(); }
 
     void assemble() {
-        message = makeLabel(12.5, uiui::FontWeight::Semibold, [](bool light) {
-            return light ? uiui::Color(0.76f, 0.07f, 0.13f) : uiui::Color(1, 0.45f, 0.45f);
-        }, uiui::TextAlignment::Center);
+        message = makeLabel(12.5, uiui::FontWeight::Semibold, uiui::Color(1, 0.68f, 0.66f), uiui::TextAlignment::Center);
+        addSoftShadow(*message, 4, 0, 0.35f);
         message->setAlpha(0);
         addSubview(wallpaper);
-        for (const auto &view : overlays()) addSubview(view);
+        for (const auto &view : overlays()) {
+            // The silk alone is light or dark. What lies on it is white, on dark glass.
+            view->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
+            addSubview(view);
+        }
     }
     // Everything the desktop does not have
     std::vector<std::shared_ptr<uiui::View>> overlays() const {
-        return {vignette, clock, status, media, profile, lumenId, field, dismissPill, message, caption, power};
+        return {clock, status, media, profile, lumenId, field, dismissPill, message, caption, power};
     }
 
 protected:
@@ -286,7 +238,6 @@ protected:
             place(view, {(size.width - width) / 2, y, width, height});
         };
         place(*wallpaper, {0, 0, size.width, size.height});
-        vignette->setFrame({0, 0, size.width, size.height});
         place(*status, {size.width - 18 - 320, 16, 320, StatusPills::kHeight});
 
         // Under the camera. Not its frame: it may be shaking.
@@ -299,9 +250,8 @@ protected:
                                                      : std::clamp(size.height * 0.088, 48.0, 110.0);
         centered(*clock, clockTop, std::min(size.width, 640.0), ClockView::kHeight);
 
-        double y = size.height - 18 - PowerBar::kHeight;
-        centered(*power, y, PowerBar::kWidth, PowerBar::kHeight);
-        y -= 14 + 18;
+        place(*power, {size.width - 18 - PowerMenu::kButton, size.height - 16 - PowerMenu::kButton, PowerMenu::kButton, PowerMenu::kButton});
+        double y = size.height - 110;
         centered(*message, y, 520, 18);
         centered(*caption, y - 2, CaptionView::kWidth, CaptionView::kHeight);
         y -= 10 + PasswordField::kHeight;
@@ -403,6 +353,7 @@ struct LockScreenController::Impl {
         input.setCapsLock(options.capsLock ? *options.capsLock : capsLockFromLeds());
 
         view = std::make_shared<LockScreenView>();
+        view->wallpaper->setShade(options.silkShade);
         if (options.silkPrefetch) view->wallpaper->setPrefetch(std::move(options.silkPrefetch));
         auto *mpris = options.greeterMode ? nullptr : options.mpris;
         view->media = makeView<MediaCard>(MediaCard::Actions{
@@ -415,9 +366,8 @@ struct LockScreenController::Impl {
         view->caption = makeView<CaptionView>([this] { onBiometricAction(); });
         view->field = makeView<PasswordField>([this] { submit(); });
         view->dismissPill = makeView<DismissPill>([this] { dismissBiometric(); });
-        view->power = makeView<PowerBar>(eventLoop, options.onPower);
+        view->power = makeView<PowerMenu>(options.onPower);
         view->assemble();
-        view->wallpaper->setZoomed(!options.startsAtDesktop);
         view->status->setCapsLock(input.capsLock());
         showTime();
         connectServices();
@@ -623,8 +573,11 @@ struct LockScreenController::Impl {
     // outermost first and what is near the middle last. After `since` seconds of it, when none of them fades any more,
     // another surface takes over in the middle of the movement.
     void arrive(double since) {
-        constexpr double kFrom = 1.22, kSettle = .5, kPush = .35, kWait = .03, kSweep = .04, kFade = .145;
-        constexpr double kCoverWait = .1, kCover = .17, pace = 2 * std::numbers::pi / kSettle;
+        constexpr double kFrom = 1.22, kSettle = .38, kPush = .35, kWait = .02, kSweep = .03, kFade = .11;
+        // What is of glass shows the wallpaper of the cover, but not the desktop behind that: black, for as long as the wallpaper
+        // lets it through. So it comes along with it.
+        constexpr double kGlassWait = .105, kGlass = .1;
+        constexpr double kCoverWait = .075, kCover = .13, pace = 2 * std::numbers::pi / kSettle;
         view->layoutIfNeeded();
         const double halfWidth = view->bounds().size.width / 2, halfHeight = view->bounds().size.height / 2;
         const auto delay = [&](const uiui::View &v) {
@@ -632,7 +585,6 @@ struct LockScreenController::Impl {
             return kWait + kSweep * (1 - std::min(out, 1.));
         };
         for (const auto &v : view->overlays()) {
-            if (v == view->vignette) continue;
             // These two have a way in of their own, and begin it elsewhere
             if ((v == view->lumenId || v == view->dismissPill) && v->alpha() <= 0) continue;
             const double late = delay(*v), way = pace * std::max(0., since - late), rest = 1 + (1 - kPush) * way;
@@ -648,9 +600,10 @@ struct LockScreenController::Impl {
         }
         for (const auto &[v, alpha] : std::exchange(veiled, {})) {
             const bool wall = v == view->wallpaper;
-            const double wait = wall ? kCoverWait : v == view->vignette ? kWait : delay(*v);
-            uiui::View::animate(wall ? kCover : kFade, wait,
-                                uiui::AnimationOptions(wall ? uiui::AnimationCurve::EaseInOut : uiui::AnimationCurve::EaseOut),
+            const bool glass = v == view->status || v == view->media || v == view->profile || v == view->field || v == view->power;
+            const double wait = wall ? kCoverWait : glass ? kGlassWait : delay(*v);
+            uiui::View::animate(wall ? kCover : glass ? kGlass : kFade, wait,
+                                uiui::AnimationOptions(wall || glass ? uiui::AnimationCurve::EaseInOut : uiui::AnimationCurve::EaseOut),
                                 [&] { v->setAlpha(alpha); });
         }
     }
@@ -660,7 +613,6 @@ struct LockScreenController::Impl {
         veiled.clear();
         uiui::View::performWithoutAnimation([this] {
             for (const auto &v : view->overlays()) v->removeFromSuperview();
-            view->wallpaper->setZoomed(true);
         });
         // Not just set: it may still be on its way there, if the screen went off
         uiui::View::animate(0, 0, {}, [this] { view->wallpaper->setAlpha(1); });
@@ -669,10 +621,10 @@ struct LockScreenController::Impl {
 
     // Only what the desktop does not have goes. The wallpaper stays where it is, for whoever takes over from here.
     void fadeControls() {
+        view->power->setOpen(false);
         const double duration = std::chrono::duration<double>(options.leaveDuration).count();
         const uiui::AnimationOptions liftOpts(uiui::AnimationCurve::EaseInOut, 1, false, false, false, true);
         uiui::View::animate(duration, 0, liftOpts, [this] {
-            view->vignette->setAlpha(0);
             view->clock->setAlpha(0);
             view->clock->setTransform(liftTransform(-22, 1.03));
             view->status->setAlpha(0);
@@ -754,6 +706,11 @@ struct LockScreenController::Impl {
 
     void handleKey(const uiui::wayland::KeyInput &key) {
         if (unlocked) return;
+        if (key.pressed && !isModifierKey(key.keysym) && view->power->isOpen()) {
+            view->power->setOpen(false);
+            // It closes the menu, and nothing else
+            if (key.keysym == XKB_KEY_Escape) return;
+        }
         const bool waited = biometricWaitingDismiss;
         noticeSleep();
         if (waited) {
@@ -770,7 +727,6 @@ struct LockScreenController::Impl {
             view->field->setCharacters(input.secret().characters());
             if (!input.secret().empty() && options.onEngaged) options.onEngaged();
         }
-        if (key.pressed && key.keysym == XKB_KEY_Escape) view->power->confirmation().cancel();
         view->status->setCapsLock(input.capsLock());
     }
 
@@ -855,10 +811,6 @@ std::shared_ptr<SilkWallpaperView> LockScreenController::becomeCurtain() {
     return impl_->becomeCurtain();
 }
 
-void LockScreenController::approach() {
-    impl_->view->wallpaper->zoomIn();
-}
-
 void LockScreenController::leave() {
     if (!impl_->unlocked) impl_->fadeControls();
 }
@@ -878,7 +830,6 @@ LockScreenController::State LockScreenController::state() const {
         .date = view.clock->date(),
         .time = view.clock->time(),
         .message = impl_->message,
-        .powerHint = view.power->hint(),
         .userName = impl_->options.userName,
         .lumenId = lumenIdPhaseName(view.lumenId->phase()),
         .dots = view.field->shownDots(),
@@ -888,6 +839,7 @@ LockScreenController::State LockScreenController::state() const {
         .media = view.media->isShown(),
         .coolingDown = impl_->cooldown.isActive(),
         .unlocked = impl_->unlocked,
+        .powerMenu = view.power->isOpen(),
         .failures = impl_->failures,
         .wallpapers = view.wallpaper->rasterizations(),
     };

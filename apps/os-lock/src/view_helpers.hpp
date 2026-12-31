@@ -12,34 +12,18 @@
 
 namespace os_lock {
 
-// The tones of the shell's panels (os_shell::core::tone): translucent, and without a hue. Black ink on light glass is never
-// opaque. What lies on the bare wallpaper has no glass to lighten the ground, and needs a little more of it.
-struct ShellPalette {
-    static uiui::Color grey(float white, float alpha) { return uiui::Color(white, white, white, alpha); }
+// White on the shaded wallpaper, light or dark, as on a phone: the shell's own tones (os_shell::core::tone) on dark glass.
+namespace ShellPalette {
+inline uiui::Color white(float alpha) { return uiui::Color(1, 1, 1, alpha); }
 
-    static uiui::Color inkPrimary(bool light) { return light ? grey(0, 0.70f) : grey(1, 1); }
-    static uiui::Color inkSecondary(bool light) { return light ? grey(0, 0.70f) : grey(1, 0.86f); }
-    static uiui::Color wallpaperPrimary(bool light) { return light ? grey(0, 0.80f) : grey(1, 1); }
-    static uiui::Color wallpaperSecondary(bool light) { return light ? grey(0, 0.80f) : grey(1, 0.86f); }
-    static uiui::Color faint(bool light) { return light ? grey(0, 0.08f) : grey(1, 0.06f); }
-    static uiui::Color pressed(bool light) { return light ? grey(0, 0.16f) : grey(1, 0.18f); }
-    // A filled button, and the sign on it
-    static uiui::Color solid(bool light) { return grey(light ? 0 : 1, 0.70f); }
-    static uiui::Color paper(bool light) { return light ? grey(0.96f, 1) : grey(0.07f, 1); }
-    static uiui::Color amber(bool light) {
-        return light ? uiui::Color(0.851f, 0.467f, 0.024f, 1.0f)
-                     : uiui::Color(1.0f, 0.624f, 0.039f, 1.0f);
-    }
-    static uiui::Color red(bool light) {
-        return light ? uiui::Color(0.863f, 0.149f, 0.149f, 1.0f)
-                     : uiui::Color(1.0f, 0.271f, 0.227f, 1.0f);
-    }
-};
+inline const uiui::Color primary = white(1), secondary = white(0.86f);
+inline const uiui::Color faint = white(0.06f), pressed = white(0.18f);
+// A filled button, and the sign on it
+inline const uiui::Color solid = white(0.70f), paper = uiui::Color(0.07f, 0.07f, 0.07f);
+inline const uiui::Color amber = uiui::Color(1.0f, 0.624f, 0.039f), red = uiui::Color(1.0f, 0.271f, 0.227f);
+} // namespace ShellPalette
 
-// One of these colors, following light and dark. It is a fixed color in each and never vibrant.
-uiui::Color ink(uiui::Color (*color)(bool light));
-
-std::shared_ptr<uiui::Label> makeLabel(double pointSize, uiui::FontWeight weight, uiui::Color (*color)(bool light),
+std::shared_ptr<uiui::Label> makeLabel(double pointSize, uiui::FontWeight weight, uiui::Color color,
                                        uiui::TextAlignment alignment = uiui::TextAlignment::Left);
 
 // A rounded view that knows whether the pointer is over it, and takes clicks of both buttons.

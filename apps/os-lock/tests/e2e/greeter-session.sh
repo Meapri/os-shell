@@ -214,7 +214,7 @@ else
     if grep -q '^greeter after' /tmp/out/probe.log; then
         echo "        $(grep '^greeter after' /tmp/out/probe.log)"
     fi
-    says "light=0 .*checking=0 .*media=0 .*unlocked=0 failures=0 dots=0 .*user=\[${EXPECTED_DISPLAY}\]" \
+    says "light=0 .*checking=0 .*media=0 .*unlocked=0 .*failures=0 dots=0 .*user=\[${EXPECTED_DISPLAY}\]" \
         "dark mode, empty field, no media, user=${EXPECTED_DISPLAY}"
     sleep 1; away; settle_minute 45; shot greeter-dark
     echo "        memory: $(awk '/^Rss|^Pss:|^Private_Dirty/ {printf "%s %.1f MB  ", $1, $2 / 1024}' /proc/$pid_probe/smaps_rollup)"
@@ -224,7 +224,7 @@ else
 
     # Wrong password: field shakes, error shown, cancel_session sent, greeter stays alive
     shakes "wrong password shakes the field"
-    says 'checking=0 .*unlocked=0 failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "shows error after wrong password"
+    says 'checking=0 .*unlocked=0 .*failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "shows error after wrong password"
     yes_ "mock greetd received cancel_session" 'grep -q "\"cancel_session\"" /tmp/out/greetd-events.jsonl'
     expect "os-lock stays alive after wrong password" "$(kill -0 $pid_probe 2>/dev/null && echo 1 || echo 0) == 1"
     expect "greeter Hyprland stays alive" "$(kill -0 $HPID 2>/dev/null && echo 1 || echo 0) == 1"

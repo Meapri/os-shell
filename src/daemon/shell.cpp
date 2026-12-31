@@ -313,7 +313,6 @@ void Shell::revealDesktop(bool prepareOnly) {
     if (!panels_) return;
     if (!revealPrepared_) {
         closeAllExcept({});
-        panels_->wallpaper.prepareUnlockReveal();
         panels_->taskbar.prepareUnlockReveal();
         revealPrepared_ = true;
     }
@@ -323,7 +322,6 @@ void Shell::revealDesktop(bool prepareOnly) {
     }
     if (revealFallback_) revealFallback_->stop();
     revealPrepared_ = false;
-    panels_->wallpaper.playUnlockReveal();
     panels_->taskbar.playUnlockReveal();
 }
 

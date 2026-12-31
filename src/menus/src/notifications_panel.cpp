@@ -1,6 +1,7 @@
 #include "os_shell/menus/notifications_panel.hpp"
 
 #include "kit.hpp"
+#include "os_shell/glass.hpp"
 #include "model.hpp"
 #include "panel_surface.hpp"
 
@@ -393,7 +394,7 @@ public:
             if (!cards_.empty() && y + card->height() > available()) break;
             if (stays) old.erase(found);
             else {
-                panel_->host().setGlassProfile(card->glass.sheet, wl::GlassProfile::Regular);
+                panel_->host().setGlassProfile(card->glass.sheet, kGlassProfile);
                 addSubview(card);
             }
             card->to = y;

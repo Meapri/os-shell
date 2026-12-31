@@ -7,7 +7,7 @@
 //       .auth = std::make_unique<PamAuthBackend>(), .onUnlocked = [&] { lock->unlock(); }});
 //   host->setKeyHandler([=](const wayland::KeyInput &key) { return controller->handleKey(key); });
 //
-// It follows the desktop's light or dark setting by itself, whatever the host's appearance is. At rest it
+// Its wallpaper follows the desktop's light or dark setting by itself, whatever the host's appearance is. At rest it
 // wakes up once a minute.
 #pragma once
 
@@ -18,7 +18,8 @@
 #include "os_services/system_control_service.hpp"
 #include "lumen_id_client.hpp"
 #include "pam_auth.hpp"
-#include "power_bar.hpp"
+#include "power_menu.hpp"
+#include "silk_wallpaper_view.hpp"
 
 #include <chrono>
 #include <functional>
@@ -30,8 +31,6 @@
 
 namespace os_lock {
 
-class SilkPrefetch;
-class SilkWallpaperView;
 
 // The services the lock screen needs, on the application's loop. The input method and sound are not among
 // them, so no helper process runs while the screen is locked.
@@ -66,8 +65,6 @@ struct LockScreenOptions {
     // The controls begin to fade: `leaveDuration` later comes onUnlocked.
     std::function<void()> onLeaving = {};
     std::chrono::milliseconds leaveDuration{300};
-    // The wallpaper starts as the desktop shows it, and `approach` moves closer to it
-    bool startsAtDesktop = false;
     // Default: SystemControlService
     std::function<void(PowerAction)> onPower = {};
     // Default: what the keyboard's LED says
@@ -78,6 +75,7 @@ struct LockScreenOptions {
     std::optional<bool> initialLight = {};
     // Optional pre-rendered silk wallpaper for the first frame; consumed and freed on first upload.
     std::shared_ptr<SilkPrefetch> silkPrefetch = {};
+    SilkShade silkShade = {};
     // Target UNIX username to resolve display name/avatar via getpwnam() instead of getuid() (e.g. under greetd).
     std::string user = {};
     // In greeter mode, MPRIS is disabled and hidden.
@@ -107,9 +105,7 @@ public:
     // another surface, and this one goes on for it. `veil` before: all but transparent until then.
     void arrive(double since);
     void veil(double alpha);
-    // The lock may open soon: the wallpaper moves to where the way out of the lock begins
-    void approach();
-    // Nothing but the wallpaper from now on, as the way out of the lock begins with it. Nobody sees this happen.
+    // Nothing but the wallpaper from now on. Nobody sees this happen.
     std::shared_ptr<SilkWallpaperView> becomeCurtain();
     // The controls fade away, on the screens where nobody typed. Nothing else happens.
     void leave();
@@ -118,9 +114,9 @@ public:
     bool handleKey(const uiui::wayland::KeyInput &key);
 
     struct State {
-        std::string date, time, message, powerHint, userName, lumenId;
+        std::string date, time, message, userName, lumenId;
         size_t dots = 0;
-        bool light = false, capsLock = false, checking = false, media = false, coolingDown = false, unlocked = false;
+        bool light = false, capsLock = false, checking = false, media = false, coolingDown = false, unlocked = false, powerMenu = false;
         int failures = 0; // in a row
         int wallpapers = 0; // times the silk was painted
     };

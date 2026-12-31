@@ -11,13 +11,9 @@
 
 namespace os_shell::core {
 
-// The painting as opaque BGRA8 rows of `stride` bytes. Exposed for tests.
-void renderSilk(std::span<uint8_t> bgra, int width, int height, int stride, bool light);
-
-// How close the lock screen is to the wallpaper, and how long the way back to the desktop takes. os-lock and the
-// shell each move their own copy of the picture, at the same time and with the same spring.
-inline constexpr double kLockZoom = 1.06;
-inline constexpr double kLockZoomSettle = 0.72;
+// The painting as opaque BGRA8 rows of `stride` bytes, for the lock screen and the tests. `shade`: how much of its light is
+// missing, 0 to 1. The desktop has none in its picture: liquid-glass-engine lays one over it.
+void renderSilk(std::span<uint8_t> bgra, int width, int height, int stride, bool light, float shade = 0);
 
 class WallpaperPanel final : public PanelInterface {
 public:
@@ -32,10 +28,6 @@ public:
     void setVisible(bool visible) override;
     bool isVisible() const override { return visible_; }
     void shutdown() override;
-    // The lock screen shows the same picture from a little closer. `prepare` takes that view while the lock still
-    // covers it, and `play` steps back to the desktop's.
-    void prepareUnlockReveal();
-    void playUnlockReveal();
 
     // The surface on an output, by connector name; the first one for an empty name
     uiui::LinuxHost *host(const std::string &output = {}) const;
@@ -43,7 +35,6 @@ public:
 private:
     ShellContext &context_;
     std::map<std::string, std::unique_ptr<uiui::LinuxHost>> hosts_;
-    std::map<std::string, std::weak_ptr<uiui::View>> pictures_;
     bool light_, visible_ = true;
 };
 

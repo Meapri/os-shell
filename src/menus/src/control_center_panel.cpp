@@ -2,6 +2,7 @@
 
 #include "audio_outputs.hpp"
 #include "kit.hpp"
+#include "os_shell/glass.hpp"
 #include "model.hpp"
 #include "panel_surface.hpp"
 
@@ -477,7 +478,7 @@ struct ControlCenterPanel::Impl {
         goneTimer_ = std::make_unique<wl::Timer>(context_.app.loop(), [this] { gone(); });
         clock_ = std::make_unique<wl::Timer>(context_.app.loop(), [this] { readPosition(); });
         auto &host = surface_->host();
-        host.setGlassProfile(glass_.sheet, wl::GlassProfile::Regular);
+        host.setGlassProfile(glass_.sheet, kGlassProfile);
         host.setAdaptiveAppearance(true);
         // The controls want real hovers, and the pointer on the screen is the compositor's
         host.windowScene()->setPlatformPointerHovers(true);

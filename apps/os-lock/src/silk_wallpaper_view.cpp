@@ -10,21 +10,22 @@
 
 namespace os_lock {
 
-void SilkPrefetch::start(int width, int height, bool light) {
+void SilkPrefetch::start(int width, int height, bool light, float shade) {
     clear();
     if (width <= 0 || height <= 0) return;
     width_ = width;
     height_ = height;
     light_ = light;
-    worker_ = std::thread([this, width, height, light] {
+    shade_ = shade;
+    worker_ = std::thread([this, width, height, light, shade] {
         pixels_.resize(size_t(width) * size_t(height) * 4);
-        os_shell::core::renderSilk(pixels_, width, height, width * 4, light);
+        os_shell::core::renderSilk(pixels_, width, height, width * 4, light, shade);
     });
 }
 
-bool SilkPrefetch::take(int width, int height, bool light, std::vector<uint8_t> &out) {
+bool SilkPrefetch::take(int width, int height, bool light, float shade, std::vector<uint8_t> &out) {
     join();
-    if (width == width_ && height == height_ && light == light_ && !pixels_.empty()) {
+    if (width == width_ && height == height_ && light == light_ && shade == shade_ && !pixels_.empty()) {
         out = std::move(pixels_);
         pixels_.clear();
         pixels_.shrink_to_fit();
@@ -54,8 +55,8 @@ bool isLight(const uiui::View &view) {
 // Paints when the renderer asks, instead of keeping 9 MB of pixels beside the ones on the GPU
 class SilkSource final : public ipr::ImageSource {
 public:
-    SilkSource(int width, int height, bool light, std::shared_ptr<SilkPrefetch> prefetch = {})
-        : width_(width), height_(height), light_(light), prefetch_(std::move(prefetch)) {}
+    SilkSource(int width, int height, bool light, float shade, std::shared_ptr<SilkPrefetch> prefetch = {})
+        : width_(width), height_(height), light_(light), shade_(shade), prefetch_(std::move(prefetch)) {}
 
     ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
     bool isOpaque() const override { return true; }
@@ -63,19 +64,20 @@ public:
         if (contentSize != pixelSize() || width < size_t(width_) || height < size_t(height_)) return false;
         if (auto prefetch = std::exchange(prefetch_, nullptr)) {
             if (width == size_t(width_) && height == size_t(height_) &&
-                prefetch->take(width_, height_, light_, pixels)) {
+                prefetch->take(width_, height_, light_, shade_, pixels)) {
                 return true;
             }
             prefetch->clear();
         }
         pixels.resize(width * height * 4);
-        os_shell::core::renderSilk(pixels, width_, height_, int(width * 4), light_);
+        os_shell::core::renderSilk(pixels, width_, height_, int(width * 4), light_, shade_);
         return true;
     }
 
 private:
     int width_, height_;
     bool light_;
+    float shade_;
     mutable std::shared_ptr<SilkPrefetch> prefetch_;
 };
 
@@ -90,35 +92,20 @@ void SilkWallpaperView::assemble() {
     addSubview(picture_);
 }
 
-void SilkWallpaperView::setZoomed(bool zoomed) {
-    const double scale = zoomed ? os_shell::core::kLockZoom : 1;
-    picture_->setTransform(ipr::Transform3D::scale(scale, scale));
-}
-
-void SilkWallpaperView::zoomIn() {
-    uiui::View::animateSpring(os_shell::core::kLockZoomSettle, 0, 0, 0, {}, [this] { setZoomed(true); });
-}
-
-void SilkWallpaperView::zoomOut() {
-    uiui::View::animateSpring(os_shell::core::kLockZoomSettle, 0, 0, 0, {}, [this] { setZoomed(false); });
-}
-
 void SilkWallpaperView::layoutSubviews() {
     const auto size = bounds().size;
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
     const int width = int(std::lround(size.width * scale)), height = int(std::lround(size.height * scale));
     const bool light = isLight(*this);
     if (width <= 0 || height <= 0) return;
-    // Not its frame: it may be zoomed
-    picture_->setBounds({0, 0, size.width, size.height});
-    picture_->setCenter({size.width / 2, size.height / 2});
+    picture_->setFrame({0, 0, size.width, size.height});
     if (width == width_ && height == height_ && light == light_) return;
     width_ = width;
     height_ = height;
     light_ = light;
     ++rasterizations_;
     picture_->setImage(uiui::Image::fromSource(
-        std::make_shared<SilkSource>(width, height, light, std::exchange(prefetch_, nullptr)), scale
+        std::make_shared<SilkSource>(width, height, light, shade_.of(light), std::exchange(prefetch_, nullptr)), scale
     ));
 }
 

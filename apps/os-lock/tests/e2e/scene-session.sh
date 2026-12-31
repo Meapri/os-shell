@@ -9,7 +9,7 @@ expect "the session is open" "$(locked) == 0"
 echo "lock"
 session "the compositor confirms ext-session-lock-v1" --mock-password secret --stats
 yes_ "and tells os-lock" 'grep -q "^locked after" $O/probe.log'; echo "        $(grep '^locked after' $O/probe.log), without a shader cache"
-says 'light=0 .*checking=0 .*unlocked=0 failures=0 dots=0' "dark, and empty"
+says 'light=0 .*checking=0 .*unlocked=0 .*failures=0 dots=0' "dark, and empty"
 sleep 1; away; settle_minute 45; shot locked-real-dark
 expect "the window is covered" "$([[ $(pixel 640 60) != "$desktop" ]]; echo $((!$?)))"
 still "locked"
@@ -29,8 +29,8 @@ expect "it stays, and so does the lock" "$(kill -0 $pid_probe && echo 1) == 1 &&
 
 echo "a wrong password"
 shakes "the field shakes"
-says 'checking=0 .*unlocked=0 failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "and says why"
-inject type 'wrong<Enter>'; says 'unlocked=0 failures=2' "again"; sleep .6; shot locked-real-error
+says 'checking=0 .*unlocked=0 .*failures=1 .*message=\[비밀번호가 올바르지 않습니다\]' "and says why"
+inject type 'wrong<Enter>'; says 'unlocked=0 .*failures=2' "again"; sleep .6; shot locked-real-error
 expect "still locked" "$(locked) == 1"
 
 echo "a monitor plugged in while locked"

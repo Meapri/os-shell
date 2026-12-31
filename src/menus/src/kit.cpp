@@ -1,7 +1,7 @@
 #include "kit.hpp"
 
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
-#include "UiUi/VisualEffects/GlassEffect.h"
+#include "os_shell/glass.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -160,9 +160,7 @@ void Glass::setFrame(ipr::Rect frame) const {
 }
 
 Glass makeGlass(double radius) {
-    Glass glass{std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular)),
-                std::make_shared<View>()};
-    glass.sheet->setContinuousCornerRadius(radius);
+    Glass glass{makeShellGlass(radius), std::make_shared<View>()};
     TraitCollection plain;
     plain.vibrancy = UserInterfaceVibrancy::None;
     plain.userInterfaceRenderingMode = UserInterfaceRenderingMode::Standard;

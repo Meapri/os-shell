@@ -1,4 +1,5 @@
 #include "os_shell/core/ui_helpers.hpp"
+#include "os_shell/glass.hpp"
 
 #include "Path/Path.h"
 #include "Scene/ImageContent.h"
@@ -87,7 +88,8 @@ Color ink(Color (*tone)(bool)) {
 
 // ---- Glass ----
 
-GlassCard::GlassCard(uiui::GlassEffectStyle style) : VisualEffectView(uiui::GlassEffect::effectWithStyle(style)) {
+GlassCard::GlassCard() : VisualEffectView(uiui::GlassEffect::effectWithStyle(kGlassStyle)) {
+    blurAll(*this);
     uiui::TraitCollection plain;
     plain.vibrancy = uiui::UserInterfaceVibrancy::None;
     plain.userInterfaceRenderingMode = uiui::UserInterfaceRenderingMode::Standard;
@@ -100,8 +102,8 @@ void GlassCard::layoutSubviews() {
     content_->setFrame(bounds());
 }
 
-std::shared_ptr<GlassCard> makeCompositorGlassCard(double radius, uiui::GlassEffectStyle style) {
-    auto card = std::make_shared<GlassCard>(style);
+std::shared_ptr<GlassCard> makeCompositorGlassCard(double radius) {
+    auto card = std::make_shared<GlassCard>();
     card->setContinuousCornerRadius(radius);
     card->contentView()->addSubview(card->content());
     return card;

@@ -1,4 +1,5 @@
 #include "panel_surface.hpp"
+#include "os_shell/glass.hpp"
 
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <sys/epoll.h>
@@ -74,8 +75,7 @@ bool PanelSurface::prepare(wayland::LayerConfig config, std::optional<int> left)
         root = std::make_shared<ViewController>();
         auto canvas = std::make_shared<View>();
         root->setView(canvas);
-        glass_ = std::make_shared<VisualEffectView>(GlassEffect::effectWithStyle(GlassEffectStyle::Regular));
-        glass_->setContinuousCornerRadius(kRadius);
+        glass_ = makeShellGlass(kRadius);
         glass_->setFrame({margin, margin, width, maxHeight});
         canvas->addSubview(glass_);
         sheet = place(glass_->contentView(), std::make_shared<View>(), {0, 0, width, maxHeight});
@@ -101,7 +101,7 @@ bool PanelSurface::prepare(wayland::LayerConfig config, std::optional<int> left)
         build();
         return root;
     });
-    host_->setGlassProfile(glass_, wayland::GlassProfile::Regular);
+    host_->setGlassProfile(glass_, kGlassProfile);
     host_->setAppearance(light_ ? UserInterfaceStyle::Light : UserInterfaceStyle::Dark);
     host_->setAdaptiveAppearance(true);
     host_->setKeyHandler([this](const auto &event) { return handleKey(event); });

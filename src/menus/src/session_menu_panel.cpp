@@ -1,6 +1,7 @@
 #include "os_shell/menus/session_menu_panel.hpp"
 
 #include "kit.hpp"
+#include "os_shell/glass.hpp"
 #include "panel_surface.hpp"
 
 #include <xkbcommon/xkbcommon.h>
@@ -171,7 +172,7 @@ struct SessionMenuPanel::Impl {
             config.keyboard = wl::KeyboardInteractivity::Exclusive;
             surface_ = std::make_unique<menus::PanelSurface>(context_, config, [this](View &root) { build(root); },
                                                              std::nullopt);
-            surface_->host().setGlassProfile(glass_.sheet, wl::GlassProfile::Regular);
+            surface_->host().setGlassProfile(glass_.sheet, kGlassProfile);
             surface_->host().setAdaptiveAppearance(true);
             // Let Wayland draw the cursor and UiUi arbitrate native hover regions.
             surface_->host().windowScene()->setDrawsPointer(false);

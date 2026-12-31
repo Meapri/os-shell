@@ -33,12 +33,12 @@ theme dark
 says 'light=0' "back to dark"
 sleep .6
 shot media-dark
-press power/off
+press power
 park
 sleep .6
-shot confirm
+shot menu
 inject type '<Esc>'
-says 'hint=\[\]' "Escape cancels confirmation"
+says 'menu=0' "Escape closes the menu"
 kill "$PLAYER"
 says 'media=0' "media stops"
 sleep .4
@@ -82,7 +82,7 @@ lock
 park
 shot avatar
 say probe controls .12
-at=$(recent probe | awk -F'|' '$1 == "control" && $2 == "power/off" {print $3, $4; exit}')
+at=$(recent probe | awk -F'|' '$1 == "control" && $2 == "power" {print $3, $4; exit}')
 inject move $at
 shot hover
 sleep 1.5

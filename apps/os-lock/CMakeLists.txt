@@ -44,7 +44,7 @@ add_library(os_lock_ui STATIC
     src/pam_auth.cpp
     src/password_field.cpp
     src/password_input.cpp
-    src/power_bar.cpp
+    src/power_menu.cpp
     src/secret.cpp
     src/silk_wallpaper_view.cpp
     src/stats_console.cpp

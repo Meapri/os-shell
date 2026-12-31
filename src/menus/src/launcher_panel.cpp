@@ -2,6 +2,7 @@
 
 #include "calculator.hpp"
 #include "kit.hpp"
+#include "os_shell/glass.hpp"
 #include "model.hpp"
 #include "panel_surface.hpp"
 
@@ -469,7 +470,7 @@ struct LauncherPanel::Impl {
             // The surface keeps a constant buffer. The one glass card and its input region follow the results.
             surface_ = std::make_unique<menus::PanelSurface>(context_, config, [this](View &root) { build(root); },
                                                              std::nullopt);
-            surface_->host().setGlassProfile(glass_.sheet, wl::GlassProfile::Regular);
+            surface_->host().setGlassProfile(glass_.sheet, kGlassProfile);
             surface_->host().setAdaptiveAppearance(true);
             // Let Wayland draw the cursor and UiUi arbitrate native hover regions.
             surface_->host().windowScene()->setDrawsPointer(false);

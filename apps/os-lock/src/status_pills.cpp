@@ -21,17 +21,17 @@ ipr::Rect column(double x, double width) {
 
 StatusPills::StatusPills() {
     setUserInteractionEnabled(false);
-    wifi_ = makeView<SymbolView>("wifi", 15, ink(ShellPalette::inkPrimary), uiui::ImageSymbolWeight::Semibold);
-    battery_ = makeView<SymbolView>("battery.100", 17, ink(ShellPalette::inkPrimary));
-    percent_ = makeLabel(13, uiui::FontWeight::Semibold, ShellPalette::inkPrimary);
-    capsIcon_ = makeView<SymbolView>("textformat", 14, ink(ShellPalette::amber), uiui::ImageSymbolWeight::Semibold);
+    wifi_ = makeView<SymbolView>("wifi", 15, ShellPalette::primary, uiui::ImageSymbolWeight::Semibold);
+    battery_ = makeView<SymbolView>("battery.100", 17, ShellPalette::primary);
+    percent_ = makeLabel(13, uiui::FontWeight::Semibold, ShellPalette::primary);
+    capsIcon_ = makeView<SymbolView>("textformat", 14, ShellPalette::amber, uiui::ImageSymbolWeight::Semibold);
     capsLabel_ = makeLabel(13, uiui::FontWeight::Semibold, ShellPalette::amber);
     capsLabel_->setText("Caps Lock");
     for (const auto &view : std::initializer_list<std::shared_ptr<uiui::View>>{wifi_, battery_, percent_}) {
         status_->contentView()->addSubview(view);
     }
     const auto tint = std::make_shared<uiui::View>();
-    tint->setBackgroundColor(ink([](bool light) { return light ? uiui::Color(1, 0.72f, 0.2f, 0.20f) : uiui::Color(1, 0.62f, 0.04f, 0.16f); }));
+    tint->setBackgroundColor(uiui::Color(1, 0.62f, 0.04f, 0.16f));
     tint->layer()->setCornerRadius(kHeight / 2);
     const double capsWidth = kPadding + kIcon + 6 + std::ceil(capsLabel_->intrinsicContentSize().width) + kPadding;
     tint->setFrame({0, 0, capsWidth, kHeight});

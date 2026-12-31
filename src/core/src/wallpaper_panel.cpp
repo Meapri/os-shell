@@ -76,7 +76,7 @@ template <class Work> void inStripes(int rows, bool parallel, const Work &work) 
 }
 
 void renderSilkRect(std::span<uint8_t> bgra, int fullWidth, int fullHeight, int x0, int y0, int width, int height,
-                    int stride, bool light) {
+                    int stride, bool light, float shade = 0) {
     if (fullWidth <= 0 || fullHeight <= 0 || width <= 0 || height <= 0 || x0 < 0 || y0 < 0 || x0 + width > fullWidth ||
         y0 + height > fullHeight || stride < width * 4 ||
         bgra.size() < size_t(stride) * size_t(height - 1) + size_t(width) * 4) return;
@@ -87,12 +87,13 @@ void renderSilkRect(std::span<uint8_t> bgra, int fullWidth, int fullHeight, int 
     const int firstX = x0 / step - 1, firstY = y0 / step - 1;
     const int columns = (x0 + width - 1) / step + 3 - firstX, rows = (y0 + height - 1) / step + 3 - firstY;
     const bool parallel = int64_t(width) * height >= 512 * 512;
+    const float seen = 1 - std::clamp(shade, 0.f, 1.f);
     std::vector<float> grid(size_t(columns) * size_t(rows));
     inStripes(rows, parallel, [&](int from, int to) {
         for (int j = from; j < to; ++j) {
             for (int i = 0; i < columns; ++i) {
                 grid[size_t(j) * size_t(columns) + size_t(i)] =
-                    greyAt(((firstX + i) * step + .5) / fullHeight, ((firstY + j) * step + .5) / fullHeight, light);
+                    seen * greyAt(((firstX + i) * step + .5) / fullHeight, ((firstY + j) * step + .5) / fullHeight, light);
             }
         }
     });
@@ -167,8 +168,6 @@ public:
         return view;
     }
 
-    const std::shared_ptr<uiui::ImageView> &picture() const { return picture_; }
-
 protected:
     void layoutSubviews() override {
         const auto bounds = this->bounds();
@@ -176,9 +175,7 @@ protected:
         const int width = int(std::lround(bounds.size.width * scale)), height = int(std::lround(bounds.size.height * scale));
         const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
         if (width <= 0 || height <= 0) return;
-        // Not its frame: it may be zoomed
-        picture_->setBounds({0, 0, bounds.size.width, bounds.size.height});
-        picture_->setCenter({bounds.size.width / 2, bounds.size.height / 2});
+        picture_->setFrame({0, 0, bounds.size.width, bounds.size.height});
         if (width == width_ && height == height_ && light == light_) return;
         width_ = width;
         height_ = height;
@@ -199,8 +196,8 @@ private:
 
 } // namespace
 
-void renderSilk(std::span<uint8_t> bgra, int width, int height, int stride, bool light) {
-    renderSilkRect(bgra, width, height, 0, 0, width, height, stride, light);
+void renderSilk(std::span<uint8_t> bgra, int width, int height, int stride, bool light, float shade) {
+    renderSilkRect(bgra, width, height, 0, 0, width, height, stride, light, shade);
 }
 
 // ---- Panel ----
@@ -218,9 +215,6 @@ void WallpaperPanel::syncOutputs() {
     std::erase_if(hosts_, [&](const auto &entry) {
         return std::ranges::find(outputs, entry.first, &uiui::wayland::OutputInfo::name) == outputs.end();
     });
-    std::erase_if(pictures_, [&](const auto &entry) {
-        return hosts_.find(entry.first) == hosts_.end();
-    });
     for (const auto &output : outputs) {
         auto &host = hosts_[output.name];
         if (!host) {
@@ -236,11 +230,9 @@ void WallpaperPanel::syncOutputs() {
                  .margins = {},
                  .keyboard = KeyboardInteractivity::None},
                 context_.makeBackend(),
-                [this, outputName = output.name] {
+                [] {
                     auto controller = std::make_shared<uiui::ViewController>();
-                    auto silk = SilkView::create();
-                    pictures_[outputName] = silk->picture();
-                    controller->setView(std::move(silk));
+                    controller->setView(SilkView::create());
                     return controller;
                 }
             );
@@ -265,24 +257,7 @@ void WallpaperPanel::setVisible(bool visible) {
 }
 
 void WallpaperPanel::shutdown() {
-    pictures_.clear();
     hosts_.clear();
-}
-
-void WallpaperPanel::prepareUnlockReveal() {
-    uiui::View::performWithoutAnimation([this] {
-        for (const auto &[name, weak] : pictures_) {
-            if (const auto picture = weak.lock()) picture->setTransform(ipr::Transform3D::scale(kLockZoom, kLockZoom));
-        }
-    });
-}
-
-void WallpaperPanel::playUnlockReveal() {
-    for (const auto &[name, weak] : pictures_) {
-        if (const auto picture = weak.lock()) {
-            uiui::View::animateSpring(kLockZoomSettle, 0, 0, 0, {}, [&] { picture->setTransform(ipr::Transform3D::identity); });
-        }
-    }
 }
 
 uiui::LinuxHost *WallpaperPanel::host(const std::string &output) const {

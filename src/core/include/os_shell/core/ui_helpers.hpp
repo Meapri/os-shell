@@ -48,12 +48,12 @@ inline constexpr double kPillShadowRadius = 3, kPillShadowOffset = 1;
 
 // ---- Glass ----
 
-// Untinted glass. Directly on a panel's transparent background, with nothing drawn below it, LinuxHost gives
+// Untinted glass, see os_shell/glass.hpp. Directly on a panel's transparent background, with nothing drawn below it, LinuxHost gives
 // it to lumen-glass and hides UiUi's own material in exactly those frames. Fade it with View::setAlpha: the
 // compositor fades with it and rebuilds no blur.
 class GlassCard final : public uiui::VisualEffectView {
 public:
-    explicit GlassCard(uiui::GlassEffectStyle style);
+    GlassCard();
     // Where everything on the glass goes. The backdrop belongs to the compositor, so UiUi's vibrancy would have
     // nothing to sample: in here it is off, and colors are drawn as they are.
     const std::shared_ptr<uiui::View> &content() const { return content_; }
@@ -64,9 +64,7 @@ protected:
 private:
     const std::shared_ptr<uiui::View> content_ = std::make_shared<uiui::View>();
 };
-std::shared_ptr<GlassCard> makeCompositorGlassCard(
-    double radius, uiui::GlassEffectStyle style = uiui::GlassEffectStyle::Regular
-);
+std::shared_ptr<GlassCard> makeCompositorGlassCard(double radius);
 
 // Lets PanelHoverRecognizer work in this panel. UiUi drops every hover of a scene that does not draw the
 // pointer itself (WindowScene::dispatchHover), and LinuxHost leaves that off. With the pointer locked UiUi

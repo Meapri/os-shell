@@ -1,4 +1,4 @@
-// The date, and under it the time in digits of glass.
+// The date, and under it the time in flat, translucent white.
 #pragma once
 
 #include "UiUi/Views/ImageView/ImageView.h"
@@ -17,7 +17,7 @@ struct ClockPicture {
     int width = 0, height = 0;
     std::vector<uint8_t> pixels;
 };
-ClockPicture renderClock(const std::string &time, double pointSize, double scale, bool light);
+ClockPicture renderClock(const std::string &time, double pointSize, double scale);
 
 class ClockView final : public uiui::View {
 public:
@@ -38,7 +38,6 @@ private:
     std::shared_ptr<uiui::ImageView> digits_ = std::make_shared<uiui::ImageView>();
     std::string time_, drawnTime_;
     double drawnScale_ = 0;
-    bool drawnLight_ = false;
 };
 
 } // namespace os_lock
