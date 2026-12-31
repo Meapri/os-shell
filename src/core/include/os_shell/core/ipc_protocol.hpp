@@ -38,6 +38,7 @@ inline constexpr IpcCommand kIpcCommands[] = {
     {"setSnapPreview", 1, 1, "<zone>"},
     {"peekBar", 0, 1, "[ms]"},
     {"revealDesktop", 0, 1, "[prepare]"},
+    {"concealDesktop"},
     {"toggleActiveFloat"},
     {"cycleWindowWidth"},
     {"parkActiveToBubble"},

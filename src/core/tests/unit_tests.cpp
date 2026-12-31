@@ -128,6 +128,7 @@ struct FakeShell {
                 .isPanelOpen = [this](PanelId id) { return open.contains(id); },
                 .peekBar = [this](std::chrono::milliseconds ms) { log.push_back("peek " + std::to_string(ms.count())); },
                 .revealDesktop = [this](bool prepare) { log.push_back(prepare ? "prepare reveal" : "reveal"); },
+                .concealDesktop = [this] { log.push_back("conceal"); },
             }
         );
         server = std::make_unique<IpcServer>(loop, [this](const auto &words) { return commands->run(words); });
@@ -186,6 +187,7 @@ TEST(ipc_every_command) {
     expect("peekBar", "peek 2000");
     expect("revealDesktop prepare", "prepare reveal");
     expect("revealDesktop", "reveal");
+    expect("concealDesktop", "conceal");
     expect("volumeUp", "osd speaker.wave.2.fill 45");
     expect("volumeUp", "osd speaker.wave.2.fill 50");
     expect("volumeDown", "osd speaker.wave.2.fill 45");

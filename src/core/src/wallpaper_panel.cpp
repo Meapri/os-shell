@@ -285,6 +285,14 @@ void WallpaperPanel::playUnlockReveal() {
     }
 }
 
+void WallpaperPanel::playLockConceal() {
+    for (const auto &[name, weak] : pictures_) {
+        if (const auto picture = weak.lock()) {
+            uiui::View::animateSpring(kLockZoomSettle, 0, 0, 0, {}, [&] { picture->setTransform(ipr::Transform3D::scale(kLockZoom, kLockZoom)); });
+        }
+    }
+}
+
 uiui::LinuxHost *WallpaperPanel::host(const std::string &output) const {
     const auto found = output.empty() ? hosts_.begin() : hosts_.find(output);
     return found == hosts_.end() ? nullptr : found->second.get();

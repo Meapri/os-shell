@@ -28,6 +28,7 @@ public:
         // The desktop comes up as the lock screen goes. With `prepare` it only gets ready, below the lock, so that
         // everything is mapped and drawn when the lock opens.
         std::function<void(bool prepare)> revealDesktop = {};
+        std::function<void()> concealDesktop = {};
     };
 
     // The services and actions are read when a command runs, so they may be filled in later. Both have to

@@ -32,6 +32,7 @@ using Clock = std::chrono::steady_clock;
 constexpr const char *kLogin[] = {"org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"};
 constexpr const char *kLocker = "/usr/local/bin/os-lock-boot", *kPlainLocker = "/usr/local/bin/os-lock";
 constexpr auto kLongestWait = 4500ms; // less than logind waits
+constexpr auto kMakingWay = 500ms;
 constexpr auto kFirstFrame = 200ms;   // the lock is on the screen, too, and not the desktop when it wakes up
 
 struct Instance {
@@ -104,7 +105,11 @@ void lockBeforeSleep(const char *locker) {
         std::fprintf(stderr, "os-lock-sleep: no Hyprland to lock\n");
         return;
     }
-    if (isLocked(*instance) == true) return;
+    if (isLocked(*instance) == true) {
+        // Perhaps only just now: Hyprland says so while the desktop still makes way for the lock screen
+        std::this_thread::sleep_for(kMakingWay);
+        return;
+    }
     startLocker(*instance, locker);
     while (isLocked(*instance) != true) {
         if (Clock::now() - began > kLongestWait) {

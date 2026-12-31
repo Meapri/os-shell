@@ -166,6 +166,7 @@ IpcReply ShellCommands::run(const std::vector<std::string> &words) {
         if (words.size() > 1 && words[1] != "prepare") return IpcReply::failure("usage: revealDesktop [prepare]");
         return call(hooks_.revealDesktop, "the desktop", words.size() > 1);
     }
+    if (name == "concealDesktop") return call(hooks_.concealDesktop, "the desktop");
 
     if (name == "volumeUp") return volume(kVolumeStep);
     if (name == "volumeDown") return volume(-kVolumeStep);

@@ -270,12 +270,18 @@ public:
 protected:
     void layoutSubviews() override {
         const auto size = bounds().size;
+        // Not their frames: the controls may be on their way in or out
+        const auto place = [&](uiui::View &view, const ipr::Rect &wanted) {
+            const auto box = snapped(wanted, *this);
+            view.setBounds({0, 0, box.size.width, box.size.height});
+            view.setCenter({box.origin.x + box.size.width / 2, box.origin.y + box.size.height / 2});
+        };
         const auto centered = [&](uiui::View &view, double y, double width, double height) {
-            view.setFrame(snapped({(size.width - width) / 2, y, width, height}, *this));
+            place(view, {(size.width - width) / 2, y, width, height});
         };
         wallpaper->setFrame({0, 0, size.width, size.height});
         vignette->setFrame({0, 0, size.width, size.height});
-        status->setFrame(snapped({size.width - 18 - 320, 16, 320, StatusPills::kHeight}, *this));
+        place(*status, {size.width - 18 - 320, 16, 320, StatusPills::kHeight});
 
         // Under the camera. Not its frame: it may be shaking.
         constexpr double kCanvas = LumenIdPill::kCanvas;
@@ -580,16 +586,46 @@ struct LockScreenController::Impl {
         options.biometric->startScan();
     }
 
+    static ipr::Transform3D liftTransform(double dy, double scale) {
+        auto t = ipr::Transform3D::scale(scale, scale);
+        t.m42 = dy;
+        return t;
+    }
+
+    // Unseen, but in their places: layout needs those without a transform.
+    void hideControls() {
+        uiui::View::performWithoutAnimation([this] {
+            for (const auto &v : view->overlays()) {
+                if (v == view->lumenId || v->alpha() <= 0) continue; // these come by themselves
+                hidden.push_back({v, v->alpha()});
+                v->setAlpha(0);
+            }
+        });
+    }
+
+    // Where the controls go when the lock opens is where they come from, the ones at the foot a little later. False when
+    // nothing was hidden.
+    bool showControls() {
+        for (const auto &[v, alpha] : hidden) {
+            const bool top = v == view->clock, corner = v == view->status;
+            const double wait = v == view->vignette || top || corner ? 0 : v == view->profile ? .03 : v == view->power ? .07 : .05;
+            uiui::View::animate(.24, wait, uiui::AnimationOptions(uiui::AnimationCurve::EaseOut), [&] {
+                if (v->alpha() <= 0) v->setAlpha(alpha);
+            });
+            if (v == view->vignette) continue;
+            uiui::View::performWithoutAnimation([&] {
+                v->setTransform(top ? liftTransform(-22, 1.03) : corner ? liftTransform(-10, 1) : liftTransform(-14, .97));
+            });
+            uiui::View::animateSpring(.45, 0, 0, wait, {}, [&] { v->setTransform(ipr::Transform3D::identity); });
+        }
+        return !std::exchange(hidden, {}).empty();
+    }
+
     // Only what the desktop does not have goes. The wallpaper stays where it is, for whoever takes over from here.
     void fadeControls() {
         const double duration = std::chrono::duration<double>(options.leaveDuration).count();
         const uiui::AnimationOptions liftOpts(uiui::AnimationCurve::EaseInOut, 1, false, false, false, true);
-        auto liftTransform = [](double dy, double scale) {
-            auto t = ipr::Transform3D::scale(scale, scale);
-            t.m42 = dy;
-            return t;
-        };
-        uiui::View::animate(duration, 0, liftOpts, [this, &liftTransform] {
+        uiui::View::animate(duration, 0, liftOpts, [this] {
             view->vignette->setAlpha(0);
             view->clock->setAlpha(0);
             view->clock->setTransform(liftTransform(-22, 1.03));
@@ -737,6 +773,11 @@ struct LockScreenController::Impl {
     MinuteClock clock;
     uiui::wayland::Timer cooldown, biometricRetractDelay, biometricFadeDelay, unlock;
     std::vector<std::function<void()>> connections;
+    struct Hidden {
+        std::shared_ptr<uiui::View> view;
+        double alpha;
+    };
+    std::vector<Hidden> hidden; // until `enter`
     std::string message;
     int failures = 0;
     bool unlocked = false;
@@ -756,8 +797,13 @@ LockScreenController::create(uiui::wayland::EventLoop &loop, LockScreenOptions o
     return controller;
 }
 
+void LockScreenController::arrive(double since) {
+    impl_->hideControls();
+    impl_->view->wallpaper->zoomIn(since);
+}
+
 void LockScreenController::enter() {
-    impl_->view->wallpaper->zoomIn();
+    if (!impl_->showControls()) impl_->view->wallpaper->zoomIn();
 }
 
 void LockScreenController::leave() {

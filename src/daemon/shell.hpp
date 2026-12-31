@@ -103,6 +103,8 @@ private:
     void openSettings();
     void setAppearance();
     void revealDesktop(bool prepareOnly = false);
+    void concealDesktop();
+    void revealLater();
     std::string status();
 
     const ShellOptions options_;

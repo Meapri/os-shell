@@ -17,7 +17,7 @@ Needs a finished build of `uiui-linux`; configuring stops while its archives are
 - Only the right password opens the session. If `os-lock` dies, the compositor keeps it locked; signals that would end it are ignored.
 - Exit status 0: unlocked, or another `os-lock` is running (`$XDG_RUNTIME_DIR/os-lock.lock`). 1: the session could not be locked, or the compositor ended the lock or the connection. 2: unknown arguments.
 - `--light`, `--dark`: instead of following the desktop.
-- `--before-sleep`: no face is looked for until the machine has slept. Who closes the lid would open the lock again.
+- `--before-sleep`: the lock covers the desktop at once, and no face is looked for until the machine has slept. Who closes the lid would open the lock again.
 - `--mock-password TEXT`, and with it `--stats`: for automated tests in a private compositor only. Everyone can read the password in the process list.
 - Do not start it on the desktop to try something. Use the preview, or the test below.
 
@@ -45,6 +45,16 @@ host->setKeyHandler([=](const wayland::KeyInput &key) { return controller->handl
 ```
 
 One controller per surface. It follows light and dark by itself, and calls `onUnlocked` `leaveDuration` (0.3 s) after the right password, also when its surface gets no frames. `onLeaving` comes at the start of that time, and `onEngaged` when somebody begins to type or a face is recognized.
+
+## Out of the desktop
+
+The way into the lock is the way out of it, backwards. Hyprland takes keys and clicks from the session with the request for the lock, but it draws the desktop until every monitor has a lock surface with a picture, and only then confirms the lock. `os-lock` uses that time and nothing after it: once `locked` came, no frame has anything of the desktop.
+
+1. The lock is requested at once, as ever, and the curtain hung over the desktop, all but transparent. Its first frame starts the rest.
+2. `concealDesktop`: the bar goes back to the middle of the screen, its middle first. The windows follow 0.07 s later as one picture, the ones behind first (`liquid-glass-engine`, `reveal.hpp`), and the curtain closes over whatever is left. The wallpaper comes 6 % closer.
+3. After 0.2 s the lock surfaces are shown. They go on with the wallpaper where the curtain has it, and once the lock is confirmed the clock and the controls come from where they go when it opens. `SystemControlService` and MPRIS start with step 2, while the curtain is still unseen: that takes some frames.
+
+There is none of it with `--before-sleep`, and none where the session was locked before (boot, or after a lock screen that died): `os-lock` asks Hyprland first, and takes no answer for a locked one. A curtain that is not drawn within 0.25 s is left out. The shell brings its bar back by itself 1.5 s later, behind the lock, in case another lock screen opens it.
 
 ## Into the desktop
 

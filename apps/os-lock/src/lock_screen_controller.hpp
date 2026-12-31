@@ -100,6 +100,9 @@ public:
     static std::shared_ptr<LockScreenController> create(uiui::wayland::EventLoop &loop, LockScreenOptions options);
     ~LockScreenController() override;
 
+    // Before the first frame, where the desktop has made way: takes over the wallpaper, which began to come closer `since`
+    // seconds ago, and keeps the controls for `enter`.
+    void arrive(double since);
     // The lock covers the desktop now
     void enter();
     // The controls fade away, on the screens where nobody typed. Nothing else happens.

@@ -4,6 +4,7 @@
 #include "os_shell/core/wallpaper_panel.hpp"
 
 #include <cmath>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -94,8 +95,12 @@ void SilkWallpaperView::setZoomed(bool zoomed) {
     picture_->setTransform(ipr::Transform3D::scale(scale, scale));
 }
 
-void SilkWallpaperView::zoomIn() {
-    uiui::View::animateSpring(os_shell::core::kLockZoomSettle, 0, 0, 0, {}, [this] { setZoomed(true); });
+void SilkWallpaperView::zoomIn(double since) {
+    // The same spring from where it is by now, at the speed it has there
+    const double pace = 2 * std::numbers::pi / os_shell::core::kLockZoomSettle, way = pace * since;
+    const double scale = os_shell::core::kLockZoom + (1 - os_shell::core::kLockZoom) * (1 + way) * std::exp(-way);
+    if (since > 0) uiui::View::performWithoutAnimation([&] { picture_->setTransform(ipr::Transform3D::scale(scale, scale)); });
+    uiui::View::animateSpring(os_shell::core::kLockZoomSettle, 0, pace * way / (1 + way), 0, {}, [this] { setZoomed(true); });
 }
 
 void SilkWallpaperView::zoomOut() {

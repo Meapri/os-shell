@@ -124,7 +124,8 @@ bool Shell::connect() {
                                    .reloadTheme = [this] { setAppearance(); },
                                    .isPanelOpen = [this](PanelId panel) { return isOpen(panel); },
                                    .peekBar = [this](auto duration) { panels_->taskbar.peek(duration); },
-                                   .revealDesktop = [this](bool prepareOnly) { revealDesktop(prepareOnly); }}
+                                   .revealDesktop = [this](bool prepareOnly) { revealDesktop(prepareOnly); },
+                                   .concealDesktop = [this] { concealDesktop(); }}
     );
     ipc_ = std::make_unique<core::IpcServer>(app_->loop(), [this](const std::vector<std::string> &words) {
         return words[0] == "status" ? core::IpcReply::success(status()) : commands_->run(words);
@@ -317,16 +318,31 @@ void Shell::revealDesktop(bool prepareOnly) {
         revealPrepared_ = true;
     }
     if (prepareOnly) {
-        // Whoever asked may be gone before the lock opens: the desktop does not stay without its bar
-        constexpr auto kLongest = std::chrono::milliseconds(1500);
-        if (!revealFallback_) revealFallback_ = std::make_unique<uiui::wayland::Timer>(app_->loop(), [this] { revealDesktop(); });
-        revealFallback_->start(kLongest);
+        revealLater();
         return;
     }
     if (revealFallback_) revealFallback_->stop();
     revealPrepared_ = false;
     panels_->wallpaper.playUnlockReveal();
     panels_->taskbar.playUnlockReveal();
+}
+
+// The session locks, and the desktop makes way for the lock screen.
+void Shell::concealDesktop() {
+    if (!panels_) return;
+    closeAllExcept({});
+    revealPrepared_ = false;
+    panels_->wallpaper.playLockConceal();
+    panels_->taskbar.playLockConceal();
+    // Behind the lock by then, where nobody sees it: another lock screen would open onto a desktop without its bar
+    revealLater();
+}
+
+// Whoever asked may be gone before the lock opens: the desktop does not stay without its bar
+void Shell::revealLater() {
+    constexpr auto kLongest = std::chrono::milliseconds(1500);
+    if (!revealFallback_) revealFallback_ = std::make_unique<uiui::wayland::Timer>(app_->loop(), [this] { revealDesktop(); });
+    revealFallback_->start(kLongest);
 }
 
 void Shell::openSettings() {

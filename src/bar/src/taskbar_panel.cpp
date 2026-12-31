@@ -1435,6 +1435,25 @@ struct TaskbarPanel::Impl {
         }
     }
 
+    // The same way back while the session locks, ahead of the windows: the middle goes first and the ends last.
+    // Nothing brings the bar back here, playUnlockReveal() does.
+    void playLockConceal() {
+        if (down || !enabled || !shown) {
+            return;
+        }
+        stayForUnlock();
+        hideTip();
+        hideTimer.stop();
+        View::animateSpring(kUnlockGrow, 0, kUnlockPush * 2 * std::numbers::pi / kUnlockGrow, 0, {}, [this] {
+            stage->setTransform(gathered());
+        });
+        for (const auto &arrival : arrivals()) {
+            View::animate(kUnlockFade, std::max(0., kUnlockSweep - arrival.delay), AnimationOptions(AnimationCurve::EaseInOut), [&] {
+                arrival.view->setAlpha(arrival.from);
+            });
+        }
+    }
+
     void shutdown() {
         if (std::exchange(down, true)) return;
         connections.clear();
@@ -1486,6 +1505,9 @@ void TaskbarPanel::prepareUnlockReveal() {
 }
 void TaskbarPanel::playUnlockReveal() {
     impl_->playUnlockReveal();
+}
+void TaskbarPanel::playLockConceal() {
+    impl_->playLockConceal();
 }
 void TaskbarPanel::openTrayMenu(const std::string &key) {
     peek(1000ms);
