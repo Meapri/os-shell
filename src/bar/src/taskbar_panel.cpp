@@ -33,7 +33,7 @@ constexpr double kAppRadius = 14;      // of the pill under an app, whose pictur
 constexpr double kTipHeight = 34, kTipPad = 16, kTipWidth = 320;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
-constexpr double kUnlockScale = .74, kUnlockGrow = .6, kUnlockWait = .05, kUnlockSweep = .06;
+constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .08, kUnlockSweep = .07, kUnlockFade = .14;
 
 std::tm localNow(long *nanoseconds = nullptr) {
     timespec now{};
@@ -1425,13 +1425,13 @@ struct TaskbarPanel::Impl {
             return;
         }
         stayForUnlock();
-        // Once the lock screen's picture has begun to clear. Fast at first and slower all the way, without a bounce: a
-        // spring that is let go at the speed of its own decay.
-        View::animateSpring(kUnlockGrow, 0, 2 * std::numbers::pi / kUnlockGrow, kUnlockWait, {}, [this] {
+        // Behind the open windows, which the compositor brings out on the same curve (reveal.hpp of liquid-glass-engine):
+        // soon at speed and then slower all the way, without a bounce.
+        View::animateSpring(kUnlockGrow, 0, kUnlockPush * 2 * std::numbers::pi / kUnlockGrow, kUnlockWait, {}, [this] {
             stage->setTransform(ipr::Transform3D::identity);
         });
         for (const auto &arrival : arrivals()) {
-            View::animate(0.1, kUnlockWait + arrival.delay, AnimationOptions(AnimationCurve::EaseOut), [&] { arrival.view->setAlpha(1); });
+            View::animate(kUnlockFade, kUnlockWait + arrival.delay, AnimationOptions(AnimationCurve::EaseOut), [&] { arrival.view->setAlpha(1); });
         }
     }
 
