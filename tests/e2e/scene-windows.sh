@@ -21,6 +21,6 @@ while read -r class min max close middle n total; do
     btn $class $max $middle; is "$class: maximize" "$(state $class | cut -d' ' -f5)" 1; btn $class $max $middle; is "$class: and back" "$(state $class)" "$b"
     btn $class $max $middle; b=$(state $class); btn $class $min $middle; icon $n $total; is "$class: comes back maximized" "$(state $class)" "$b"
     [ $class = os-settings ] && shot own; btn $class $close $middle; yes_ "$class: close" "[ -z \"\$(address $class)\" ]"
-done <<< "os-settings 104 68 32 38 6 6
+done <<< "os-settings 98 61 24 19 6 6
 $EDITOR_ 97 60 23 23 4 5"
 is "the compositor lives" "$(alive)" yes

@@ -56,7 +56,9 @@ ipr::Rect frameOf(const View &view);
 // An outline two points wide along the inside of `size`, to be tinted
 Picture outline(ipr::Size size, double radius, double displayScale);
 
+enum class WindowGlyph { Minimize, Maximize, Restore, Close };
 Picture symbol(std::string_view name, double size = 20);
+Picture windowGlyph(WindowGlyph kind, double displayScale = 1.5);
 Picture glasses(); // the one symbol the system's set lacks
 Picture brackets(); // around a face the camera has found
 } // namespace settings

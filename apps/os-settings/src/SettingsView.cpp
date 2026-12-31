@@ -13,7 +13,9 @@ using namespace uiui;
 
 namespace {
 // The page starts under one line, 66 high. Its name stands where the headings of the cards stand.
-constexpr double kSide = 212, kTop = 66, kTitle = kSide + 32, kButton = 32, kButtonGap = 4;
+// Window buttons match the exact Adwaita / GTK4 / Dolphin / titlebar.hpp metrics (24pt circle, 37pt pitch, 12pt margin, 38pt header).
+constexpr double kSide = 212, kTop = 66, kTitle = kSide + 32;
+constexpr double kWinButton = 24, kWinPitch = 37, kWinMargin = 12, kWinY = 7;
 
 // The empty part of the top moves the window.
 class TitleDrag final : public View {
@@ -114,26 +116,37 @@ void SettingsView::viewWillLayoutSubviews() {
 void SettingsView::layoutHeader() {
     const Theme t(model_.dark());
     const double width = view()->bounds().size.width;
-    // The buttons can be kept at the left, where they take the corner and the name of the window makes room
+    const double scale = std::max(1., traitCollection().displayScale);
+    // Match GTK4, Dolphin, and window-buttons.so exactly: 24pt circular buttons, 37pt pitch, 12pt from edge, centered in 38pt top strip.
     const bool left = model_.barPrefs().windowControlsCorner == "left";
-    const std::array<const char *, 3> symbols{
-        "minus", model_.windowMaximized() ? "square.on.square" : "square", "xmark"};
-    const double span = 3 * kButton + 2 * kButtonGap;
-    // The last sign, not its round ground, ends where the cards end
-    const double first = left ? 14 : width - 24 - span + 8;
-    const std::array<int, 3> places = left ? std::array{1, 2, 0} : std::array{0, 1, 2};
+    const std::array<WindowGlyph, 3> glyphs{
+        WindowGlyph::Minimize,
+        model_.windowMaximized() ? WindowGlyph::Restore : WindowGlyph::Maximize,
+        WindowGlyph::Close,
+    };
+    const Color fg = Color::withWhite(t.dark ? 1.f : 0.f);
+    const Color rest = fg.withAlphaComponent(0.10f);
+    const Color hover = fg.withAlphaComponent(0.15f);
+    const Color press = fg.withAlphaComponent(0.30f);
+    const auto centerX = [&](size_t i) {
+        // i: 0=minimize, 1=maximize, 2=close
+        const int fromClose = i == 2 ? 0 : i == 1 ? 1 : 2;
+        const double x = kWinMargin + kWinButton / 2 + fromClose * kWinPitch;
+        return left ? x : width - x;
+    };
     for (size_t i = 0; i < 3; ++i) {
         const auto &button = windowButtons_[i];
-        button->setFrame({first + places[i] * (kButton + kButtonGap), 22, kButton, kButton});
-        round(button, kButton / 2);
-        button->setContent("", type::label, t.ink, symbol(symbols[i], 13));
-        button->setFills(t.none(), t.fill, t.press);
+        button->setFrame({centerX(i) - kWinButton / 2, kWinY, kWinButton, kWinButton});
+        round(button, kWinButton / 2);
+        button->setContent("", type::label, t.ink, windowGlyph(glyphs[i], scale));
+        button->setFills(rest, hover, press);
     }
     name_->setFrame({24, 24, kSide - 48, type::side.line});
     name_->setTextAlignment(left ? TextAlignment::Right : TextAlignment::Left);
     name_->setTextColor(t.ink);
 
-    const double end = left ? width - 24 : first - 12;
+    const double block = kWinMargin + kWinButton + 2 * kWinPitch + 12;
+    const double end = left ? width - 24 : width - block;
     const std::string title = infoOf(current_).title, summary = page_->summary();
     const double w = textWidth(title, type::title), x = kTitle + w + 14;
     title_->setText(title);

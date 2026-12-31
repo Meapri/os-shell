@@ -69,6 +69,34 @@ Picture symbol(std::string_view name, double size) {
     return cache.emplace(key, image).first->second;
 }
 
+Picture windowGlyph(WindowGlyph kind, double displayScale) {
+    static std::map<std::pair<WindowGlyph, int>, Picture> cache;
+    const double scale = displayScale > 0 ? displayScale : 1.5;
+    const auto key = std::pair{kind, int(scale * 100 + .5)};
+    if (auto found = cache.find(key); found != cache.end()) return found->second;
+    std::string_view body;
+    switch (kind) {
+    case WindowGlyph::Minimize:
+        body = R"(<rect x="4" y="10" width="8" height="2" fill="#fff"/>)";
+        break;
+    case WindowGlyph::Maximize:
+        body = R"(<path d="M4 4h8v8H4zM6 6v4h4V6z" fill="#fff" fill-rule="evenodd"/>)";
+        break;
+    case WindowGlyph::Restore:
+        body = R"(<path d="M5 5h6v6H5zM7 7v2h2V7z" fill="#fff" fill-rule="evenodd"/>)";
+        break;
+    case WindowGlyph::Close:
+        body = R"svg(<defs><clipPath id="c"><rect x="4" y="4" width="8" height="8"/></clipPath></defs>)svg"
+               R"svg(<g clip-path="url(#c)" stroke="#fff" stroke-width="2"><line x1="3" y1="3" x2="13" y2="13"/><line x1="13" y1="3" x2="3" y2="13"/></g>)svg";
+        break;
+    }
+    const std::string svg = std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">)") +
+                            std::string(body) + "</svg>";
+    auto drawn = uiui::svgImage({reinterpret_cast<const uint8_t *>(svg.data()), svg.size()}, {16, 16}, scale);
+    if (drawn) drawn = drawn->withRenderingMode(uiui::ImageRenderingMode::AlwaysTemplate);
+    return cache.emplace(key, drawn).first->second;
+}
+
 Picture brackets() {
     static const Picture image = [] {
         constexpr std::string_view svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
