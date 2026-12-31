@@ -1,4 +1,5 @@
 #include "Options.h"
+#include "OwnTitleBar.h"
 #include "SettingsView.h"
 #include "SingleInstance.h"
 #include "UiUiLinux/IprVulkanSurfaceBackend.h"
@@ -75,7 +76,7 @@ int run(const Options &options) {
     config.title = "설정";
     config.size = {880, 600};
     config.minimumSize = {760, 480};
-    auto host = LinuxHost::createWindow(*app, config, std::make_unique<IprVulkanSurfaceBackend>(device), [&] {
+    auto host = LinuxHost::createWindow(*app, config, std::make_unique<OwnTitleBarOutput>(device), [&] {
         root = settings::SettingsView::create(model, section);
         return root;
     });

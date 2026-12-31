@@ -147,19 +147,15 @@ std::vector<AppGroup> groupApps(
         const std::string key = app ? app->id : "class:" + (name.empty() ? window.address : name);
         auto group = find(key);
         if (group == groups.end()) {
-            if (window.parked()) {
-                continue;
-            }
             groups.push_back({.key = key, .appId = app ? app->id : "",
                               .label = app ? app->name : name.empty() ? window.title : name, .pinned = false,
                               .windows = {}, .focusedWindow = {}, .primaryWindow = {}, .title = {}});
             best.emplace_back();
             group = std::prev(groups.end());
-        } else if (window.parked() && !group->pinned) {
-            continue;
         }
         group->windows.push_back(window.address);
-        const bool active = !activeWindow.empty() && window.address == activeWindow;
+        // A minimized window is never the one in use, even while Hyprland still says so: a click has to bring it back
+        const bool active = !window.parked() && !activeWindow.empty() && window.address == activeWindow;
         if (active) {
             group->focusedWindow = window.address;
         }

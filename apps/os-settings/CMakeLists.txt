@@ -22,11 +22,26 @@ target_include_directories(os-settings-core PUBLIC src)
 target_compile_options(os-settings-core PRIVATE -Wall -Wextra)
 target_link_libraries(os-settings-core PUBLIC OsShell::Services)
 
+# The window says itself that it draws its own title bar
+find_package(PkgConfig REQUIRED)
+pkg_get_variable(OS_SETTINGS_SCANNER wayland-scanner wayland_scanner)
+set(DECORATION_XML "${CMAKE_CURRENT_LIST_DIR}/../../protocols/kde-server-decoration.xml")
+set(DECORATION_DIR "${CMAKE_CURRENT_BINARY_DIR}/protocols")
+file(MAKE_DIRECTORY "${DECORATION_DIR}")
+add_custom_command(
+    OUTPUT "${DECORATION_DIR}/kde-server-decoration-client-protocol.h" "${DECORATION_DIR}/kde-server-decoration-protocol.c"
+    COMMAND ${OS_SETTINGS_SCANNER} client-header "${DECORATION_XML}" "${DECORATION_DIR}/kde-server-decoration-client-protocol.h"
+    COMMAND ${OS_SETTINGS_SCANNER} private-code "${DECORATION_XML}" "${DECORATION_DIR}/kde-server-decoration-protocol.c"
+    DEPENDS "${DECORATION_XML}" VERBATIM)
+
 add_executable(os-settings
+    "${DECORATION_DIR}/kde-server-decoration-client-protocol.h"
+    "${DECORATION_DIR}/kde-server-decoration-protocol.c"
     src/Cards.cpp
     src/Controls.cpp
     src/LineProcess.cpp
     src/Model.cpp
+    src/OwnTitleBar.cpp
     src/Pages.cpp
     src/SettingsView.cpp
     src/Sheets.cpp
@@ -34,6 +49,7 @@ add_executable(os-settings
     src/main.cpp
 )
 target_compile_options(os-settings PRIVATE -Wall -Wextra)
+target_include_directories(os-settings PRIVATE "${DECORATION_DIR}")
 target_link_libraries(os-settings PRIVATE os-settings-core OsShell::UiUiSdk OsShell::Headers)
 if(NOT OS_SHELL_USE_PREBUILT_SDK)
     # UiUi's own headers do not answer to these warnings.

@@ -405,6 +405,8 @@ void Model::setWindowControlsCorner(const std::string &corner) {
         windowsStatus = "앱에 창 버튼 위치를 알리지 못했어요: " + reasonOf(r);
         refreshSoon();
     });
+    // Titlebars drawn by the window-buttons plugin. Without it there is nobody to tell.
+    processes_.run({"hyprctl", "eval", "pcall(function() require('config.windowbuttons').sync() end)"}, [](const ProcessResult &) {});
 }
 
 bool Model::windowMaximized() const {

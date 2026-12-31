@@ -111,7 +111,7 @@ struct AppGroup {
 using AppLookup = std::function<std::optional<AppRef>(std::string_view windowClass)>;
 
 // One entry per app: the pins in their order, then the other running apps in the order they opened.
-// Windows on Agent Spaces stay off the bar. Parked ones only show up under a pin; the bubbles have them.
+// Windows on Agent Spaces stay off the bar. Minimized ones stay on it: a click brings them back.
 std::vector<AppGroup> groupApps(
     const std::vector<AppRef> &pinned,
     const std::vector<os_services::HyprWindow> &windows,

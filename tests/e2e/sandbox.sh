@@ -21,6 +21,8 @@ for tool in os-agentd os-ctl os-bridge-mcp hanul-ime hanul-ctl; do
     [ -x "$local_/bin/$tool" ] && binds+=(--ro-bind "$local_/bin/$tool" "$local_/bin/$tool"); done
 lock=${OS_LOCK:-$local_/bin/os-lock}; [ -x "$lock" ] && binds+=(--ro-bind "$lock" "$local_/bin/os-lock")
 [ -n "${VK_LAYERS:-}" ] && binds+=(--ro-bind "$VK_LAYERS" /tmp/layers --setenv VK_LAYER_PATH /tmp/layers)
+buttons=${WINDOW_BUTTONS:-$local_/lib/window-buttons.so}; [ -r "$buttons" ] && binds+=(--ro-bind "$buttons" "$local_/lib/window-buttons.so")
+xwayland=false; ! grep -q '^# xwayland$' "$here/$scene" || xwayland=true
 inner='
 mkdir -p ~/.local/state ~/.config/os-agent ~/.config/gtk-3.0
 cp -r /tmp/hypr ~/.config/hypr; chmod -R u+w ~/.config/hypr
@@ -28,7 +30,7 @@ cp -r /tmp/hypr ~/.config/hypr; chmod -R u+w ~/.config/hypr
 grep -q "bin/os-shell-ctl " ~/.config/hypr/config/inputs.lua || python3 -I /tmp/e2e/cutover.py ~/.config/hypr || exit 1
 cat >> ~/.config/hypr/hyprland.lua <<L
 hl.monitor({ output = "", mode = "1920x1200@60", position = "0x0", scale = 1.5 })
-hl.config({ xwayland = { enabled = false }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true, force_default_wallpaper = 0, enable_anr_dialog = false } })
+hl.config({ xwayland = { enabled = $XWAYLAND }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true, force_default_wallpaper = 0, enable_anr_dialog = false } })
 -- Hyprland tells hidden windows to stop drawing. Those of agents go on, so that the hub has something to show.
 hl.window_rule({ match = { workspace = "r[90-99]" }, render_unfocused = true })
 L
@@ -55,12 +57,12 @@ exec timeout "${LIMIT:-170}" bwrap --ro-bind / / --dev /dev --dev-bind /dev/dri/
   --tmpfs /run --tmpfs /tmp --tmpfs /home --dir "$HOME" --bind "$out" /tmp/out \
   --bind "$out/sys/backlight" /sys/class/backlight --bind "$out/sys/power_supply" /sys/class/power_supply \
   --ro-bind "$here" /tmp/e2e --ro-bind "$root/src/menus/tests/e2e" /tmp/menus-e2e --ro-bind "$root/src/agent/tests/e2e" /tmp/engine \
-  --ro-bind "$helpers" /tmp/bin --ro-bind "$HOME/.config/hypr" /tmp/hypr \
+  --ro-bind "$helpers" /tmp/bin --ro-bind "${HYPR_CONFIG:-$HOME/.config/hypr}" /tmp/hypr \
   --ro-bind "$plugin" "$local_/lib/lumen-glass.so" \
   --ro-bind "$shell" "$local_/bin/os-shell" --ro-bind "$ctl" "$local_/bin/os-shell-ctl" \
   --unshare-pid --unshare-ipc --unshare-net --die-with-parent --new-session --clearenv \
   --setenv PATH /tmp/fake/bin:/usr/bin:"$local_/bin" --setenv HOME "$HOME" --setenv USER "$USER" --setenv LANG ko_KR.UTF-8 --setenv TZ Asia/Seoul \
-  --setenv THEME "${THEME:-light}" --setenv AUTOHIDE "${AUTOHIDE:-false}" --setenv LANE "${LANE:-}" --setenv EDGE "${EDGE:-}" --setenv KEEP "${KEEP:-}" --setenv XDG_CURRENT_DESKTOP Hyprland \
+  --setenv THEME "${THEME:-light}" --setenv AUTOHIDE "${AUTOHIDE:-false}" --setenv LANE "${LANE:-}" --setenv EDGE "${EDGE:-}" --setenv KEEP "${KEEP:-}" --setenv XWAYLAND "$xwayland" --setenv XDG_CURRENT_DESKTOP Hyprland \
   --perms 0700 --dir /run/user/test --setenv XDG_RUNTIME_DIR /run/user/test \
   --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 "${binds[@]}" \
   --chdir "$HOME" dbus-run-session --config-file=/tmp/menus-e2e/bus.conf -- bash -c "$inner" bash "$scene"

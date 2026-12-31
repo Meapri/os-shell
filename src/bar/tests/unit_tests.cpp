@@ -177,9 +177,12 @@ TEST(windows_group_by_app) {
 TEST(parked_windows) {
     const std::vector<HyprWindow> windows{parked("p", "firefox"), parked("q", "kitty"), window("a", "firefox", 1, 7)};
     const auto groups = groupApps({{"firefox", "Firefox"}}, windows, "", lookup);
-    REQUIRE(groups.size() == 1); // kitty is a bubble only
+    REQUIRE(groups.size() == 2); // minimized apps stay in the bar, pinned or not
     CHECK_EQ(groups[0].windows.size(), 2u);
     CHECK_EQ(groups[0].primaryWindow, "a"); // the parked one only without others
+    CHECK_EQ(groups[1].primaryWindow, "q");
+    const auto stale = groupApps({}, windows, "q", lookup); // Hyprland may still call it the active one
+    CHECK(!stale[1].focused() && clickApp(stale[1], windows) == (AppClick{AppClick::Kind::Focus, "q"}));
 }
 
 TEST(clicking_an_app) {

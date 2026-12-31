@@ -3,11 +3,11 @@
 #
 # Each scene has its own sandbox (sandbox.sh); the live session is never involved. Scenes run side by side, except
 # `measure`, whose numbers need the machine for themselves. VK_LAYERS names a directory with the Khronos
-# validation layer, for `validate`. OS_SHELL, OS_SHELL_CTL, OS_LOCK, OS_SETTINGS and
-# LUMEN_GLASS test other files than the installed ones.
+# validation layer, for `validate`. OS_SHELL, OS_SHELL_CTL, OS_LOCK, OS_SETTINGS,
+# LUMEN_GLASS and WINDOW_BUTTONS test other files than the installed ones, HYPR_CONFIG another ~/.config/hypr.
 set -uo pipefail
 here=$(dirname "$(realpath "$0")"); out=$(realpath -m "$1"); shift
-[ $# -gt 0 ] || set -- bar popups system agent keys peek appear unlock validate pictures measure
+[ $# -gt 0 ] || set -- bar popups system agent keys peek appear windows titlebars unlock validate pictures measure
 for needed in bwrap grim kitty alacritty Hyprland jq notify-send; do command -v $needed > /dev/null || { echo "skipped: $needed is missing"; exit 77; }; done
 mkdir -p "$out"
 one() { bash "$here/sandbox.sh" "$out/$1" "scene-$1.sh" 2>&1 | grep -avE '^$|dbus-daemon|portal' > "$out/$1.txt"; }

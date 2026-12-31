@@ -78,6 +78,7 @@ ticker() { # a window that never stops changing. kitty and GTK stop when they ar
 address() { hyprctl -j clients | jq -r --arg c "$1" 'map(select(.class == $c))[0].address // ""'; }
 where() { hyprctl -j clients | jq -r --arg c "$1" 'map(select(.class == $c))[0].workspace.id // ""'; }
 box() { hyprctl -j clients | jq -r --arg c "$1" 'map(select(.class == $c))[0] | (.at + .size) | map(tostring) | join(" ")'; }
+outer() { local x y w h; read -r x y w h <<< "$(box $1)"; hyprctl decorations "address:$(address $1)" | grep -q Titlebar && { y=$((y - 38)); h=$((h + 38)); }; echo $x $y $w $h; } # with the titlebar of the window-buttons plugin
 to_space() { hyprctl dispatch "hl.dsp.window.move({ workspace = $2, follow = false, window = \"address:$(address "$1")\" })" > /dev/null; sleep .5; }
 put() { # CLASS X Y W H
     local w="window = \"address:$(address "$1")\""
