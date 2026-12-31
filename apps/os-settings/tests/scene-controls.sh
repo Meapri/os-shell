@@ -4,6 +4,10 @@ settings
 press "위치/좌측"; yes_ "bar position" '[ "$(cat $state/quickshell-bar-edge)" = left ] && grep -q "\"edge\":\"left\"" $state/quickshell-bar-prefs.json'
 press "자동 숨김"; yes_ "bar auto-hide" 'grep -q "\"autoHide\":false" $state/quickshell-bar-prefs.json'
 press section/windows 1; press "창 버튼 위치/왼쪽 위"; yes_ "window buttons" 'grep -q "\"windowControlsCorner\":\"left\"" $state/quickshell-bar-prefs.json && grep -q "\"windowControlsCorner\":\"left\"" $state/os-shell-prefs.json'
+yes_ "and those of GTK programs" 'grep -qx "gtk-decoration-layout=close,minimize,maximize:" ~/.config/gtk-3.0/settings.ini && grep -qx "gtk-decoration-layout=close,minimize,maximize:" ~/.config/gtk-4.0/settings.ini'
+called "gsettings set org.gnome.desktop.wm.preferences button-layout close,minimize,maximize:" "and of those that are running"; shot buttons-left
+press "창 버튼 위치/오른쪽 위"; called "gsettings set org.gnome.desktop.wm.preferences button-layout :minimize,maximize,close" "back to the right"
+yes_ "in the files too" 'grep -qx "gtk-decoration-layout=:minimize,maximize,close" ~/.config/gtk-3.0/settings.ini && grep -qx "gtk-decoration-layout=:minimize,maximize,close" ~/.config/gtk-4.0/settings.ini'; shot buttons-right
 press section/appearance 1; a=$(where "화면 밝기/0%"); b=$(where "화면 밝기/100%"); y=${a#* }; a=${a% *}; b=${b% *}; m=$(( a + (b - a) * 7 / 10 )); d=$(( (b - a) * 215 / 1000 )) # the way of the drag, a part of the track
 inject move $((m - 3)) $y move $m $y press left sleep 150 move $((m - d / 2)) $y move $((m - d)) $y sleep 300 release left & sleep .5; shot slider-dragged; wait $!; sleep .7
 yes_ "brightness follows the slider" 'grep -q "^brightnessctl -m -c backlight set" /tmp/fake/calls && (( $(cat /sys/class/backlight/fake/brightness) < 260 && $(cat /sys/class/backlight/fake/brightness) > 120 ))'

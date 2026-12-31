@@ -14,7 +14,6 @@
 #include "os_shell/core/shell_commands.hpp"
 #include "os_shell/core/snap_preview_panel.hpp"
 #include "os_shell/core/wallpaper_panel.hpp"
-#include "os_shell/core/window_corner_controls.hpp"
 #include "os_shell/menus/menus.hpp"
 #include "os_shell/shell_context.hpp"
 
@@ -62,7 +61,7 @@ private:
         explicit Panels(ShellContext &context);
         ~Panels();
         template <typename Visit> void each(Visit &&visit) {
-            visit(wallpaper), visit(taskbar), visit(osd), visit(bubbles), visit(corners), visit(snap), visit(start);
+            visit(wallpaper), visit(taskbar), visit(osd), visit(bubbles), visit(snap), visit(start);
             visit(launcher), visit(control), visit(toasts), visit(session), visit(quick), visit(hub), visit(ring);
             visit(overview);
         }
@@ -70,7 +69,6 @@ private:
         bar::TaskbarPanel taskbar;
         core::OsdPanel osd;
         core::EdgeBubblesPanel bubbles;
-        core::WindowCornerControlsPanel corners;
         core::SnapPreviewPanel snap;
         StartMenuPanel start;
         LauncherPanel launcher;

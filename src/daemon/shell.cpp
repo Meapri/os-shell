@@ -35,7 +35,7 @@ void complain(const char *what, const std::string &why) {
 } // namespace
 
 Shell::Panels::Panels(ShellContext &context)
-    : wallpaper(context), taskbar(context), osd(context), bubbles(context), corners(context), snap(context), start(context),
+    : wallpaper(context), taskbar(context), osd(context), bubbles(context), snap(context), start(context),
       launcher(context), control(context), toasts(context), session(context), quick(context), hub(context), ring(context),
       overview(context) {}
 
@@ -61,9 +61,6 @@ int Shell::run() {
     startServices();
     catcher_ = std::make_unique<ClickCatcher>(*app_, [this] { closeAllExcept({}); });
     panels_ = std::make_unique<Panels>(*context_);
-    // Every window floats on this desktop, and looking at the focused one once a second would never let the
-    // shell rest. Hyprland's drag code says when a drag is over: `setSnapPreview none` or `syncWindows`.
-    panels_->corners.setGeometryPolling(0);
     app_->setOutputsChangedHandler([this] {
         panels_->wallpaper.syncOutputs();
         catcher_->syncOutputs();
@@ -289,8 +286,6 @@ void Shell::reconcile() {
         panels_->toasts.setRightInset(open & bit(PanelId::ControlCenter) ? kControlCenterInset : 0);
     }
     if (changed && !(open & ~kFullScreen)) catcher_->disarm();
-    // They lie above the menus as well, and would show and answer through them
-    if (changed) panels_->corners.setVisible(!open);
 
     // A menu of the bar takes the keyboard as the popups do
     const bool barMenu = panels_->taskbar.isMenuOpen();
@@ -303,7 +298,6 @@ void Shell::reconcile() {
     if (const auto &reserved = panels_->taskbar.geometry().reserved; !same(reserved, state_.reserved)) {
         state_.reserved = reserved;
         services_->hypr.setReserved(reserved);
-        panels_->corners.setReserved(reserved);
         panels_->snap.setReserved(reserved);
     }
 }
@@ -378,7 +372,6 @@ std::string Shell::status() {
     add("barMenu", &p.taskbar.menuHost());
     add("osd", p.osd.host());
     add("bubbles", p.bubbles.host());
-    add("windowControls", p.corners.host());
     add("snapPreview", p.snap.host());
     add("startMenu", p.start.host());
     add("launcher", p.launcher.host());

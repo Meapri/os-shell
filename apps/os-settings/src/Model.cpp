@@ -1,4 +1,5 @@
 #include "Model.h"
+#include "WindowButtons.h"
 #include "os_services/paths.hpp"
 #include <sys/epoll.h>
 #include <sys/statvfs.h>
@@ -396,10 +397,24 @@ void Model::setWindowControlsCorner(const std::string &corner) {
     system.setBarPrefs(prefs);
     // The native shell reads its own file
     system.setPref("windowControlsCorner", corner);
+    // Other programs: the files for those that start later, the key for those that are running
+    const std::string layout = buttonLayout(corner);
+    windowsStatus = writeButtonLayout(paths::configDir(), layout) ? "" : "GTK 설정 파일을 바꾸지 못했어요";
+    processes_.run({"gsettings", "set", "org.gnome.desktop.wm.preferences", "button-layout", layout}, [this](const ProcessResult &r) {
+        if (r.ok()) return;
+        windowsStatus = "앱에 창 버튼 위치를 알리지 못했어요: " + reasonOf(r);
+        refreshSoon();
+    });
 }
 
 bool Model::windowMaximized() const {
     return std::ranges::any_of(hyprland.windows(), [](const HyprWindow &w) { return w.pid == getpid() && w.maximized; });
+}
+
+bool Model::minimizeWindow() {
+    const auto &windows = hyprland.windows();
+    const auto own = std::ranges::find_if(windows, [](const HyprWindow &w) { return w.pid == getpid(); });
+    return own != windows.end() && hyprland.parkToBubble(own->address);
 }
 
 std::string Model::displaySummary() const {

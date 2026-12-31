@@ -85,8 +85,9 @@ void SettingsView::viewDidLoad() {
 void SettingsView::attach(LinuxHost &host, Action close) {
     host_ = &host;
     close_ = std::move(close);
-    const std::array<Action, 3> actions{[this] { if (host_) host_->surface().minimize(); }, [this] { toggleMaximize(); },
-                                        [this] { if (close_) close_(); }};
+    // Hyprland does nothing with a window's own request to be minimized
+    const std::array<Action, 3> actions{[this] { if (!model_.minimizeWindow() && host_) host_->surface().minimize(); },
+                                        [this] { toggleMaximize(); }, [this] { if (close_) close_(); }};
     for (size_t i = 0; i < 3; ++i)
         windowButtons_[i]->setAction([action = actions[i]](const auto &) { action(); });
     refresh();

@@ -3,6 +3,7 @@
 #include "LumenIdScan.h"
 #include "Options.h"
 #include "SingleInstance.h"
+#include "WindowButtons.h"
 #include "os_services/paths.hpp"
 #include <poll.h>
 #include <sys/socket.h>
@@ -318,9 +319,28 @@ void readsLumenId() {
     CHECK(test.take(R"({"event":"matched","score":0.8349,"elapsedMs":412})"));
     CHECK(test.phase == Phase::Done && test.detail == "일치도 83% · 412 ms");
 }
+
+void movesWindowButtons() {
+    CHECK(buttonLayout("right") == ":minimize,maximize,close" && buttonLayout("left") == "close,minimize,maximize:");
+    CHECK(withButtonLayout("[Settings]\ngtk-theme-name=a\ngtk-decoration-layout=:\ngtk-xft-rgba=none\n", ":close") ==
+          "[Settings]\ngtk-theme-name=a\ngtk-decoration-layout=:close\ngtk-xft-rgba=none\n");
+    CHECK(withButtonLayout("[Settings]\n#gtk-decoration-layout=:\ngtk-decoration-layout-x=1", ":close") ==
+          "[Settings]\ngtk-decoration-layout=:close\n#gtk-decoration-layout=:\ngtk-decoration-layout-x=1\n");
+    CHECK(withButtonLayout("", ":close") == "[Settings]\ngtk-decoration-layout=:close\n");
+
+    TempDir dir;
+    const std::string gtk3 = dir.path + "/gtk-3.0/settings.ini", gtk4 = dir.path + "/gtk-4.0/settings.ini", real = dir.path + "/real.ini";
+    CHECK(os_services::writeFileAtomic(real, "[Settings]\ngtk-decoration-layout=:\n"));
+    std::filesystem::create_directories(dir.path + "/gtk-3.0");
+    std::filesystem::create_symlink(real, gtk3);
+    CHECK(writeButtonLayout(dir.path, buttonLayout("left")));
+    CHECK(os_services::readFile(real) == "[Settings]\ngtk-decoration-layout=close,minimize,maximize:\n");
+    CHECK(std::filesystem::is_symlink(gtk3) && os_services::readFile(gtk4) == os_services::readFile(real));
+}
 } // namespace
 
 int main() {
+    movesWindowButtons();
     parsesInputs();
     patchesInputs();
     writesInputs();

@@ -16,6 +16,7 @@ add_library(os-settings-core STATIC
     src/LumenIdScan.cpp
     src/Options.cpp
     src/SingleInstance.cpp
+    src/WindowButtons.cpp
 )
 target_include_directories(os-settings-core PUBLIC src)
 target_compile_options(os-settings-core PRIVATE -Wall -Wextra)

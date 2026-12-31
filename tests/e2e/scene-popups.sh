@@ -21,9 +21,8 @@ for pair in toggleStartMenu:startMenu toggleLauncher:launcher toggleControlCente
     toggleSessionMenu:sessionMenu "openOverview all:overview" "openSpatialRing 640 400:spatialRing" toggleAppDrawer:startMenu; do
     do_ ${pair%%:*}; sleep .1; is "${pair%%:*}" "$(open_)" "${pair##*:}"
 done
-do_ toggleAppDrawer; sleep .5; is "and none" "$(open_)$(st '[.surfaces | to_entries[] | select(.value.mapped) | .key] | join(" ")')" "wallpaper bar windowControls"
-do_ openSpatialRing 640 400; sleep .4; is "window controls give way" "$(st .surfaces.windowControls.mapped)" false; shot ring
-inject type '<Esc>'; sleep .5; is "and return" "$(open_)$(st .surfaces.windowControls.mapped)" true
+do_ toggleAppDrawer; sleep .5; is "and none" "$(open_)$(st '[.surfaces | to_entries[] | select(.value.mapped) | .key] | join(" ")')" "wallpaper bar"
+do_ openSpatialRing 640 400; sleep .4; shot ring; inject type '<Esc>'; sleep .5; is "Escape closes the ring" "$(open_)" ""
 
 echo " A click beside a popup"
 for panel in toggleStartMenu toggleControlCenter toggleLauncher toggleQuickAgent toggleAgentHub toggleSessionMenu; do
@@ -44,6 +43,11 @@ inject move 640 700 move 640 799; yes_ "the pointer at the edge brings it" '[ "$
 echo " Settings"
 do_ toggleControlCenter; sleep .3; do_ toggleSettings; yes_ "the real os-settings opens" '[ -n "$(address os-settings)" ]'; is "and the popup is gone" "$(open_)" ""
 sleep 1; is "it keeps its own size" "$(box os-settings | cut -d' ' -f3,4)" "880 600"; shot settings
+button() { local x y w h; read -r x y w h <<< "$(box os-settings)"; inject move $((x + w - $1 - 1)) $((y + 38)) move $((x + w - $1)) $((y + 38)) click; sleep .6; } # FROM THE RIGHT
+at=$(box os-settings); button 68; yes_ "its maximize button fills the room above the bar" '[ "$(box os-settings)" = "0 0 1280 744" ]' 'box os-settings'; shot settings-maximized
+button 68; yes_ "and gives the old box back" '[ "$(box os-settings)" = "$at" ]' 'box os-settings'
+button 104; yes_ "its minimize button parks it" '[ "$(hyprctl -j clients | jq -r ".[] | select(.class == \"os-settings\") | .workspace.name")" = special:bubble ]'
+do_ popLastBubble; yes_ "and it comes back to its place" '[[ $(where os-settings) == [1-5] && "$(box os-settings)" = "$at" ]]' 'box os-settings'
 do_ toggleSettings; yes_ "the same command closes it" '[ -z "$(address os-settings)" ]'
 sleep .4; is "no zombie is left" "$(ps -eo stat,comm | grep -c '^Z')" 0
 clean

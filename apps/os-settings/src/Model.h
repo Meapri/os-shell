@@ -90,6 +90,8 @@ class Model {
     std::string windowsStatus;
     // As Hyprland has it. It tells every window that it is maximized, so that none draws a frame.
     bool windowMaximized() const;
+    // Out of sight, where the taskbar finds it. False when the window is not known yet
+    bool minimizeWindow();
     void setLayout(const std::string &layout);
     void setSnap(bool on);
     void setResizeOnBorder(bool on);

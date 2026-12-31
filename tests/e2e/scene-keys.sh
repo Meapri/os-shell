@@ -18,14 +18,11 @@ combo 30; is "Super+A" "$(open_)" controlCenter; combo 57; is "Super+Space" "$(o
 combo 15; is "Super+Tab" "$(open_)" overview; combo 53; is "Super+/" "$(open_)" spatialRing; inject type '<Esc>'; sleep .5
 
 echo " Windows that move without Hyprland telling"
-grip() { # LABEL   the grip under the window's right corner reacts to the pointer
-    read -r x y w h <<< "$(box work)"; inject move 100 700; local a=$(frames windowControls); inject move $((x + w - 40)) $((y + 3)) move $((x + w - 41)) $((y + 4)); sleep .5
-    expect "$1: controls at $((x + w)),$y" $(( $(frames windowControls) > a )); shot "controls-$2"; inject move 100 700; sleep .6
-}
-grip "at rest" 1
 /tmp/bin/uiui-inject hold 125 1500 & sleep .15; /tmp/bin/uiui-inject move 500 300 press left move 520 310 sleep 40 move 560 330 sleep 40 move 640 380 sleep 60 release left; wait $!; sleep .4
-expect "Super and the pointer move it ($(box work))" $(( $(box work | cut -d' ' -f1) != 300 )); grip "after a drag" 2
-combo 105; sleep .8; is "Super+Left snaps it above the bar" "$(box work)" "0 0 640 744"; grip "after a snap" 3
+expect "Super and the pointer move it ($(box work))" $(( $(box work | cut -d' ' -f1) != 300 ))
+combo 105; sleep .8; is "Super+Left snaps it above the bar" "$(box work)" "0 0 640 744"; shot snapped
+combo 103; sleep .4; is "Super+Up: the quarter above" "$(box work)" "0 0 640 372"; combo 106; sleep .4; is "Super+Right: across" "$(box work)" "640 0 640 372"
+combo 108; sleep .4; is "Super+Down: the half again" "$(box work)" "640 0 640 744"; combo 105; sleep .4; is "and Super+Left" "$(box work)" "0 0 640 744"
 /tmp/bin/uiui-inject move 500 300 press left sleep 40 release left; sleep .3
 rest "with a floating window in focus" 4
 clean
