@@ -84,7 +84,13 @@ class Model {
     std::string codecTarget; // the profile being switched to
     void setBluetoothCodec(const BluetoothSound &sound, const BluetoothCodec &codec);
 
+    // ---- Sound ----
+    const os_services::AudioState &audio() const { return audio_; }
+    // What changes it
+    os_services::SystemControlService &sound() { return audioListener_ ? audioListener_->service : system; }
+
     // ---- Input ----
+    const os_services::ImeState &ime() const { return ime_; }
     bool imeKnown = false, imeActive = false, imeEnabled = false, imeRestarting = false;
     std::string imeStatus;
     void setImeEnabled(bool enabled);
@@ -159,6 +165,20 @@ class Model {
     void after(int milliseconds, std::function<void()> task) { local_.after(milliseconds, std::move(task)); }
 
     private:
+    // hanul-ctl and pactl each run for as long as somebody listens. Only the sections that show what they say do,
+    // so the two have a service of their own each, which goes again with the section.
+    struct Listener {
+        enum class To { Ime, Audio };
+        Listener(uiui::wayland::EventLoop &loop, To what);
+        os_services::SystemControlService service;
+        std::unique_ptr<uiui::wayland::EventLoop::Watch> watch;
+    };
+    bool needsIme() const { return section_ == Section::Keyboard || imeRestarting || !imeModeToRestore_.empty(); }
+    bool needsAudio() const { return section_ == Section::Sound; }
+    void listen();
+    void failed(const std::string &what);
+    void imeReported(const os_services::ImeState &next);
+    void readImeOnce();
     void ensureAgentStarted();
     void ensureInputsWatched();
     void enterAsync(Section section);
@@ -201,10 +221,14 @@ class Model {
     os_services::BrightnessState initialBrightness_;
     double glassTint_ = kDefaultGlassTint;
     os_services::BatteryState initialBattery_;
+    os_services::ImeState ime_;     // as last heard of
+    os_services::AudioState audio_;
+    std::unique_ptr<Listener> imeListener_, audioListener_;
     std::string initialDisplaySummary_;
     std::string lastDisplaySummary_;
     bool wasMaximized_ = false;
     std::optional<bool> wifiWasOn_;
+    bool scanAgain_ = false;
     // While the Bluetooth section is open
     os_services::ProcessRunner::Id cardEvents_ = 0;
     bool readingSound_ = false, readSoundAgain_ = false;
@@ -212,6 +236,7 @@ class Model {
     size_t codecSwitch_ = 0;
     bool agentWasOnline_ = false, imeBusy_ = false;
     std::string imeModeToRestore_;
+    size_t imeRestart_ = 0;
     std::set<std::string> chosenOptions_; // "snap", "resize": changed here, so kept over a reload
     std::string layoutToKeep_;
     std::chrono::steady_clock::time_point keepLayoutUntil_{};

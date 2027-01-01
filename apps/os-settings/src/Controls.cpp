@@ -177,32 +177,51 @@ Form::~Form() { stopIndicators(); }
 
 void Form::begin(const Theme &theme) {
     colors = theme;
-    cursor_ = 0;
+    for (auto &[parent, slot] : slots_) slot.used = 0;
+    order_.clear();
     targets.clear();
 }
 
 void Form::stopIndicators() {
-    for (auto &node : nodes_)
-        if (auto indicator = std::dynamic_pointer_cast<ActivityIndicatorView>(node)) indicator->stopAnimating();
+    for (auto &[parent, slot] : slots_)
+        for (auto &node : slot.nodes)
+            if (auto indicator = std::dynamic_pointer_cast<ActivityIndicatorView>(node)) indicator->stopAnimating();
 }
 
-void Form::trim() {
-    while (nodes_.size() > cursor_) {
-        auto &node = nodes_.back();
+void Form::trim(Slot &slot) {
+    while (slot.nodes.size() > slot.used) {
+        const auto node = slot.nodes.back();
+        slot.nodes.pop_back();
         if (auto indicator = std::dynamic_pointer_cast<ActivityIndicatorView>(node)) indicator->stopAnimating();
         node->removeFromSuperview();
-        nodes_.pop_back();
     }
 }
 
-void Form::finish() {
-    trim();
+void Form::finish(bool keepRest) {
+    if (!keepRest) {
+        for (auto &[parent, slot] : slots_) trim(slot);
+        std::erase_if(slots_, [](const auto &entry) { return entry.second.nodes.empty(); });
+    }
     drawFocus();
+}
+
+bool Form::isHeld() const {
+    for (const auto &[parent, slot] : slots_) {
+        for (const auto &node : slot.nodes) {
+            const auto control = std::dynamic_pointer_cast<Control>(node);
+            if (!control) continue;
+            if (control->isTracking()) return true;
+            // A press beside the thumb of a slider belongs to its recognizer alone
+            for (const auto &recognizer : control->gestureRecognizers())
+                if (std::dynamic_pointer_cast<TrackTap>(recognizer) && recognizer->numberOfTouches()) return true;
+        }
+    }
+    return false;
 }
 
 std::vector<std::shared_ptr<Control>> Form::stops() const {
     std::vector<std::shared_ptr<Control>> found;
-    for (const auto &node : nodes_)
+    for (const auto &node : order_)
         if (auto control = std::dynamic_pointer_cast<Control>(node); control && control->isEnabled())
             found.push_back(control);
     return found;

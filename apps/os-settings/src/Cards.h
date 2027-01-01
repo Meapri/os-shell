@@ -34,7 +34,12 @@ class Cards final : public uiui::CollectionViewDataSource {
     Node group(const std::string &title, ipr::Size box = {});
     Node row(const Row &row);
     void note(const std::string &text, Picture icon = {}); // between two cards
+    // Whether commit() would set rows anew rather than change what stands in them
+    bool movesRows() const;
     void commit();
+    // Leaves the list as it is until a later pass, with the boxes of both. What is being touched in a row would
+    // lose the finger when the rows are set anew.
+    void postpone();
 
     // Scrolls the row with this box into sight
     void reveal(const Node &box);

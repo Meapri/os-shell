@@ -27,14 +27,7 @@ int xioctl(int fd, unsigned long request, void *arg) {
     return r;
 }
 
-bool containsCaseInsensitive(const std::string &haystack, const char *needle) {
-    std::string lower;
-    lower.reserve(haystack.size());
-    for (char c : haystack) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return lower.find(needle) != std::string::npos;
-}
-
-std::optional<IrCameraInfo> probeDevice(const std::string &path) {
+std::optional<IrCameraInfo> probeDevice(const std::string &path, bool mayBeVirtual) {
     int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
 
@@ -45,7 +38,10 @@ std::optional<IrCameraInfo> probeDevice(const std::string &path) {
     }
 
     const uint32_t devCaps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
-    if (!(devCaps & V4L2_CAP_VIDEO_CAPTURE)) {
+    // Whoever may write to a loopback device could show it any face
+    const std::string_view driver(reinterpret_cast<const char *>(cap.driver), strnlen(reinterpret_cast<const char *>(cap.driver), sizeof(cap.driver)));
+    const bool isVirtual = driver.find("loopback") != driver.npos || driver == "vivid";
+    if (!(devCaps & V4L2_CAP_VIDEO_CAPTURE) || (isVirtual && !mayBeVirtual)) {
         ::close(fd);
         return std::nullopt;
     }
@@ -74,7 +70,7 @@ std::optional<IrCameraInfo> probeDevice(const std::string &path) {
 
     IrCameraInfo info;
     info.devicePath = path;
-    info.cardName = reinterpret_cast<const char *>(cap.card);
+    info.cardName.assign(reinterpret_cast<const char *>(cap.card), strnlen(reinterpret_cast<const char *>(cap.card), sizeof(cap.card)));
     info.width = width;
     info.height = height;
     info.isGreyscale = true;
@@ -85,9 +81,17 @@ constexpr float kToneCurve = 12.0f;
 
 } // namespace
 
+bool isIrCameraName(std::string_view name) {
+    const auto letter = [&](size_t at) { return at < name.size() && std::isalpha(static_cast<unsigned char>(name[at])); };
+    for (size_t at = 0; at + 2 <= name.size(); ++at) {
+        if ((name[at] | 32) == 'i' && (name[at + 1] | 32) == 'r' && !(at > 0 && letter(at - 1)) && !letter(at + 2)) return true;
+    }
+    return false;
+}
+
 std::optional<IrCameraInfo> discoverIrCamera(const std::string &preferredDevice) {
     if (!preferredDevice.empty()) {
-        if (auto info = probeDevice(preferredDevice)) return info;
+        if (auto info = probeDevice(preferredDevice, true)) return info;
     }
 
     std::vector<std::string> candidates;
@@ -105,9 +109,9 @@ std::optional<IrCameraInfo> discoverIrCamera(const std::string &preferredDevice)
 
     std::optional<IrCameraInfo> fallback;
     for (const auto &path : candidates) {
-        auto info = probeDevice(path);
+        auto info = probeDevice(path, false);
         if (!info) continue;
-        if (containsCaseInsensitive(info->cardName, "ir")) return info;
+        if (isIrCameraName(info->cardName)) return info;
         if (!fallback) fallback = std::move(info);
     }
     return fallback;
@@ -309,6 +313,12 @@ bool IrCamera::open(const std::string &devicePath, std::string *errorOut) {
         return false;
     }
 
+    if (fmt.fmt.pix.width == 0 || fmt.fmt.pix.height == 0) {
+        if (errorOut) *errorOut = "the camera reports an empty picture";
+        close();
+        return false;
+    }
+
     info_ = *discovered;
     info_.width = fmt.fmt.pix.width;
     info_.height = fmt.fmt.pix.height;
@@ -356,6 +366,7 @@ bool IrCamera::open(const std::string &devicePath, std::string *errorOut) {
         return false;
     }
     streaming_ = true;
+    lost_ = false;
     strobe_.reset();
     counters_ = {};
     return true;
@@ -397,6 +408,7 @@ std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::at
         const int pr = poll(&pfd, 1, std::max(1, sliceMs));
         if (pr < 0) {
             if (errno == EINTR) continue;
+            lost_ = true;
             return std::nullopt;
         }
         if (pr == 0) continue;
@@ -405,22 +417,28 @@ std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::at
         buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buf.memory = V4L2_MEMORY_MMAP;
         if (xioctl(fd_, VIDIOC_DQBUF, &buf) < 0) {
-            if (errno == EAGAIN) continue;
+            // Of a camera that is gone poll() reports an error at once, and would do so again and again
+            if (errno == EAGAIN && (pfd.revents & POLLIN)) continue;
+            lost_ = true;
             return std::nullopt;
         }
 
         IrFrame frame;
-        bool validSize = buf.index < buffers_.size() && buf.bytesused >= expectedBytes;
-        if (validSize) {
+        const bool valid = buf.index < buffers_.size() && !(buf.flags & V4L2_BUF_FLAG_ERROR) &&
+                           buf.bytesused >= expectedBytes && buffers_[buf.index].length >= expectedBytes;
+        if (valid) {
             analyzeAndNormalizeIrFrame(
                 static_cast<const uint8_t *>(buffers_[buf.index].data), info_.width, info_.height, frame
             );
         }
 
-        if (xioctl(fd_, VIDIOC_QBUF, &buf) < 0) return std::nullopt;
+        if (xioctl(fd_, VIDIOC_QBUF, &buf) < 0) {
+            lost_ = true;
+            return std::nullopt;
+        }
 
         ++counters_.frames;
-        if (!validSize) {
+        if (!valid) {
             ++counters_.broken;
             continue;
         }

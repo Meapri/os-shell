@@ -560,6 +560,7 @@ void Overlay::open(const std::string &output, double duration, std::function<voi
     }
     enter_ = std::move(enter);
     enterDuration_ = duration;
+    trimTries_ = 0;
     enterLooks_ = up ? kEnterLooks : 0;
     framesBefore_ = host_->surface().stats().presents;
     host_->show();
@@ -585,7 +586,8 @@ void Overlay::trimWhenSettled() {
         return;
     }
     if (host_->windowScene()->hasPendingUpdates() || !host_->surface().isMapped()) {
-        trimTimer_.start(std::chrono::milliseconds(80));
+        // While the output is off nothing settles, and asking again and again would only keep the machine awake
+        if (trimTries_++ < 50) trimTimer_.start(std::chrono::milliseconds(80));
         return;
     }
     if (auto *backend = dynamic_cast<wayland::IprVulkanSurfaceBackend *>(&host_->surface().output())) {
@@ -638,7 +640,8 @@ void Overlay::hide() {
 }
 
 wayland::OutputInfo outputInfo(const wayland::WaylandApp &app, const std::string &name) {
-    const auto outputs = app.outputs();
+    auto outputs = app.outputs();
+    std::erase_if(outputs, [](const auto &output) { return !isKnown(output); });
     const auto found = std::ranges::find(outputs, name, &wayland::OutputInfo::name);
     if (found != outputs.end()) {
         return *found;

@@ -17,6 +17,7 @@ namespace os_services {
 namespace {
 
 constexpr int kRequestTimeoutMs = 5000;
+constexpr int kRefreshRetries = 5, kRefreshRetryMs = 100;
 constexpr const char* kLayouts[] = {"scrolling", "dwindle", "monocle"};
 
 // Selective refresh bitmask (avoids redundant j/workspaces, j/monitors, j/getoption queries)
@@ -28,17 +29,22 @@ constexpr uint8_t kState = kClients | kWorkspaces | kMonitors;
 constexpr uint8_t kAll = kState | kLayout;
 
 // Per-instance refresh mask kept out of the public header to preserve ABI compatibility.
+struct HyprInternal {
+    uint8_t mask = 0;
+    int failures = 0; // refreshes in a row that came to nothing
+};
 std::mutex gHyprMutex;
-std::unordered_map<const HyprlandService*, uint8_t> gHyprMask;
+std::unordered_map<const HyprlandService*, HyprInternal> gHyprInternal;
 
-uint8_t& dirtyMask(const HyprlandService* self) {
+HyprInternal& hyprState(const HyprlandService* self) {
     const std::lock_guard lock(gHyprMutex);
-    return gHyprMask[self];
+    return gHyprInternal[self];
 }
+uint8_t& dirtyMask(const HyprlandService* self) { return hyprState(self).mask; }
 
 void dropHyprMask(const HyprlandService* self) {
     const std::lock_guard lock(gHyprMutex);
-    gHyprMask.erase(self);
+    gHyprInternal.erase(self);
 }
 
 int64_t nowMs() {
@@ -343,26 +349,24 @@ std::string HyprlandService::socketPath(const char* file) const {
 
 bool HyprlandService::start() {
     if (options_.signature.empty() || !events_.connect(socketPath(".socket2.sock"))) return false;
-    reconnectDelay_ = 250;
     request("j/status", [this](bool ok, const std::string& reply) {
         const auto json = ok ? Json::parse(reply) : std::nullopt;
         if (json && (*json)["configProvider"].isString()) lua_ = (*json)["configProvider"].string() == "lua";
     });
-    dirtyMask(this) = kAll;
+    hyprState(this) = {.mask = kAll, .failures = 0};
     refresh();
     return true;
 }
 
 // The shell normally dies with its compositor. A handful of attempts covers a socket that broke for
-// another reason, and then this stays quiet.
+// another reason, and then this stays quiet. Only a connection that delivered the state starts the count anew: one that
+// is accepted and closed again is no better than none.
 void HyprlandService::scheduleReconnect() {
     if (reconnectDelay_ > 8000) return;
     reactor_.cancel(reconnectTimer_);
     reconnectTimer_ = reactor_.after(reconnectDelay_, [this] {
-        const int delay = reconnectDelay_ * 2;
-        if (start()) return;
-        reconnectDelay_ = delay;
-        scheduleReconnect();
+        reconnectDelay_ *= 2;
+        if (!start()) scheduleReconnect();
     });
 }
 
@@ -520,7 +524,10 @@ void HyprlandService::refreshSoon() {
 }
 
 void HyprlandService::refresh() {
-    if (refreshing_) return;
+    if (refreshing_) {
+        dirty_ = true; // the answers under way may be older than what made this necessary
+        return;
+    }
     uint8_t mask = ready_ ? dirtyMask(this) : kAll;
     if (mask == 0) mask = kAll;
     dirtyMask(this) = 0;
@@ -546,20 +553,33 @@ void HyprlandService::refresh() {
             pending->ok = pending->ok && ok;
             if (--pending->left > 0) return;
             refreshing_ = false;
-            if (pending->ok) {
+            bool applied = pending->ok;
+            if (applied) {
                 if ((pending->mask & kLayout) != 0) {
                     if (const auto option = Json::parse(pending->replies[3]);
                         option && !(*option)["str"].string().empty())
                         layout_ = (*option)["str"].string();
                 }
-                applyState(pending->replies[0], pending->replies[1], pending->replies[2]);
+                applied = applyState(pending->replies[0], pending->replies[1], pending->replies[2]);
+            }
+            auto& state = hyprState(this);
+            if (applied) {
+                state.failures = 0;
+            } else {
+                // What could not be read is still to be read. No event may come to ask for it again.
+                state.mask |= pending->mask;
+                if (!refreshTimer_ && state.failures < kRefreshRetries)
+                    refreshTimer_ = reactor_.after(kRefreshRetryMs << state.failures++, [this] {
+                        refreshTimer_ = 0;
+                        refresh();
+                    });
             }
             if (dirty_) refreshSoon();
         });
     }
 }
 
-void HyprlandService::applyState(const std::string& clients, const std::string& workspaces,
+bool HyprlandService::applyState(const std::string& clients, const std::string& workspaces,
                                  const std::string& monitors) {
     const bool hasClients = !clients.empty();
     const bool hasWorkspaces = !workspaces.empty();
@@ -568,15 +588,15 @@ void HyprlandService::applyState(const std::string& clients, const std::string& 
     std::optional<Json> c, w, m;
     if (hasClients) {
         c = Json::parse(clients);
-        if (!c) return;
+        if (!c) return false;
     }
     if (hasWorkspaces) {
         w = Json::parse(workspaces);
-        if (!w) return;
+        if (!w) return false;
     }
     if (hasMonitors) {
         m = Json::parse(monitors);
-        if (!m) return;
+        if (!m) return false;
     }
 
     bool stateChanged = !ready_;
@@ -649,7 +669,9 @@ void HyprlandService::applyState(const std::string& clients, const std::string& 
     if (active_ != prevActive || focusedWorkspace_ != prevFocused) stateChanged = true;
 
     ready_ = true;
+    reconnectDelay_ = 250;
     if (stateChanged) changed.emit();
+    return true;
 }
 
 void HyprlandService::rebuildWorkspaces() {

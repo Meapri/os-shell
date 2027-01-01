@@ -110,6 +110,11 @@ ImagePtr convert(const uint8_t* source, int width, int height, int stride, uint3
 } // namespace
 
 struct ScreencopyService::Capture {
+    // A later capture may lie at the same address
+    const uint64_t serial = [] {
+        static uint64_t last = 0;
+        return ++last;
+    }();
     ScreencopyService* self;
     CaptureTarget target;
     Reply reply;
@@ -617,23 +622,21 @@ void ScreencopyService::frameFailed(Capture& c, const std::string& error, bool r
     c.dropFrame();
     if (retry && ++c.retries <= kRetriesMax) {
         // Mostly a size change that crossed our request
-        Capture* capture = &c;
-        reactor_.after(30 * c.retries, [this, capture] {
-            const bool alive = std::any_of(captures_.begin(), captures_.end(), [capture](const auto& x) { return x.get() == capture; });
-            if (alive && !capture->waiting) nextFrame(*capture);
+        reactor_.after(30 * c.retries, [this, serial = c.serial] {
+            const auto at = std::find_if(captures_.begin(), captures_.end(), [serial](const auto& x) { return x->serial == serial; });
+            if (at != captures_.end() && !(*at)->waiting) nextFrame(**at);
         });
         return;
     }
     // From the loop: this runs inside an event of an object that finish() destroys
-    Capture* capture = &c;
-    reactor_.post([this, capture, error] {
-        const bool alive = std::any_of(captures_.begin(), captures_.end(), [capture](const auto& x) { return x.get() == capture; });
-        if (!alive) return;
-        if (capture->live) {
+    reactor_.post([this, serial = c.serial, error] {
+        const auto at = std::find_if(captures_.begin(), captures_.end(), [serial](const auto& x) { return x->serial == serial; });
+        if (at == captures_.end()) return;
+        if ((*at)->live) {
             stopPreview();
             previewFailed.emit(error);
         } else {
-            finish(*capture, nullptr, error);
+            finish(**at, nullptr, error);
         }
     });
 }

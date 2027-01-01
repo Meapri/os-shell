@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace os_services {
 namespace {
@@ -12,6 +13,7 @@ namespace {
 constexpr const char* kName = "org.freedesktop.Notifications";
 constexpr const char* kPath = "/org/freedesktop/Notifications";
 constexpr int kImageMax = 4096;
+constexpr int kImageKept = 512; // on its shorter way to a toast; the history holds on to twenty of them
 constexpr size_t kTextMax = 64 * 1024;
 
 template <typename Clock>
@@ -19,6 +21,34 @@ int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 int64_t monotonicMs() { return nowMs<std::chrono::steady_clock>(); }
+
+// Halves, thirds and so on a picture that is much larger than any place for it, which is 64 MB at the most. Straight
+// alpha: what cannot be seen must not color what can.
+ImagePtr reduced(const RgbaImage& image) {
+    const int step = std::max(image.width, image.height) / kImageKept;
+    if (step < 2) return nullptr;
+    auto out = std::make_shared<RgbaImage>();
+    out->width = std::max(1, image.width / step);
+    out->height = std::max(1, image.height / step);
+    out->premultiplied = false;
+    out->pixels.resize(size_t(out->width) * size_t(out->height) * 4);
+    uint8_t* to = out->pixels.data();
+    for (int y = 0; y < out->height; y++) {
+        for (int x = 0; x < out->width; x++, to += 4) {
+            uint64_t sum[4] = {}, count = 0;
+            for (int row = y * step; row < std::min((y + 1) * step, image.height); row++) {
+                const uint8_t* in = image.pixels.data() + (size_t(row) * size_t(image.width) + size_t(x) * size_t(step)) * 4;
+                for (int column = x * step; column < std::min((x + 1) * step, image.width); column++, in += 4, count++) {
+                    for (int c = 0; c < 3; c++) sum[c] += uint64_t(in[c]) * in[3];
+                    sum[3] += in[3];
+                }
+            }
+            for (int c = 0; c < 3 && sum[3]; c++) to[c] = uint8_t((sum[c] + sum[3] / 2) / sum[3]);
+            to[3] = uint8_t((sum[3] + count / 2) / count);
+        }
+    }
+    return out;
+}
 
 // (iiibiiay): width, height, stride, alpha, bits per sample, channels, pixels
 ImagePtr readImage(sd_bus_message* m) {
@@ -56,6 +86,7 @@ ImagePtr readImage(sd_bus_message* m) {
             out[3] = alpha ? in[3] : 255;
         }
     }
+    if (ImagePtr smaller = reduced(*image)) return smaller;
     return image;
 }
 
@@ -75,6 +106,10 @@ const sd_bus_vtable NotificationService::kVtable[] = {
 
 bool NotificationService::start() {
     if (!bus_.openSession()) return false;
+    // The lists stay: they are this service's own, and the apps are told about them once there is a bus again
+    bus_.onLost([this] {
+        if (std::exchange(isServer_, false)) changed.emit();
+    }, [this] { return start(); });
     if (role_ == BusRole::ReadOnly) return true;
     sd_bus_add_object_vtable(bus_.get(), nullptr, kPath, kName, kVtable, this);
     const std::string rule = "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
@@ -98,18 +133,21 @@ std::string NotificationService::plainText(std::string_view markup) {
     static constexpr std::string_view kTags[] = {"b", "i", "u", "a", "img", "br", "p", "span"};
     static constexpr std::pair<std::string_view, std::string_view> kEntities[] = {
         {"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&#39;", "'"}, {"&nbsp;", " "}};
+    constexpr size_t kLongestTag = 4;
+    const size_t lastEnd = markup.rfind('>'); // behind it nothing is a tag, however often one seems to begin
     std::string out;
     for (size_t i = 0; i < markup.size();) {
         if (markup[i] == '<') {
             size_t at = i + 1;
             if (at < markup.size() && markup[at] == '/') at++;
-            const size_t nameEnd = markup.find_first_of(" />\t\n", at);
-            const size_t end = markup.find('>', at);
-            const std::string tag = nameEnd == markup.npos ? "" : toLowerAscii(markup.substr(at, nameEnd - at));
+            const auto name = markup.substr(std::min(at, markup.size()), kLongestTag + 1);
+            const size_t nameEnd = name.find_first_of(" />\t\n");
+            const std::string tag = nameEnd == name.npos ? "" : toLowerAscii(name.substr(0, nameEnd));
             // "a < b" and "<unknown>" are text
-            if (end != markup.npos && std::find(std::begin(kTags), std::end(kTags), tag) != std::end(kTags)) {
+            if (lastEnd != markup.npos && at <= lastEnd
+                && std::find(std::begin(kTags), std::end(kTags), tag) != std::end(kTags)) {
                 if (tag == "br") out += '\n';
-                i = end + 1;
+                i = markup.find('>', at) + 1;
                 continue;
             }
         } else if (markup[i] == '&') {

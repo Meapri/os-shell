@@ -38,10 +38,9 @@ constexpr std::array<const char *, EnrollGuide::kSteps> kPrompts = {
 
 // Share of blown-out pixels in the inner part of the face
 double glareOf(const IrFrame &frame, const DetectedFace &face) {
-    const int x0 = std::clamp(int(face.x + face.width * 0.15f), 0, int(frame.width));
-    const int x1 = std::clamp(int(face.x + face.width * 0.85f), 0, int(frame.width));
-    const int y0 = std::clamp(int(face.y + face.height * 0.15f), 0, int(frame.height));
-    const int y1 = std::clamp(int(face.y + face.height * 0.90f), 0, int(frame.height));
+    const auto within = [](float value, uint32_t limit) { return int(std::clamp(value, 0.0f, float(limit))); };
+    const int x0 = within(face.x + face.width * 0.15f, frame.width), x1 = within(face.x + face.width * 0.85f, frame.width);
+    const int y0 = within(face.y + face.height * 0.15f, frame.height), y1 = within(face.y + face.height * 0.90f, frame.height);
     if (x1 <= x0 || y1 <= y0) return 0.0;
     int blown = 0;
     for (int y = y0; y < y1; ++y) {

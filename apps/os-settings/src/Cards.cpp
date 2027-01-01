@@ -94,20 +94,28 @@ void Cards::note(const std::string &text, Picture icon) {
     if (!text.empty()) add(Kind::Note, {.title = text, .icon = std::move(icon)}, true);
 }
 
+bool Cards::movesRows() const {
+    return !std::ranges::equal(next_, shown_, [](const auto &a, const auto &b) {
+        return std::ranges::equal(a, b, [](const Item &x, const Item &y) { return x.key == y.key && x.kind == y.kind; });
+    });
+}
+
+void Cards::postpone() {
+    boxes_.merge(nextBoxes_); // the next pass fills in the same ones
+    nextBoxes_.clear();
+    next_.clear();
+}
+
 void Cards::commit() {
+    const bool same = !movesRows();
     boxes_.swap(nextBoxes_);
     nextBoxes_.clear();
     shown_.swap(next_);
     const auto &before = next_;
-    bool same = shown_.size() == before.size();
     std::vector<IndexPath> changed;
-    for (size_t s = 0; same && s < shown_.size(); ++s) {
-        same = shown_[s].size() == before[s].size();
-        for (size_t i = 0; same && i < shown_[s].size(); ++i) {
-            same = shown_[s][i].key == before[s][i].key && shown_[s][i].kind == before[s][i].kind;
-            if (same && !shown_[s][i].sameAs(before[s][i])) changed.push_back({s, i});
-        }
-    }
+    for (size_t s = 0; same && s < shown_.size(); ++s)
+        for (size_t i = 0; i < shown_[s].size(); ++i)
+            if (!shown_[s][i].sameAs(before[s][i])) changed.push_back({s, i});
     if (!same) {
         view_->reloadData();
     } else if (!changed.empty()) {

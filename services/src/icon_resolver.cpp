@@ -10,6 +10,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <unordered_map>
 
 namespace os_services {
@@ -19,6 +20,7 @@ constexpr size_t kImagesCached = 64;
 constexpr size_t kMaxCachedBytes = 8u << 20; // 8 MiB decoded RGBA cache budget
 constexpr size_t kMaxCachedPaths = 4096;
 constexpr int kMaxSize = 2048;
+constexpr uint64_t kMaxPngPixels = 40'000'000; // an 8K picture, 160 MB while it is scaled
 constexpr const char* kExtensions[] = {".svg", ".png"};
 
 struct SurfaceDeleter {
@@ -492,6 +494,8 @@ ImagePtr IconResolver::loadFirst(const std::vector<std::string>& icons, int size
 
 ImagePtr IconResolver::rasterizeFile(const std::string& path, int size, Alpha alpha) {
     if (size <= 0 || size > kMaxSize) return nullptr;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return nullptr; // a pipe or a device may never end
     if (path.ends_with(".svg") || path.ends_with(".svgz")) {
         // From the file and not from memory, so relative references inside it resolve
         GError* error = nullptr;
@@ -511,6 +515,13 @@ ImagePtr IconResolver::rasterizeFile(const std::string& path, int size, Alpha al
 ImagePtr IconResolver::rasterizeData(std::string_view data, int size, Alpha alpha) {
     if (size <= 0 || size > kMaxSize) return nullptr;
     if (data.starts_with("\x89PNG")) {
+        // A few hundred bytes can unpack to gigabytes. The size is the first thing in the file.
+        const auto number = [&data](size_t at) {
+            uint32_t value = 0;
+            for (size_t i = at; i < at + 4; i++) value = value << 8 | uint8_t(data[i]);
+            return uint64_t(value);
+        };
+        if (data.size() < 24 || number(16) * number(20) > kMaxPngPixels) return nullptr;
         const auto read = [](void* closure, unsigned char* out, unsigned int length) {
             auto& left = *static_cast<std::string_view*>(closure);
             if (left.size() < length) return CAIRO_STATUS_READ_ERROR;

@@ -160,7 +160,8 @@ private:
     void onEvent(std::string_view line);
     void refreshSoon();
     void refresh();
-    void applyState(const std::string& clients, const std::string& workspaces, const std::string& monitors);
+    // False when one of the answers makes no sense
+    bool applyState(const std::string& clients, const std::string& workspaces, const std::string& monitors);
     void rebuildWorkspaces();
     void notifySoon();
     void scheduleReconnect();

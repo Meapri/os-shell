@@ -71,9 +71,11 @@ int followEvents(int fd, const std::string &user, bool jsonOut, int silenceMs,
         return code;
     };
 
+    constexpr size_t kLongestLine = 1024 * 1024; // a picture is far smaller
     std::string buffer;
     auto lastHeard = std::chrono::steady_clock::now();
     while (true) {
+        if (buffer.size() > kLongestLine && buffer.find('\n') == std::string::npos) return cancel(1);
         for (size_t end; (end = buffer.find('\n')) != std::string::npos;) {
             const std::string line = buffer.substr(0, end);
             buffer.erase(0, end + 1);

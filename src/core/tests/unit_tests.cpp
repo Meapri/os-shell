@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/epoll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -359,6 +360,39 @@ TEST(ipc_socket) {
     IpcServer other(shell.loop, {});
     CHECK(!other.start(shell.tmp.path + "/file", &error));
     CHECK_EQ(shell.tmp.read("file"), "precious");
+}
+
+TEST(ipc_without_descriptors) {
+    FakeShell shell;
+    const std::string path = shell.server->path();
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::copy(path.begin(), path.end(), address.sun_path);
+    const int client = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    // No number left for the connection
+    rlimit before{};
+    getrlimit(RLIMIT_NOFILE, &before);
+    std::vector<int> taken;
+    for (int fd; (fd = open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0;) {
+        taken.push_back(fd);
+        if (taken.size() < 64) continue;
+        const rlimit tight{rlim_t(fd) + 1, before.rlim_max};
+        setrlimit(RLIMIT_NOFILE, &tight);
+        break;
+    }
+    CHECK(open("/dev/null", O_RDONLY | O_CLOEXEC) < 0 && errno == EMFILE);
+    CHECK(connect(client, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0);
+    for (int i = 0; i < 4; ++i) shell.loop.iterate(std::chrono::milliseconds(5));
+    // Turned away at once, and not a reason to spin
+    char byte;
+    CHECK(recv(client, &byte, 1, MSG_DONTWAIT) == 0);
+    const auto passes = shell.loop.stats().busyPasses;
+    shell.loop.iterate(std::chrono::milliseconds(100));
+    CHECK_EQ(shell.loop.stats().busyPasses, passes);
+    setrlimit(RLIMIT_NOFILE, &before);
+    for (const int fd : taken) close(fd);
+    close(client);
+    CHECK_EQ(shell.did("ping"), "pong");
 }
 
 TEST(ipc_latency) {

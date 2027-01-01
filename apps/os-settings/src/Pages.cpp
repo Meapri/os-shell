@@ -4,9 +4,12 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace settings {
 namespace {
+constexpr int kCatchUpMs = 50;
+
 std::string percentage(double fraction) { return std::to_string(std::lround(fraction * 100)) + "%"; }
 
 std::string number(double value, int places = 1) {
@@ -105,8 +108,26 @@ void Page::viewWillLayoutSubviews() {
         case Section::About: about(); break;
     }
     note(model_.failure, true);
+    // A service may add or take away a row at any time. Not from under a finger: the press would be lost.
+    if (form_.isHeld() && cards_->movesRows()) {
+        form_.finish(true);
+        cards_->postpone();
+        catchUp();
+        return;
+    }
     form_.finish();
     cards_->commit();
+}
+
+// Lays the page out again until nothing is held any more
+void Page::catchUp() {
+    if (std::exchange(catchingUp_, true)) return;
+    model_.after(kCatchUpMs, [weak = std::weak_ptr(std::static_pointer_cast<Page>(shared_from_this()))] {
+        const auto page = weak.lock();
+        if (!page) return;
+        page->catchingUp_ = false;
+        page->refresh();
+    });
 }
 
 std::string Page::summary() const {
@@ -124,13 +145,13 @@ std::string Page::summary() const {
             return !radio.powered ? "꺼짐" : count ? "기기 " + std::to_string(count) + "개 연결됨" : "켜짐";
         }
         case Section::Sound: {
-            const auto &audio = model_.system.audio();
+            const auto &audio = model_.audio();
             return !audio.available ? "" : audio.muted ? "음소거" : percentage(audio.volume);
         }
         case Section::Trackpad:
             return model_.inputs && model_.inputs->pointerSpeed ? number(*model_.inputs->pointerSpeed, 2) + "배" : "";
         case Section::Keyboard:
-            return !model_.system.ime().running ? "" : model_.system.ime().mode == "hangul" ? "한글" : "영문";
+            return !model_.ime().running ? "" : model_.ime().mode == "hangul" ? "한글" : "영문";
         case Section::LumenId: return !model_.lumenId.known ? "" : model_.lumenId.enabled ? "켜짐" : "꺼짐";
         case Section::Battery:
             return model_.battery().available ? std::to_string(model_.battery().percent) + "%" : "";
@@ -357,7 +378,7 @@ void Page::codecs(const std::string &device, const BluetoothSound &sound) {
 
 void Page::sound() {
     const auto &t = form_.colors;
-    const auto &audio = model_.system.audio();
+    const auto &audio = model_.audio();
     const char *missing = "연결된 장치를 찾지 못했어요";
     const auto figure = [&](const Node &box, double value) {
         const auto size = box->bounds().size;
@@ -370,11 +391,11 @@ void Page::sound() {
                             symbol("speaker.wave.2", 13.5), audio.available ? ipr::Size{w, 28} : ipr::Size{}});
     if (box) {
         form_.slider(box, {0, 0, w - 48, 28}, "출력 음량", audio.volume,
-                     [this](double value) { model_.system.setVolume(value); }, true, true, "speaker.fill",
+                     [this](double value) { model_.sound().setVolume(value); }, true, true, "speaker.fill",
                      "speaker.wave.3.fill");
         figure(box, audio.volume);
     }
-    switchRow("speaker.slash", "음소거", "출력 장치의 소리를 꺼요", audio.muted, [this](bool) { model_.system.toggleMute(); },
+    switchRow("speaker.slash", "음소거", "출력 장치의 소리를 꺼요", audio.muted, [this](bool) { model_.sound().toggleMute(); },
               audio.available);
 
     cards_->group("마이크");
@@ -383,7 +404,7 @@ void Page::sound() {
                        audio.microphoneAvailable ? ipr::Size{44, 18} : ipr::Size{}});
     if (box) figure(box, audio.microphoneVolume);
     switchRow("mic.slash.fill", "마이크 음소거", "모든 앱에서 소리 입력을 막아요", audio.microphoneMuted,
-              [this](bool) { model_.system.toggleMicrophoneMute(); }, audio.microphoneAvailable);
+              [this](bool) { model_.sound().toggleMicrophoneMute(); }, audio.microphoneAvailable);
 }
 
 // ---- Input ----
@@ -414,7 +435,7 @@ void Page::trackpad() {
 }
 
 void Page::keyboard() {
-    const auto &ime = model_.system.ime();
+    const auto &ime = model_.ime();
     const auto config = model_.inputs.value_or(InputsConfig{});
     cards_->group("한울 입력기");
     buttonRow({.title = !ime.running ? "실행되지 않았어요" : ime.mode == "hangul" ? "한글 입력 중" : "영문 입력 중",

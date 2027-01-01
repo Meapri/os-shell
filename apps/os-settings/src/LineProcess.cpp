@@ -6,11 +6,12 @@
 #include <sys/pidfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
 namespace {
-constexpr size_t kLongestLine = 1 << 20;
+constexpr size_t kLongestLine = 1 << 20, kLongestError = 2048;
 
 void closeFd(int &fd) {
     if (fd >= 0) ::close(fd);
@@ -61,6 +62,7 @@ LineProcess::LineProcess(uiui::wayland::EventLoop &loop, const std::vector<std::
     fcntl(out_, F_SETFL, O_NONBLOCK);
     fcntl(err_, F_SETFL, O_NONBLOCK);
     outWatch_ = loop_.watch(out_, EPOLLIN, [this](uint32_t) { read(); });
+    errWatch_ = loop_.watch(err_, EPOLLIN, [this](uint32_t) { readErrors(); });
     exitWatch_ = loop_.watch(pidfd_, EPOLLIN, [this](uint32_t) { reap(); });
 }
 
@@ -79,6 +81,7 @@ void LineProcess::hangUp() {
     onLine_ = {};
     onExit_ = {};
     outWatch_.reset();
+    errWatch_.reset();
     closeFd(out_);
     closeFd(err_);
     // While pkexec still asks for the password it runs as this user, and only a signal ends it
@@ -100,11 +103,29 @@ void LineProcess::read() {
         pending_.append(buffer, size_t(size));
         size_t start = 0;
         for (size_t end; (end = pending_.find('\n', start)) != std::string::npos; start = end + 1) {
-            if (end > start && onLine_) onLine_(std::string_view(pending_).substr(start, end - start));
+            // A copy, since the line may be what makes its reader hang up
+            if (const auto onLine = onLine_; onLine && end > start)
+                onLine(std::string_view(pending_).substr(start, end - start));
             if (!*alive) return;
         }
         pending_.erase(0, start);
         if (pending_.size() > kLongestLine) pending_.clear();
+    }
+}
+
+// Read all the time, or a program that complains a lot would wait for room in the pipe. Only the beginning is kept.
+void LineProcess::readErrors() {
+    char buffer[2048];
+    while (err_ >= 0) {
+        const ssize_t size = ::read(err_, buffer, sizeof(buffer));
+        if (size < 0 && errno == EINTR) continue;
+        if (size < 0 && errno == EAGAIN) return;
+        if (size <= 0) {
+            errWatch_.reset();
+            closeFd(err_);
+            return;
+        }
+        errors_.append(buffer, std::min(size_t(size), kLongestError - std::min(errors_.size(), kLongestError)));
     }
 }
 
@@ -114,12 +135,10 @@ void LineProcess::reap() {
     const auto alive = alive_;
     read(); // what is still in the pipe
     if (!*alive) return;
-    std::string errors;
-    char buffer[2048];
-    if (err_ >= 0) {
-        if (const ssize_t size = ::read(err_, buffer, sizeof(buffer)); size > 0) errors.assign(buffer, size_t(size));
-    }
+    readErrors();
+    const auto errors = std::move(errors_);
     outWatch_.reset();
+    errWatch_.reset();
     closeFd(out_);
     closeFd(err_);
     closeFd(pidfd_);

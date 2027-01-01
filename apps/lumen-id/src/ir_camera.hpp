@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lumen_id {
@@ -35,8 +36,11 @@ struct IrFrame {
 };
 
 // Inspects /dev/video* and finds the best IR camera (GREY format, preferring "IR" in card name).
-// If preferredDevice is non-empty and valid, returns it.
+// If preferredDevice is non-empty and valid, returns it. Virtual cameras are only taken when preferred by name.
 std::optional<IrCameraInfo> discoverIrCamera(const std::string &preferredDevice = {});
+
+// "IR" as a word of its own: "HP IR Camera", but not "Virtual Camera".
+bool isIrCameraName(std::string_view name);
 
 // Pure image analysis helper (exposed for unit tests).
 void analyzeAndNormalizeIrFrame(const uint8_t *raw, uint32_t width, uint32_t height, IrFrame &out);
@@ -71,6 +75,8 @@ public:
     bool open(const std::string &devicePath, std::string *errorOut = nullptr);
     void close();
     bool isOpen() const { return fd_ >= 0; }
+    // It was unplugged, or failed: no frame will ever come again
+    bool isLost() const { return lost_; }
 
     const IrCameraInfo &info() const { return info_; }
 
@@ -78,7 +84,7 @@ public:
     struct Counters {
         int frames = 0;
         int usable = 0;
-        int broken = 0; // short transfers
+        int broken = 0; // short or damaged transfers
     };
     const Counters &counters() const { return counters_; }
 
@@ -93,7 +99,7 @@ private:
     };
 
     int fd_ = -1;
-    bool streaming_ = false;
+    bool streaming_ = false, lost_ = false;
     IrCameraInfo info_;
     std::vector<MmapBuffer> buffers_;
     StrobeFilter strobe_;

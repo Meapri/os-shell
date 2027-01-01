@@ -11,6 +11,7 @@
 #include "UiUi/Views/Slider/Slider.h"
 #include "UiUi/Views/Switch/Switch.h"
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -68,25 +69,31 @@ class Form {
     public:
     ~Form();
     void begin(const Theme &theme);
-    void finish();
+    // What was not placed again goes, unless a change of the rows is being put off: then it is still on the screen.
+    void finish(bool keepRest = false);
+    // Whether a control is being pressed or dragged
+    bool isHeld() const;
     void stopIndicators();
 
-    // Layout calls are in reading order. If a row changes type, rebuild just the affected tail.
+    // Layout calls are in reading order. Every parent keeps its own controls, so a row that comes or goes never
+    // takes those of another row with it. If a row changes type, just its own tail is rebuilt.
     template <class T = View> std::shared_ptr<T> place(const Node &parent, ipr::Rect frame) {
+        auto &slot = slots_[parent];
         std::shared_ptr<T> view;
-        if (cursor_ < nodes_.size()) {
-            auto &old = *nodes_[cursor_];
+        if (slot.used < slot.nodes.size()) {
+            auto &old = *slot.nodes[slot.used];
             if (typeid(old) == typeid(T) && old.superview() == parent)
-                view = std::static_pointer_cast<T>(nodes_[cursor_]);
+                view = std::static_pointer_cast<T>(slot.nodes[slot.used]);
             else
-                trim();
+                trim(slot);
         }
         if (!view) {
             view = std::make_shared<T>();
             parent->addSubview(view);
-            nodes_.push_back(view);
+            slot.nodes.push_back(view);
         }
-        ++cursor_;
+        ++slot.used;
+        order_.push_back(view);
         view->setFrame(frame);
         return view;
     }
@@ -133,12 +140,16 @@ class Form {
     std::shared_ptr<PressButton> press(const Node &parent, ipr::Rect frame, std::string name, const std::string &title,
                                        const Type &type, Action action, Picture image, Color ink, Color rest,
                                        Color hover, Color held);
-    void trim();
+    struct Slot {
+        std::vector<Node> nodes;
+        size_t used = 0; // in this pass
+    };
+    static void trim(Slot &slot);
     void drawFocus();
     std::vector<std::shared_ptr<uiui::Control>> stops() const;
     std::weak_ptr<uiui::Control> focus_;
     std::shared_ptr<uiui::ImageView> ring_;
-    std::vector<Node> nodes_;
-    size_t cursor_ = 0;
+    std::map<Node, Slot> slots_; // by parent, which stays alive as long as its controls
+    std::vector<Node> order_;    // of this pass, in reading order
 };
 } // namespace settings

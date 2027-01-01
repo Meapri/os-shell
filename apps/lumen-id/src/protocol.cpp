@@ -6,10 +6,12 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
-#include <cstdlib>
+#include <cmath>
 #include <cstring>
 
 namespace lumen_id {
@@ -64,8 +66,43 @@ std::string base64Encode(const std::vector<uint8_t> &bytes) {
 
 namespace {
 
+// Milliseconds until `deadline`, rounded up so that poll() does not spin through the last one; 0 when it has passed
+int msUntil(std::chrono::steady_clock::time_point deadline) {
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    return int(std::clamp<long long>(left, 0, 1 << 30));
+}
+
+// The four digits after \u
+std::optional<uint32_t> hex4(std::string_view text, size_t at) {
+    uint32_t value = 0;
+    if (at + 4 > text.size()) return std::nullopt;
+    const auto [end, error] = std::from_chars(text.data() + at, text.data() + at + 4, value, 16);
+    if (error != std::errc{} || end != text.data() + at + 4) return std::nullopt;
+    return value;
+}
+
+void appendUtf8(std::string &out, uint32_t code) {
+    if (code < 0x80) {
+        out.push_back(char(code));
+    } else if (code < 0x800) {
+        out.push_back(char(0xC0 | code >> 6));
+        out.push_back(char(0x80 | (code & 63)));
+    } else if (code < 0x10000) {
+        out.push_back(char(0xE0 | code >> 12));
+        out.push_back(char(0x80 | (code >> 6 & 63)));
+        out.push_back(char(0x80 | (code & 63)));
+    } else {
+        out.push_back(char(0xF0 | code >> 18));
+        out.push_back(char(0x80 | (code >> 12 & 63)));
+        out.push_back(char(0x80 | (code >> 6 & 63)));
+        out.push_back(char(0x80 | (code & 63)));
+    }
+}
+
 // Locates the value start position for a top-level key in a JSON object.
 std::optional<size_t> findTopLevelValue(std::string_view json, std::string_view key) {
+    const auto first = json.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos || json[first] != '{') return std::nullopt;
     int depth = 0;
     bool inStr = false;
     bool escape = false;
@@ -123,7 +160,22 @@ std::optional<std::string> jsonGetString(std::string_view json, std::string_view
             case 'n': out.push_back('\n'); break;
             case 'r': out.push_back('\r'); break;
             case 't': out.push_back('\t'); break;
-            default: out.push_back(c); break;
+            case 'u': {
+                auto code = hex4(json, i + 1);
+                if (!code || *code == 0) return std::nullopt;
+                i += 4;
+                if (*code >= 0xD800 && *code < 0xDC00) { // the first half of a pair
+                    const auto low = json.substr(i + 1, 2) == "\\u" ? hex4(json, i + 3) : std::nullopt;
+                    if (!low || *low < 0xDC00 || *low > 0xDFFF) return std::nullopt;
+                    code = 0x10000 + ((*code - 0xD800) << 10) + (*low - 0xDC00);
+                    i += 6;
+                } else if (*code >= 0xDC00 && *code <= 0xDFFF) {
+                    return std::nullopt;
+                }
+                appendUtf8(out, *code);
+                break;
+            }
+            default: return std::nullopt;
             }
             escape = false;
         } else if (c == '\\') {
@@ -141,57 +193,54 @@ std::optional<bool> jsonGetBool(std::string_view json, std::string_view key) {
     const auto pos = findTopLevelValue(json, key);
     if (!pos) return std::nullopt;
     const auto tail = json.substr(*pos);
-    if (tail.rfind("true", 0) == 0) return true;
-    if (tail.rfind("false", 0) == 0) return false;
+    const auto word = tail.substr(0, tail.find_first_of(",}] \t\r\n"));
+    if (word == "true") return true;
+    if (word == "false") return false;
     return std::nullopt;
 }
 
 std::optional<double> jsonGetNumber(std::string_view json, std::string_view key) {
     const auto pos = findTopLevelValue(json, key);
     if (!pos) return std::nullopt;
-    const std::string sub(json.substr(*pos, std::min<size_t>(64, json.size() - *pos)));
-    char *end = nullptr;
-    const double v = std::strtod(sub.c_str(), &end);
-    if (!end || end == sub.c_str()) return std::nullopt;
+    double v = 0;
+    const auto [end, error] = std::from_chars(json.data() + *pos, json.data() + json.size(), v);
+    if (error != std::errc{} || !std::isfinite(v)) return std::nullopt;
     return v;
 }
 
 int connectUnixSocket(const std::string &socketPath, int timeoutMs) {
-    if (socketPath.empty()) return -1;
     sockaddr_un addr{};
-    if (socketPath.size() >= sizeof(addr.sun_path)) return -1;
-
-    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return -1;
-
+    if (socketPath.empty() || socketPath.size() >= sizeof(addr.sun_path)) return -1;
     addr.sun_family = AF_UNIX;
     std::memcpy(addr.sun_path, socketPath.c_str(), socketPath.size() + 1);
 
-    int rc = ::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr));
-    if (rc < 0 && errno != EINPROGRESS && errno != EAGAIN) {
-        ::close(fd);
-        return -1;
-    }
-    if (rc < 0) {
-        pollfd pfd{};
-        pfd.fd = fd;
-        pfd.events = POLLOUT;
-        int pr = ::poll(&pfd, 1, timeoutMs);
-        if (pr <= 0) {
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) < 0) {
+        // A UNIX socket connects at once or not at all. EAGAIN: the queue of the listener is full, and there is nothing
+        // to poll for: the socket says it is writable without being connected.
+        const bool mayRetry = errno == EAGAIN || errno == EINTR;
+        const int left = msUntil(deadline);
+        if (!mayRetry || left == 0) {
             ::close(fd);
             return -1;
         }
-        int err = 0;
-        socklen_t len = sizeof(err);
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0) {
-            ::close(fd);
-            return -1;
-        }
+        ::poll(nullptr, 0, std::min(left, 10));
     }
     return fd;
 }
 
-bool writeJsonLine(int fd, std::string_view line) {
+bool isPeerTrusted(int fd) {
+    ucred peer{};
+    socklen_t size = sizeof(peer);
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0 || size != sizeof(peer)) return false;
+    return peer.uid == 0 || peer.uid == ::geteuid();
+}
+
+bool writeJsonLine(int fd, std::string_view line, int timeoutMs) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     std::string payload;
     payload.reserve(line.size() + 1);
     payload.append(line);
@@ -199,47 +248,46 @@ bool writeJsonLine(int fd, std::string_view line) {
 
     size_t sent = 0;
     while (sent < payload.size()) {
-        const ssize_t n = ::send(fd, payload.data() + sent, payload.size() - sent, MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                pollfd pfd{fd, POLLOUT, 0};
-                if (::poll(&pfd, 1, 1000) <= 0) return false;
-                continue;
-            }
-            return false;
+        // Never blocks in send(), whatever the descriptor is set to: somebody who reads a byte now and then would hold us up
+        const ssize_t n = ::send(fd, payload.data() + sent, payload.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0) {
+            sent += size_t(n);
+            continue;
         }
         if (n == 0) return false;
-        sent += size_t(n);
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return false;
+        const int left = msUntil(deadline);
+        if (left == 0) return false;
+        pollfd pfd{fd, POLLOUT, 0};
+        if (::poll(&pfd, 1, left) < 0 && errno != EINTR) return false;
     }
     return true;
 }
 
 std::optional<std::string> readJsonLine(int fd, std::string &buffer, int timeoutMs, size_t maxBytes) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    size_t searched = 0;
     while (true) {
-        if (const auto nl = buffer.find('\n'); nl != std::string::npos) {
+        if (const auto nl = buffer.find('\n', searched); nl != std::string::npos) {
+            if (nl > maxBytes) return std::nullopt;
             std::string line = buffer.substr(0, nl);
             buffer.erase(0, nl + 1);
             if (!line.empty() && line.back() == '\r') line.pop_back();
             return line;
         }
+        searched = buffer.size();
         if (buffer.size() >= maxBytes) return std::nullopt;
 
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) return std::nullopt;
-        const int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-
+        const int left = msUntil(deadline);
+        if (left == 0) return std::nullopt;
         pollfd pfd{fd, POLLIN, 0};
-        const int pr = ::poll(&pfd, 1, std::max(1, rem));
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            return std::nullopt;
-        }
-        if (pr == 0) return std::nullopt;
+        const int pr = ::poll(&pfd, 1, left);
+        if (pr < 0 && errno != EINTR) return std::nullopt;
+        if (pr <= 0) continue;
 
         char chunk[4096];
-        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), MSG_DONTWAIT);
         if (n < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             return std::nullopt;
@@ -252,9 +300,10 @@ std::optional<std::string> readJsonLine(int fd, std::string &buffer, int timeout
 bool isValidUsername(std::string_view user) {
     if (user.empty() || user.size() > 64) return false;
     if (user == "." || user == "..") return false;
-    for (char c : user) {
-        const auto uc = static_cast<unsigned char>(c);
-        if (!(std::isalnum(uc) || c == '_' || c == '-' || c == '.')) return false;
+    // Not isalnum(): the locale of a program that uses PAM may take other bytes for letters
+    for (const char c : user) {
+        const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!(plain || c == '_' || c == '-' || c == '.')) return false;
     }
     return true;
 }

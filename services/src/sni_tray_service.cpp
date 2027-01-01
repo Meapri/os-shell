@@ -156,6 +156,13 @@ SniTrayService::~SniTrayService() {
 
 bool SniTrayService::start() {
     if (!bus_.openSession()) return false;
+    // The items' match slots went with the connection, and so did the unique names the items are known by
+    bus_.onLost([this] {
+        for (const auto& entry : entries_) reactor_.cancel(entry->refreshTimer);
+        entries_.clear();
+        isWatcher_ = false;
+        changed.emit();
+    }, [this] { return start(); });
     bus_.match(std::string("type='signal',interface='") + kItem + "'", [this](sd_bus_message* m) { onItemSignal(m); });
     bus_.match(std::string("type='signal',interface='") + kMenu + "'", [this](sd_bus_message* m) { onMenuSignal(m); });
     // What another watcher announces. Our own signals never come back to us.

@@ -185,6 +185,18 @@ TEST(notifications_images_and_bad_input) {
                       "false", "8", "3", "3", "1", "2", "3", "5000"}));
     CHECK_EQ(n.toasts().size(), 4u);
     CHECK(!n.toasts()[0].image && !n.toasts()[1].image && !n.toasts()[2].image);
+    // A photograph is kept no larger than anything draws it
+    std::vector<std::string> photo{"Notify", "susssasa{sv}i", "app", "0", "", "사진", "", "0", "1", "image-data", "(iiibiiay)",
+                                   "2048", "2", "6144", "false", "8", "3", "12288"};
+    for (int i = 0; i < 4096; i++) photo.insert(photo.end(), {"200", "100", "50"});
+    photo.push_back("5000");
+    f.run(notify(photo));
+    REQUIRE(n.toasts()[0].summary == "사진" && n.toasts()[0].image);
+    CHECK_EQ(n.toasts()[0].image->width, 512);
+    CHECK_EQ(n.toasts()[0].image->height, 1);
+    CHECK_EQ(n.toasts()[0].image->pixels.size(), 512u * 4);
+    CHECK(std::equal(n.toasts()[0].image->pixels.end() - 4, n.toasts()[0].image->pixels.end(),
+                     std::vector<uint8_t>{200, 100, 50, 255}.begin()));
     // An odd number of action strings
     f.run(notify({"Notify", "susssasa{sv}i", "app", "0", "", "홀수", "", "3", "default", "열기", "lonely", "0", "-1"}));
     CHECK(n.toasts()[0].hasDefaultAction);
@@ -297,6 +309,74 @@ TEST(tray_beside_a_running_watcher) {
     f.loop.runFor(500); // the app registers again; still one icon
     CHECK_EQ(next.items().size(), 1u);
     CHECK(!reader.isWatcher());
+}
+
+TEST(every_call_is_answered) {
+    Fixture f;
+    Bus bus(f.apps.reactor);
+    int answers = 0;
+    std::string error;
+    const auto keep = [&](sd_bus_message* reply, const sd_bus_error* e) {
+        answers++;
+        error = e && e->name ? e->name : "";
+        CHECK((reply == nullptr) == (e != nullptr));
+    };
+    // Never opened
+    bus.callSimple("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetId", keep);
+    CHECK_EQ(answers, 0); // not from inside the call
+    CHECK(f.loop.runUntil([&] { return answers == 1; }, 1000));
+    CHECK_EQ(error, SD_BUS_ERROR_DISCONNECTED);
+    REQUIRE(bus.openSession());
+    bus.callSimple("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetId", keep);
+    CHECK(f.loop.runUntil([&] { return answers == 2; }, 1000));
+    CHECK_EQ(error, "");
+    bus.close();
+    bus.callSimple("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetId", keep);
+    CHECK(f.loop.runUntil([&] { return answers == 3; }, 1000));
+    CHECK_EQ(error, SD_BUS_ERROR_DISCONNECTED);
+}
+
+TEST(services_survive_the_bus) {
+    Fixture f;
+    // A bus of this test's own, which it can take away
+    const std::string socket = f.tmp.path + "/bus";
+    const auto startBus = [&] {
+        const int id = f.apps.runner.stream({"dbus-daemon", "--nofork", "--nopidfile", "--nosyslog",
+                                             "--config-file=" OS_SERVICES_TEST_DIR "/bus.conf", "--address=unix:path=" + socket}, {}, {});
+        for (int i = 0; i < 150 && !std::filesystem::exists(socket); i++) f.loop.runFor(20);
+        f.loop.runFor(100);
+        return id;
+    };
+    int bus = startBus();
+    setenv("DBUS_SESSION_BUS_ADDRESS", ("unix:path=" + socket).c_str(), 1);
+
+    NotificationService n(BusRole::ActiveShell);
+    MprisService m;
+    SniTrayService t(BusRole::ActiveShell);
+    for (Service* s : std::initializer_list<Service*>{&n, &m, &t}) f.loop.add(*s);
+    CHECK(n.start());
+    CHECK(m.start());
+    CHECK(t.start());
+    f.apps.start({"player", "one", f.log});
+    f.apps.start({"tray", f.log});
+    CHECK(f.loop.runUntil([&] { return n.isServer() && m.players().size() == 1 && t.items().size() == 1; }, 5000));
+    f.run({"notify-send", "이전"});
+    CHECK_EQ(n.history().size(), 1u);
+
+    for (int round = 0; round < 2; round++) {
+        f.apps.runner.kill(bus);
+        CHECK(f.loop.runUntil([&] { return !n.isServer() && m.players().empty() && t.items().empty(); }, 3000));
+        CHECK(!m.playPause());
+        std::filesystem::remove(socket);
+        f.loop.runFor(400); // the first attempt fails
+        bus = startBus();
+        f.apps.start({"player", "one", f.log});
+        f.apps.start({"tray", f.log});
+        CHECK(f.loop.runUntil([&] { return n.isServer() && m.players().size() == 1 && t.items().size() == 1; }, 8000));
+        f.run({"notify-send", "이후"});
+        CHECK_EQ(n.history().size(), size_t(round + 2)); // the old ones are still there
+    }
+    f.idle();
 }
 
 TEST(mpris_players) {

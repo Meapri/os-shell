@@ -11,6 +11,8 @@ session "locked" --mock-password secret; sleep 1; kill -9 $pid_probe; sleep .4
 expect "the session stays locked" "$(locked) == 1"
 hyprctl eval 'hl.config({ misc = { allow_session_lock_restore = true } })' > /dev/null
 session "a new one takes over" --mock-password secret --stats; yes_ "confirmed" 'grep -q "^locked after" $O/probe.log'
+# At once, as the session is locked already. Keys get there with its first frame.
+yes_ "and draws" '(( $(stat probe presents) + 0 > 0 ))'
 inject type 'secret<Enter>'; yes_ "and unlocks" '(( $(locked) == 0 ))'; left 0 "ends"
 
 echo "the password comes at once"

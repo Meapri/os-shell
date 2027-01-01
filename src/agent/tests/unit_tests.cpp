@@ -178,6 +178,11 @@ TEST(code_listings_number_the_lines_of_a_diff) {
     CHECK_EQ(readCode("--- x", diff)->text, std::string("-- x"));
     CHECK_EQ(diff.line, 10);
     CHECK(!readCode("@@ garbage", diff));
+    // Numbers no file has, whose sum would not fit
+    auto huge = openListing("```diff");
+    CHECK(!readCode("@@ -1,2147483647 +2147483647,2147483647 @@", huge));
+    CHECK(readCode("+x", huge));
+    CHECK(huge.line > 0 && huge.digits <= 9);
 }
 
 TEST(stream_appends_and_never_doubles) {

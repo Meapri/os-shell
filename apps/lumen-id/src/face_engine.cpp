@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <filesystem>
 #include <vector>
 
@@ -44,6 +43,22 @@ void resizeGreyBilinear(const uint8_t *src, uint32_t srcW, uint32_t srcH, uint8_
             outRow[x] = static_cast<uint8_t>(std::clamp(std::lround(top * (1.0f - wy) + bot * wy), 0L, 255L));
         }
     }
+}
+
+// A model's output is not to be trusted with an index or a cast. A face several times the size of the picture is none.
+bool isPlausible(const DetectedFace &face, uint32_t width, uint32_t height) {
+    const float limit = 4.0f * float(std::max(width, height));
+    const auto fine = [limit](float value) { return std::isfinite(value) && std::fabs(value) <= limit; };
+    return fine(face.x) && fine(face.y) && fine(face.width) && fine(face.height) &&
+           std::ranges::all_of(face.landmarks, [&](const Point2f &p) { return fine(p.x) && fine(p.y); });
+}
+
+// The data of an output with exactly so many floats, or null
+const float *floatsOf(const Ort::Value &output, size_t count) {
+    if (!output.IsTensor()) return nullptr;
+    const auto info = output.GetTensorTypeAndShapeInfo();
+    if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || info.GetElementCount() != count) return nullptr;
+    return output.GetTensorData<float>();
 }
 
 float iou(const DetectedFace &a, const DetectedFace &b) {
@@ -102,7 +117,7 @@ Similarity2D estimateInverseFaceAlignment(const std::array<Point2f, 5> &srcLandm
     out.m10 = float(b);
     out.m11 = float(a);
     out.ty = float(ty);
-    out.valid = (a * a + b * b) > 1e-4;
+    out.valid = (a * a + b * b) > 1e-4 && std::isfinite(a * a + b * b) && std::isfinite(tx) && std::isfinite(ty);
     return out;
 }
 
@@ -111,7 +126,7 @@ void warpAlignedFace112(const uint8_t *src, uint32_t srcW, uint32_t srcH, const 
         for (int x = 0; x < kSfaceSize; ++x) {
             const float sx = invMap.m00 * float(x) + invMap.m01 * float(y) + invMap.tx;
             const float sy = invMap.m10 * float(x) + invMap.m11 * float(y) + invMap.ty;
-            if (sx < 0.0f || sy < 0.0f || sx > float(srcW - 1) || sy > float(srcH - 1)) {
+            if (!(sx >= 0.0f && sy >= 0.0f && sx <= float(srcW - 1) && sy <= float(srcH - 1))) { // also what is no number
                 dst112[y * kSfaceSize + x] = 0;
                 continue;
             }
@@ -191,14 +206,14 @@ bool FaceEngine::load(const Config &config, std::string *errorOut) {
         const auto shape = impl_->yunet->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
         const int64_t rows = shape.size() == 4 ? shape[2] : -1;
         const int64_t cols = shape.size() == 4 ? shape[3] : -1;
-        if (rows > 0 && (rows != cols || rows % 32 != 0)) {
+        if (rows > 0 && (rows != cols || rows % 32 != 0 || rows > 4096)) {
             if (errorOut) *errorOut = "YuNet model has an unsupported input size";
             impl_->yunet.reset();
             impl_->sface.reset();
             return false;
         }
         impl_->canvas = rows > 0 ? int(rows) : 640;
-    } catch (const Ort::Exception &e) {
+    } catch (const std::exception &e) { // Ort::Exception is one
         if (errorOut) *errorOut = e.what();
         impl_->yunet.reset();
         impl_->sface.reset();
@@ -246,10 +261,6 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
     std::copy_n(input.begin(), plane, input.begin() + ptrdiff_t(2 * plane));
 
     const std::array<int64_t, 4> inShape = {1, 3, canvas, canvas};
-    Ort::Value inTensor = Ort::Value::CreateTensor<float>(
-        impl_->memInfo, input.data(), input.size(), inShape.data(), inShape.size()
-    );
-
     static constexpr const char *kInNames[] = {"input"};
     static constexpr const char *kOutNames[] = {
         "cls_8", "cls_16", "cls_32",
@@ -259,13 +270,27 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
     };
 
     std::vector<Ort::Value> outputs;
+    std::array<const float *, 12> data{};
     try {
+        const Ort::Value inTensor = Ort::Value::CreateTensor<float>(
+            impl_->memInfo, input.data(), input.size(), inShape.data(), inShape.size()
+        );
         outputs = impl_->yunet->Run(Ort::RunOptions{nullptr}, kInNames, &inTensor, 1, kOutNames, 12);
-    } catch (const Ort::Exception &e) {
+        constexpr std::array<size_t, 4> kValues = {1, 1, 4, 10}; // of cls, obj, bbox and kps, for each cell
+        bool complete = outputs.size() == data.size();
+        for (size_t i = 0; complete && i < data.size(); ++i) {
+            const size_t side = size_t(canvas) >> (3 + i % 3);
+            data[i] = floatsOf(outputs[i], side * side * kValues[i / 3]);
+            complete = data[i] != nullptr;
+        }
+        if (!complete) {
+            if (stats) stats->error = "unexpected YuNet output shape";
+            return std::nullopt;
+        }
+    } catch (const std::exception &e) {
         if (stats) stats->error = e.what();
         return std::nullopt;
     }
-    if (outputs.size() != 12) return std::nullopt;
 
     const float scaleX = float(width) / float(innerW);
     const float scaleY = float(height) / float(innerH);
@@ -276,14 +301,7 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
         const int stride = kStrides[s];
         const int cols = canvas / stride;
         const int rows = canvas / stride;
-        if (outputs[s].GetTensorTypeAndShapeInfo().GetElementCount() != size_t(rows) * size_t(cols)) {
-            if (stats) stats->error = "unexpected YuNet output shape";
-            return std::nullopt;
-        }
-        const float *cls = outputs[s].GetTensorData<float>();
-        const float *obj = outputs[3 + s].GetTensorData<float>();
-        const float *bbox = outputs[6 + s].GetTensorData<float>();
-        const float *kps = outputs[9 + s].GetTensorData<float>();
+        const float *cls = data[s], *obj = data[3 + s], *bbox = data[6 + s], *kps = data[9 + s];
 
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
@@ -292,7 +310,7 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
                 const float oScore = std::clamp(obj[idx], 0.0f, 1.0f);
                 const float score = std::sqrt(cScore * oScore);
                 if (stats) stats->maxScore = std::max(stats->maxScore, score);
-                if (score < impl_->config.detectThreshold) continue;
+                if (!(score >= impl_->config.detectThreshold)) continue; // nor what is no number: it cannot be sorted
 
                 const float cx = (float(c) + bbox[idx * 4 + 0]) * float(stride);
                 const float cy = (float(r) + bbox[idx * 4 + 1]) * float(stride);
@@ -311,7 +329,7 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
                     face.landmarks[k].x = (float(c) + kps[idx * 10 + 2 * k + 0]) * float(stride) * scaleX;
                     face.landmarks[k].y = (float(r) + kps[idx * 10 + 2 * k + 1]) * float(stride) * scaleY;
                 }
-                candidates.push_back(face);
+                if (isPlausible(face, width, height)) candidates.push_back(face);
             }
         }
     }
@@ -362,27 +380,21 @@ std::optional<Embedding> FaceEngine::extractEmbedding(const uint8_t *grey, uint3
     }
 
     const std::array<int64_t, 4> inShape = {1, 3, kSfaceSize, kSfaceSize};
-    Ort::Value inTensor = Ort::Value::CreateTensor<float>(
-        impl_->memInfo, input.data(), input.size(), inShape.data(), inShape.size()
-    );
-
     static constexpr const char *kInNames[] = {"data"};
     static constexpr const char *kOutNames[] = {"fc1"};
 
-    std::vector<Ort::Value> outputs;
+    Embedding emb{};
     try {
-        outputs = impl_->sface->Run(Ort::RunOptions{nullptr}, kInNames, &inTensor, 1, kOutNames, 1);
-    } catch (const Ort::Exception &) {
+        const Ort::Value inTensor = Ort::Value::CreateTensor<float>(
+            impl_->memInfo, input.data(), input.size(), inShape.data(), inShape.size()
+        );
+        const auto outputs = impl_->sface->Run(Ort::RunOptions{nullptr}, kInNames, &inTensor, 1, kOutNames, 1);
+        const float *data = outputs.size() == 1 ? floatsOf(outputs[0], emb.size()) : nullptr;
+        if (!data || !std::all_of(data, data + emb.size(), [](float v) { return std::isfinite(v); })) return std::nullopt;
+        std::copy_n(data, emb.size(), emb.begin());
+    } catch (const std::exception &) {
         return std::nullopt;
     }
-    if (outputs.size() != 1) return std::nullopt;
-
-    const auto info = outputs[0].GetTensorTypeAndShapeInfo();
-    if (info.GetElementCount() != 128) return std::nullopt;
-
-    Embedding emb{};
-    const float *data = outputs[0].GetTensorData<float>();
-    std::memcpy(emb.data(), data, sizeof(float) * 128);
     l2Normalize(emb);
     return emb;
 }

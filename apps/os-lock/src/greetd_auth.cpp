@@ -33,7 +33,9 @@ public:
         void *mem = mmap(nullptr, kSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mem != MAP_FAILED) {
             page_ = static_cast<char *>(mem);
+            mlock(page_, kSize); // best effort, as in Secret
             madvise(page_, kSize, MADV_DONTDUMP);
+            madvise(page_, kSize, MADV_WIPEONFORK);
         }
     }
     ~WipedPage() {

@@ -4,17 +4,26 @@
 #include "protocol.hpp"
 #include "store.hpp"
 
-#include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <security/pam_appl.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,6 +42,37 @@ int gFailed = 0;
         }                                                                                           \
     } while (0)
 
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+// Goes away with the object, also when a check before its end failed
+struct TempDir {
+    std::string path = (std::filesystem::temp_directory_path() / "lumen-id-XXXXXX").string();
+    TempDir() {
+        if (!::mkdtemp(path.data())) std::abort();
+    }
+    ~TempDir() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+    TempDir(const TempDir &) = delete;
+    std::string write(const std::string &name, const std::string &text) const {
+        const auto file = std::filesystem::path(path) / name;
+        std::filesystem::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << text;
+        return file;
+    }
+};
+
+int listenAt(const std::string &path, int backlog) {
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+    CHECK(::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0 && ::listen(fd, backlog) == 0);
+    return fd;
+}
+
 void testProtocolJson() {
     const std::string sample = "{\"cmd\":\"verify\",\"user\":\"naen\",\"issueApproval\":true,\"score\":0.7125,\"msg\":\"hi \\\"there\\\"\"}";
     CHECK(lumen_id::jsonGetString(sample, "cmd") == "verify");
@@ -48,6 +88,87 @@ void testProtocolJson() {
     CHECK(!lumen_id::isValidUsername(".."));
     CHECK(!lumen_id::isValidUsername("../root"));
     CHECK(!lumen_id::isValidUsername("a/b"));
+    CHECK(!lumen_id::isValidUsername(std::string_view("root\0", 5)));
+    CHECK(!lumen_id::isValidUsername("\xEA\xB0\x80"));
+}
+
+void testMalformedJsonSaysNothing() {
+    using namespace lumen_id;
+    for (const char *text : {"", "{", "ok", "[\"ok\":true]", "{\"ok\":truex}", "{\"ok\":\"true\"}", "{\"ok\":1}", "{\"a\":{\"ok\":true}}",
+                             "{\"ok\"true}", "{\"error\":\"\\\"ok\\\":true\"}", "\"ok\":true", "{\"ok\":"}) {
+        CHECK(!jsonGetBool(text, "ok").value_or(false));
+    }
+    CHECK(jsonGetBool(" {\"ok\" : true }", "ok") == true);
+    for (const char *text : {"{\"n\":nan}", "{\"n\":inf}", "{\"n\":1e999}", "{\"n\":}", "{\"n\":\"1\"}"}) CHECK(!jsonGetNumber(text, "n"));
+
+    // What Python and others write for anything but ASCII
+    CHECK(jsonGetString("{\"s\":\"\\uae30\\ubcf8 \\ud83d\\ude00\\u0007\"}", "s") == "기본 😀\a");
+    for (const char *text : {"{\"s\":\"\\u12\"}", "{\"s\":\"\\uzzzz\"}", "{\"s\":\"\\ud83d\"}", "{\"s\":\"\\ude00\"}", "{\"s\":\"\\u0000\"}",
+                             "{\"s\":\"open", "{\"s\":\"\\q\"}"}) {
+        CHECK(!jsonGetString(text, "s"));
+    }
+    const std::string odd = "a\"\\\n\x01한";
+    CHECK(jsonGetString("{\"s\":" + jsonQuote(odd) + "}", "s") == odd);
+}
+
+void testSocketsKeepTheirTime() {
+    using namespace lumen_id;
+    TempDir dir;
+    // A listener that nobody serves: after some connections the next one has to wait, and gives up
+    const int listener = listenAt(dir.path + "/full.sock", 0);
+    std::vector<int> waiting;
+    const auto began = Clock::now();
+    for (int fd; waiting.size() < 8 && (fd = connectUnixSocket(dir.path + "/full.sock", 150)) >= 0;) waiting.push_back(fd);
+    CHECK(!waiting.empty() && waiting.size() < 8);
+    CHECK(Clock::now() - began >= 140ms && Clock::now() - began < 1s);
+    for (const int fd : waiting) ::close(fd);
+    ::close(listener);
+
+    int pair[2];
+    CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0);
+    CHECK(isPeerTrusted(pair[0]));
+    std::string buffer;
+    // Parts of a line come together, and the rest stays for later
+    CHECK(::send(pair[1], "one", 3, 0) == 3);
+    std::thread late([fd = pair[1]] {
+        std::this_thread::sleep_for(30ms);
+        [[maybe_unused]] const auto sent = ::send(fd, "\r\ntwo\nthr", 9, 0);
+    });
+    CHECK(readJsonLine(pair[0], buffer, 1000) == "one");
+    late.join();
+    CHECK(readJsonLine(pair[0], buffer, 1000) == "two");
+    auto start = Clock::now();
+    CHECK(!readJsonLine(pair[0], buffer, 80));
+    CHECK(Clock::now() - start >= 75ms && Clock::now() - start < 500ms);
+    CHECK(buffer == "thr");
+    // Too long a line
+    buffer.clear();
+    CHECK(::send(pair[1], std::string(9000, 'x').c_str(), 9000, 0) == 9000);
+    CHECK(!readJsonLine(pair[0], buffer, 1000, 4096));
+    CHECK(buffer.size() <= 2 * 4096);
+
+    // Somebody who takes a little now and then does not hold us up, whether the descriptor blocks or not
+    std::atomic<bool> done = false;
+    std::thread dripping([&, fd = pair[1]] {
+        char some[512];
+        while (!done) {
+            [[maybe_unused]] const auto size = ::recv(fd, some, sizeof(some), MSG_DONTWAIT);
+            std::this_thread::sleep_for(20ms);
+        }
+    });
+    start = Clock::now();
+    CHECK(!writeJsonLine(pair[0], std::string(8 << 20, 'y'), 300));
+    CHECK(Clock::now() - start < 800ms);
+    done = true;
+    dripping.join();
+    ::close(pair[1]);
+    CHECK(!writeJsonLine(pair[0], "{}"));
+    ::close(pair[0]);
+}
+
+void testCameraNames() {
+    for (const char *name : {"HP FHD Camera: HP IR Camera", "ir", "Integrated_Webcam_IR", "Camera IR-0"}) CHECK(lumen_id::isIrCameraName(name));
+    for (const char *name : {"", "OBS Virtual Camera", "HP FHD Camera", "First", "IRIS", "i r"}) CHECK(!lumen_id::isIrCameraName(name));
 }
 
 void testStrobeFilterAndNormalization() {
@@ -151,7 +272,6 @@ lumen_id::DetectedFace faceAt(float cx, float cy, float side, float yaw = 0.0f, 
 }
 
 void testEnrollGuide() {
-    using namespace std::chrono_literals;
     using lumen_id::EnrollGuide;
     using State = EnrollGuide::State;
     using Offer = EnrollGuide::Offer;
@@ -258,13 +378,28 @@ void testFaceAlignmentAndCosine() {
     lumen_id::l2Normalize(c);
     CHECK(std::fabs(lumen_id::cosineSimilarity(a, b) - 1.0f) < 1e-5f);
     CHECK(std::fabs(lumen_id::cosineSimilarity(a, c)) < 1e-5f);
+
+    // Landmarks that are no numbers lead nowhere, and not out of the picture
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const std::vector<uint8_t> picture(64 * 64, 200);
+    std::vector<uint8_t> crop(112 * 112, 1);
+    for (const float bad : {nan, inf, -inf, 1e30f}) {
+        auto wrong = src;
+        wrong[2].x = bad;
+        const auto map = lumen_id::estimateInverseFaceAlignment(wrong);
+        CHECK(!map.valid || std::isfinite(map.tx));
+        lumen_id::warpAlignedFace112(picture.data(), 64, 64, {bad, 0, 0, 0, 1, 0, true}, crop.data());
+        lumen_id::warpAlignedFace112(picture.data(), 64, 64, {1, 0, bad, 0, 1, bad, true}, crop.data());
+        CHECK(crop[5000] == 0);
+    }
+    lumen_id::Embedding broken{};
+    broken.fill(nan);
+    CHECK(lumen_id::cosineSimilarity(a, broken) == 0.0f);
 }
 
 void testStoreRoundTrip() {
-    const std::string tmpDir = "/tmp/lumen-id-store-test-" + std::to_string(::getpid());
-    std::filesystem::remove_all(tmpDir);
-
-    lumen_id::Store store(tmpDir);
+    TempDir dir;
+    lumen_id::Store store(dir.path);
     lumen_id::DaemonConfig cfg;
     cfg.enabled = false;
     cfg.autoDismiss = false;
@@ -315,8 +450,101 @@ void testStoreRoundTrip() {
 
     CHECK(store.deleteProfile("naen", "face-1", false));
     CHECK(store.loadUserProfiles("naen").empty());
+    CHECK(!store.deleteProfile("naen", "face-1", false));
+    CHECK(!store.addProfile("../naen", prof) && !store.deleteProfile("../naen", "x", true));
 
-    std::filesystem::remove_all(tmpDir);
+    // For root alone, and nothing is left of writing them
+    struct stat info{};
+    CHECK(::stat((dir.path + "/users/naen.json").c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
+    CHECK(::stat((dir.path + "/users").c_str(), &info) == 0 && (info.st_mode & 0777) == 0700);
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(dir.path)) {
+        CHECK(entry.path().string().find(".tmp") == std::string::npos);
+    }
+}
+
+std::string embeddingText(const char *number, int count) {
+    std::string text = "[";
+    for (int i = 0; i < count; ++i) text += (i ? "," : "") + std::string(number);
+    return text + "]";
+}
+
+void testDamagedFilesEndSomewhere() {
+    TempDir dir;
+    const lumen_id::Store store(dir.path);
+    const auto facesIn = [&](const std::string &text) {
+        dir.write("users/naen.json", text);
+        return store.loadUserProfiles("naen").size();
+    };
+    const auto with = [](const std::string &embedding, const std::string &more = {}) {
+        return "{\"version\":1,\"profiles\":[{\"id\":\"a\",\"label\":\"b\"" + more + ",\"embeddings\":[" + embedding + "]}]}";
+    };
+    const auto good = with(embeddingText("0.1", 128), ",\"new\":{\"x\":[1,{\"y\":null}],\"z\":false}");
+    CHECK(facesIn(good) == 1);
+    const auto began = Clock::now();
+    for (const auto &text : {std::string("{\"x\":[}"), std::string("{\"x\":{]"), std::string("{\"x\":"), std::string("{\"profiles\":[{\"embeddings\":[[abc]]}]}"),
+                             std::string("{\"profiles\":[{\"embeddings\":[[1,}"), std::string("{\"profiles\":[1]}"), std::string("[]"), std::string("\0\0", 2),
+                             "{\"x\":" + std::string(200000, '['), "{\"x\":" + std::string(200000, '{'), with(embeddingText("nan", 128)), with(embeddingText("0", 128)),
+                             with(embeddingText("1e999", 128)), with(embeddingText("0.1", 127)), with(embeddingText("0.1", 129)), with("[1,2"),
+                             with(embeddingText("0.1", 128), ",\"createdAt\":1e300")}) {
+        CHECK(facesIn(text) == 0);
+    }
+    // Cut off anywhere, as after a power cut
+    for (size_t size = 0; size + 1 < good.size(); size += 7) CHECK(facesIn(good.substr(0, size)) == 0);
+    CHECK(Clock::now() - began < 5s);
+
+    // Not through a link, not from a pipe (without waiting for somebody to write), and not without end
+    dir.write("elsewhere.json", good);
+    const std::string file = dir.path + "/users/naen.json";
+    std::filesystem::remove(file);
+    std::filesystem::create_symlink(dir.path + "/elsewhere.json", file);
+    lumen_id::FaceProfile profile;
+    profile.id = "new";
+    profile.embeddings.emplace_back().fill(0.1f);
+    CHECK(store.loadUserProfiles("naen").empty());
+    std::string error;
+    CHECK(!store.addProfile("naen", profile, &error) && !error.empty()); // what cannot be read is not replaced
+    std::filesystem::remove(file);
+    CHECK(::mkfifo(file.c_str(), 0600) == 0);
+    CHECK(store.loadUserProfiles("naen").empty());
+    std::filesystem::remove(file);
+    CHECK(facesIn(good + std::string(5 << 20, ' ')) == 0);
+    CHECK(facesIn("{") == 0);
+    CHECK(store.addProfile("naen", profile) && store.loadUserProfiles("naen").size() == 1); // but what is damaged is
+
+    for (const char *text : {"{\"threshold\":nan,\"timeoutMs\":1e300,\"requiredMatches\":-1e300}", "{\"threshold\":", "[1]"}) {
+        dir.write("config.json", text);
+        const auto cfg = store.loadConfig();
+        CHECK(cfg.threshold >= 0.20f && cfg.threshold <= 0.90f);
+        CHECK(cfg.timeoutMs >= 1500 && cfg.timeoutMs <= 30000 && cfg.requiredMatches >= 1);
+    }
+    std::filesystem::remove(dir.path + "/config.json");
+    CHECK(store.loadConfig().enabled);
+    std::filesystem::create_directory(dir.path + "/config.json");
+    CHECK(!store.loadConfig().enabled); // it may say that it is off
+}
+
+void testWritersDoNotMix() {
+    TempDir dir;
+    const lumen_id::Store store(dir.path);
+    std::vector<std::thread> writers;
+    for (int i = 0; i < 4; ++i) {
+        writers.emplace_back([&store, i] {
+            lumen_id::FaceProfile profile;
+            profile.embeddings.assign(size_t(1 + i * 3), {});
+            for (auto &embedding : profile.embeddings) embedding.fill(0.1f);
+            for (int round = 0; round < 10; ++round) {
+                profile.id = std::to_string(i);
+                if (!store.saveUserProfiles("naen", {profile})) std::abort();
+            }
+        });
+    }
+    for (int i = 0; i < 100; ++i) { // the one or the other, and never both
+        const auto faces = store.loadUserProfiles("naen");
+        if (faces.empty()) continue; // before the first
+        CHECK(faces.size() == 1 && faces[0].embeddings.size() == size_t(1 + std::stoi(faces[0].id) * 3));
+    }
+    for (auto &writer : writers) writer.join();
+    CHECK(store.loadUserProfiles("naen").size() == 1);
 }
 
 void testOnnxModelsLoadIfPresent() {
@@ -362,12 +590,10 @@ void testOnnxModelsLoadIfPresent() {
 }
 
 void testPamModuleAgainstMockSocket() {
-    const std::string pamSo = std::filesystem::current_path().string() + "/pam_lumen_id.so";
-    if (!std::filesystem::is_regular_file(pamSo)) return;
-
-    const std::string tmpDir = "/tmp/lumen-id-pam-test-" + std::to_string(::getpid());
-    std::filesystem::remove_all(tmpDir);
-    std::filesystem::create_directories(tmpDir);
+    const std::string pamSo = PAM_LUMEN_ID_PATH;
+    CHECK(std::filesystem::is_regular_file(pamSo));
+    TempDir dir;
+    const auto &tmpDir = dir.path;
 
     const std::string sockPath = tmpDir + "/lumen-id.sock";
     const std::string pamConfDir = tmpDir + "/pam.d";
@@ -395,13 +621,7 @@ void testPamModuleAgainstMockSocket() {
     CHECK(runPam() == PAM_AUTH_ERR);
 
     // 2. Mock socket returning ok:true once, then ok:false
-    int lfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
-    CHECK(::bind(lfd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
-    CHECK(::listen(lfd, 4) == 0);
-
+    const int lfd = listenAt(sockPath, 4);
     std::thread server([lfd] {
         for (int i = 0; i < 2; ++i) {
             int cfd = ::accept(lfd, nullptr, nullptr);
@@ -422,21 +642,153 @@ void testPamModuleAgainstMockSocket() {
     CHECK(runPam() == PAM_AUTH_ERR); // Single-use consumed -> PAM_IGNORE -> pam_deny!
     server.join();
 
-    std::filesystem::remove_all(tmpDir);
+    // 3. Whatever else comes back is no approval, and nobody waits long for it
+    for (const std::string answer : {"", "\n", "ok\n", "true\n", "{\"ok\":truest}\n", "{\"ok\":\"true\"}\n", "{\"ok\":true}", "{\"ok\":true\n",
+                                     "{\"error\":\"\\\"ok\\\":true\"}\n", "[{\"ok\":true}]\n", "silence", "endless"}) {
+        std::filesystem::remove(sockPath);
+        const int listener = listenAt(sockPath, 4);
+        std::atomic<bool> over = false;
+        std::thread odd([&] {
+            const int fd = ::accept(listener, nullptr, nullptr);
+            if (answer == "endless") {
+                const std::string much(1000, '{');
+                while (!over && ::send(fd, much.data(), much.size(), MSG_NOSIGNAL) > 0) {}
+            } else if (answer != "silence") {
+                [[maybe_unused]] const auto sent = ::send(fd, answer.data(), answer.size(), MSG_NOSIGNAL);
+            } else {
+                while (!over) std::this_thread::sleep_for(5ms);
+            }
+            ::close(fd);
+        });
+        const auto began = Clock::now();
+        CHECK(runPam() == PAM_AUTH_ERR);
+        CHECK(Clock::now() - began < 1200ms);
+        over = true;
+        odd.join();
+        ::close(listener);
+    }
+
+    // 4. A daemon that hangs, with its queue full
+    std::filesystem::remove(sockPath);
+    const int stuck = listenAt(sockPath, 0);
+    std::vector<int> queue;
+    for (int fd; queue.size() < 8 && (fd = lumen_id::connectUnixSocket(sockPath, 20)) >= 0;) queue.push_back(fd);
+    const auto began = Clock::now();
+    CHECK(runPam() == PAM_AUTH_ERR);
+    CHECK(Clock::now() - began < 1200ms);
+    for (const int fd : queue) ::close(fd);
+    ::close(stuck);
+}
+
+// The real daemon on a socket and a directory of its own. Nobody is enrolled there, so it never opens a camera.
+struct Daemon {
+    TempDir dir;
+    std::string socket = dir.path + "/run/lumen-id.sock";
+    pid_t pid = -1;
+
+    explicit Daemon(const char *idleExit) {
+        pid = ::fork();
+        if (pid == 0) {
+            const std::string data = dir.path + "/data";
+            ::execl(LUMEN_IDD_PATH, LUMEN_IDD_PATH, "--socket", socket.c_str(), "--data-dir", data.c_str(), "--idle-exit", idleExit, nullptr);
+            ::_exit(127);
+        }
+        for (int i = 0; i < 500 && ::access(socket.c_str(), F_OK) != 0; ++i) std::this_thread::sleep_for(10ms);
+    }
+    ~Daemon() {
+        if (pid > 0) ::kill(pid, SIGKILL), ::waitpid(pid, nullptr, 0);
+    }
+    // Its exit status, or -1 when it does not end
+    int end(std::chrono::milliseconds limit) {
+        int status = 0;
+        for (const auto until = Clock::now() + limit; Clock::now() < until; std::this_thread::sleep_for(10ms)) {
+            if (::waitpid(pid, &status, WNOHANG) != pid) continue;
+            pid = -1;
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        }
+        return -1;
+    }
+    int connect() const { return lumen_id::connectUnixSocket(socket, 2000); }
+    std::string ask(const std::string &request, int timeoutMs = 3000) const {
+        const int fd = connect();
+        std::string buffer;
+        if (!request.empty() && ::send(fd, request.data(), request.size(), MSG_NOSIGNAL) < 0) buffer.clear();
+        const auto answer = lumen_id::readJsonLine(fd, buffer, timeoutMs);
+        ::close(fd);
+        return answer.value_or("");
+    }
+};
+
+void testDaemonWithstandsItsClients() {
+    Daemon daemon("0");
+    const std::string ping = "{\"cmd\":\"cancel\"}\n", fine = "{\"ok\":true}";
+    CHECK(daemon.ask(ping) == fine);
+    struct stat info{};
+    CHECK(::stat(daemon.socket.c_str(), &info) == 0 && (info.st_mode & 0777) == 0666);
+
+    for (const std::string odd : {"\n", "{\n", "[]\n", "{\"cmd\":1}\n", "{\"cmd\":\"nothing\"}\n"}) CHECK(daemon.ask(odd).find("\"ok\":false") != std::string::npos);
+    CHECK(daemon.ask(std::string(100000, '{')).empty()); // without an end
+    if (::geteuid() != 0) {
+        for (const char *cmd : {"consume_approval", "delete", "set_enabled", "set_auto_dismiss", "enroll"}) {
+            CHECK(daemon.ask("{\"cmd\":\"" + std::string(cmd) + "\",\"user\":\"root\",\"enabled\":true}\n").find("root_required") != std::string::npos);
+        }
+        for (const char *cmd : {"verify", "cancel", "status"}) {
+            CHECK(daemon.ask("{\"cmd\":\"" + std::string(cmd) + "\",\"user\":\"root\"}\n").find("permission_denied") != std::string::npos);
+            CHECK(daemon.ask("{\"cmd\":\"" + std::string(cmd) + "\",\"user\":\"../root\"}\n").find("permission_denied") != std::string::npos);
+        }
+        // Somebody who takes all they can get, and says nothing
+        std::vector<int> idle;
+        for (int i = 0; i < 40; ++i) idle.push_back(daemon.connect());
+        CHECK(daemon.ask(ping).find("busy") != std::string::npos);
+        int threads = 0;
+        for ([[maybe_unused]] const auto &task : std::filesystem::directory_iterator("/proc/" + std::to_string(daemon.pid) + "/task")) ++threads;
+        CHECK(threads <= 12); // 8 and the main one, and what a sanitizer has of its own
+        std::this_thread::sleep_for(2300ms); // they had their time
+        CHECK(daemon.ask(ping) == fine);
+        for (const int fd : idle) ::close(fd);
+    }
+    // Gone before the answer
+    for (int i = 0; i < 20; ++i) {
+        const int fd = daemon.connect();
+        [[maybe_unused]] const auto sent = ::send(fd, ping.data(), ping.size(), MSG_NOSIGNAL);
+        ::close(fd);
+    }
+    const int silent = daemon.connect();
+    std::this_thread::sleep_for(50ms);
+    ::kill(daemon.pid, SIGTERM); // with somebody still there
+    CHECK(daemon.end(5s) == 0);
+    CHECK(::access(daemon.socket.c_str(), F_OK) != 0);
+    ::close(silent);
+}
+
+void testDaemonEndsWhenIdle() {
+    Daemon daemon("1");
+    CHECK(daemon.ask("{\"cmd\":\"cancel\"}\n") == "{\"ok\":true}");
+    const auto began = Clock::now();
+    CHECK(daemon.end(5s) == 0);
+    CHECK(Clock::now() - began > 700ms);
+    CHECK(::access(daemon.socket.c_str(), F_OK) != 0);
 }
 
 } // namespace
 
 int main() {
     testProtocolJson();
+    testMalformedJsonSaysNothing();
+    testSocketsKeepTheirTime();
+    testCameraNames();
     testStrobeFilterAndNormalization();
     testToneMappingLiftsFaceUnderSpecularPeaks();
     testBase64();
     testEnrollGuide();
     testFaceAlignmentAndCosine();
     testStoreRoundTrip();
+    testDamagedFilesEndSomewhere();
+    testWritersDoNotMix();
     testOnnxModelsLoadIfPresent();
     testPamModuleAgainstMockSocket();
+    testDaemonWithstandsItsClients();
+    testDaemonEndsWhenIdle();
     std::printf("lumen-id-tests: %d/%d checks passed\n", gChecks - gFailed, gChecks);
     return gFailed == 0 ? 0 : 1;
 }

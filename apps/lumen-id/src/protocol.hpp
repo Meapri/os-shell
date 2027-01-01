@@ -27,8 +27,11 @@ std::optional<double> jsonGetNumber(std::string_view json, std::string_view key)
 // Connects to UNIX stream socket with timeout. Returns fd >= 0 on success, -1 on failure.
 int connectUnixSocket(const std::string &socketPath, int timeoutMs);
 
-// Writes a newline-terminated JSON line. Returns false on error.
-bool writeJsonLine(int fd, std::string_view line);
+// Whether whoever listens at the other end is root, or this process's own user (tests). Nobody else may say who somebody is.
+bool isPeerTrusted(int fd);
+
+// Writes a newline-terminated JSON line, within `timeoutMs` for all of it. Returns false on error.
+bool writeJsonLine(int fd, std::string_view line, int timeoutMs = 2000);
 
 // Reads a single newline-terminated line up to maxBytes with poll timeout.
 // Returns std::nullopt on EOF, timeout, or error.

@@ -71,6 +71,12 @@ if(BUILD_TESTING)
     target_link_libraries(os-settings-tests PRIVATE os-settings-core)
     add_test(NAME os-settings-unit COMMAND os-settings-tests)
 
+    add_executable(os-settings-process-tests tests/line_process_tests.cpp src/LineProcess.cpp)
+    target_include_directories(os-settings-process-tests PRIVATE src)
+    target_compile_options(os-settings-process-tests PRIVATE -Wall -Wextra)
+    target_link_libraries(os-settings-process-tests PRIVATE OsShell::UiUiSdk)
+    add_test(NAME os-settings-process COMMAND os-settings-process-tests)
+
     # Its own Hyprland in a sandbox (tests/e2e.sh). Needs a GPU, bubblewrap and grim.
     option(OS_SETTINGS_COMPOSITOR_TESTS "Add the nested compositor test to ctest" OFF)
     if(OS_SETTINGS_COMPOSITOR_TESTS)

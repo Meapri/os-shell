@@ -585,13 +585,19 @@ struct TaskbarPanel::Impl {
         sync();
     }
 
+    bool orphaned = false;
+    void syncOutputs() {
+        if (orphaned) later.run([this] { if (orphaned) outputLost(); });
+    }
+
     void outputLost() {
         shown = false;
         dirtyMask |= DirtyAll;
         lastInputRect.reset();
         const auto outputs = context.app.outputs();
-        if (outputs.empty()) {
-            return; // the next change of Hyprland's tries again
+        orphaned = std::ranges::none_of(outputs, ui::isKnown);
+        if (orphaned) {
+            return; // syncOutputs() goes on once there is a screen again, which may be another one
         }
         const auto info = outputInfo();
         output = info.name;
@@ -1487,6 +1493,9 @@ bool TaskbarPanel::isVisible() const {
 }
 void TaskbarPanel::shutdown() {
     impl_->shutdown();
+}
+void TaskbarPanel::syncOutputs() {
+    if (impl_) impl_->syncOutputs();
 }
 void TaskbarPanel::setPanelOpen(PanelId panel, bool open) {
     if (open ? impl_->openPanels.insert(panel).second : impl_->openPanels.erase(panel) > 0) {

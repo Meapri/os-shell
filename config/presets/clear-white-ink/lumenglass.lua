@@ -121,7 +121,7 @@ end
 if not M.active then
     hl.layer_rule({
         name = "os-shell-fallback",
-        match = { namespace = "^os-(bar|bubbles|osd|start-menu|control-center|notifications|quick-agent|launcher|agent-hub|session|tray-menu|spatial-ring|overview)$" },
+        match = { namespace = "^os-(bar|bubbles|bubbles-tooltip|osd|start-menu|control-center|notifications|quick-agent|launcher|agent-hub|session|tray-menu|spatial-ring|overview|snap-preview)$" },
         blur = true,
         blur_popups = true,
         ignore_alpha = 0.2,

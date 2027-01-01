@@ -64,6 +64,7 @@ int Shell::run() {
     app_->setOutputsChangedHandler([this] {
         panels_->wallpaper.syncOutputs();
         catcher_->syncOutputs();
+        panels_->taskbar.syncOutputs();
     });
 
     // WaylandApp::run(), with a look at the panels after each pass
@@ -346,7 +347,8 @@ void Shell::openSettings() {
     // It is an ordinary window, and a popup would keep the keyboard from it
     closeAllExcept({});
     const std::string program = os_services::envOr("OS_SETTINGS_BIN", os_services::paths::localBin() + "/os-settings");
-    if (!processes_.detach({program, "--toggle"})) complain("cannot start", program);
+    // Out of this unit: its windows are not the shell's memory, and end neither with it nor because of it
+    if (!processes_.detachScoped({program, "--toggle"})) complain("cannot start", program);
 }
 
 // ---- Status ----

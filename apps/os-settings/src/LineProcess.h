@@ -28,13 +28,14 @@ class LineProcess {
 
     private:
     void read();
+    void readErrors();
     void reap();
 
     uiui::wayland::EventLoop &loop_;
     Line onLine_;
     Exit onExit_;
-    std::string pending_;
+    std::string pending_, errors_;
     int pidfd_ = -1, out_ = -1, err_ = -1;
-    std::unique_ptr<uiui::wayland::EventLoop::Watch> outWatch_, exitWatch_;
+    std::unique_ptr<uiui::wayland::EventLoop::Watch> outWatch_, errWatch_, exitWatch_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

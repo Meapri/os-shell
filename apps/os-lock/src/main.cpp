@@ -261,6 +261,9 @@ class Locker {
     static constexpr std::chrono::milliseconds kCover{215}, kLongestFrame{60};
     static constexpr std::chrono::milliseconds kLongestHang{250};
     static constexpr std::chrono::milliseconds kQuiet{2000}; // nothing moves by then, or not much
+    // Of a screen that could not be shown: 3 s in all
+    static constexpr std::chrono::milliseconds kFirstRetry{100};
+    static constexpr int kMostRetries = 5;
     // Not 0: the picture would be uploaded when it is first seen, in the middle of the animation
     static constexpr double kUnseen = .004;
 
@@ -341,7 +344,7 @@ public:
             std::fprintf(stderr, "os-lock: the compositor ended the lock\n");
             app_.quit(1);
         });
-        app_.setOutputsChangedHandler([this] { coverOutputs(); });
+        app_.setOutputsChangedHandler([this] { outputsChanged(); });
         if (!flows || !closeCurtains()) cover();
         return true;
     }
@@ -351,7 +354,7 @@ public:
         if (!app_.capabilities().layerShell) return false;
         device_ = std::move(device);
         start_ = wayland::monotonicSeconds();
-        app_.setOutputsChangedHandler([this] { coverOutputs(); });
+        app_.setOutputsChangedHandler([this] { outputsChanged(); });
         coverOutputs();
         // Wait for initial layer surface configure + frame 1 presentation, then start SystemControlService (no MPRIS).
         app_.roundtrip();
@@ -368,8 +371,12 @@ public:
         return true;
     }
 
+    // The compositor was told to unlock the session, or greetd has started it
+    bool isOpen() const { return opened_ && (!lock_ || !lock_->isLocked()); }
+
     void answer(std::string_view command) {
         for (const auto &[name, screen] : screens_) {
+            if (!screen.host || !screen.controller) continue;
             std::printf("screen %s shown=%d\n", name.c_str(), screen.host->isShown());
             answerStats(command, app_, *screen.host, *screen.controller);
         }
@@ -427,11 +434,7 @@ private:
         }
         if (covers_.empty()) return false;
         for (const auto &output : app_.outputs()) { // all but their picture on the screen, while nothing moves yet
-            if (output.name.empty()) continue;
-            auto &screen = screens_[output.name];
-            if (!screen.controller) screen.controller = makeController(output.name, {});
-            if (!screen.host) attachHost(output.name, screen);
-            screen.host->show();
+            if (!output.name.empty()) showScreen(output.name);
         }
         stage_ = Stage::Hanging;
         stageTimer_.start(std::chrono::milliseconds(4), std::chrono::milliseconds(4));
@@ -497,17 +500,48 @@ private:
         coverOutputs();
     }
 
+    void outputsChanged() {
+        failures_ = 0;
+        coverOutputs();
+    }
+
     // A screen outlives its monitor: whoever unplugs one does not get rid of its cooldown.
     void coverOutputs() {
         if (opened_ || stage_ != Stage::Covered || (!arguments_.greeter && (!lock_ || lock_->isFinished()))) return;
+        bool any = false, all = true;
         for (const auto &output : app_.outputs()) {
             if (output.name.empty()) continue; // not described yet
-            auto &screen = screens_[output.name];
-            if (!screen.controller) screen.controller = makeController(output.name, {});
-            if (!screen.host) attachHost(output.name, screen);
-            if (screen.output) screen.output->release();
-            screen.host->show();
+            const bool shown = showScreen(output.name);
+            any |= shown, all &= shown;
         }
+        if (all) {
+            failures_ = 0;
+            retry_.stop();
+        } else if (failures_ < kMostRetries) {
+            retry_.start(kFirstRetry * (1 << failures_++));
+        } else if (!any) {
+            // Nobody could unlock this one. It ends with the session locked, and os-lock-boot starts the next.
+            std::fprintf(stderr, "os-lock: no screen can show the lock\n");
+            app_.quit(1);
+        }
+    }
+
+    // False when it fails, as it may while its monitor is being unplugged. The other screens stay, and so does the cooldown.
+    bool showScreen(const std::string &name) {
+        auto &screen = screens_[name];
+        try {
+            if (!screen.controller) screen.controller = makeController(name, {});
+            if (!screen.host) attachHost(name, screen);
+            if (stage_ == Stage::Covered && screen.output) screen.output->release();
+            screen.host->show();
+            return screen.host->isShown();
+        } catch (const std::exception &error) {
+            std::fprintf(stderr, "os-lock: %s: %s\n", name.c_str(), error.what());
+        }
+        screen.output = nullptr;
+        screen.host.reset();
+        if (!screen.controller) screens_.erase(name);
+        return false;
     }
 
     SilkShade shadeOn(const std::string &output) const {
@@ -529,7 +563,7 @@ private:
         options.biometricSoon = makesWay_ && biometric_ && biometric_->isLikely();
         if (!cover) {
             options.biometric = biometric_.get();
-            options.biometricPrimary = !std::exchange(primaryBiometricAssigned_, true);
+            options.biometricPrimary = !primaryBiometricAssigned_;
         }
         if (arguments_.greeter || arguments_.themeFile) {
             options.light = initialLight_;
@@ -567,13 +601,17 @@ private:
             // Before the compositor confirms the lock it cannot be opened. The locked handler does it then.
             if (lock_->isLocked()) open();
         };
-        return LockScreenController::create(app_.loop(), std::move(options));
+        auto controller = LockScreenController::create(app_.loop(), std::move(options));
+        primaryBiometricAssigned_ = true;
+        return controller;
     }
 
     // The right password was given. While the controls fade, everything behind the lock gets ready for its end.
     void leave() {
         openBy_ = std::chrono::steady_clock::now() + kLeave + kLongestWait;
-        for (const auto &[name, screen] : screens_) screen.controller->leave(); // where nobody typed
+        for (const auto &[name, screen] : screens_) { // where nobody typed
+            if (screen.controller) screen.controller->leave();
+        }
         prepare_.start(kLeave / 3);
         hangCurtains();
     }
@@ -584,10 +622,10 @@ private:
     // there: a cover may still be seen.
     void hangCurtains() {
         if (!lock_ || !lock_->isLocked() || lock_->isFinished() || !app_.capabilities().layerShell) return;
-        for (auto &[name, cover] : std::exchange(covers_, {})) {
-            curtains_[name] = {cover.controller->becomeCurtain(), std::move(cover.host), cover.backend};
-        }
         try {
+            for (auto &[name, cover] : std::exchange(covers_, {})) {
+                curtains_[name] = {cover.controller->becomeCurtain(), std::move(cover.host), cover.backend};
+            }
             for (const auto &[name, screen] : screens_) {
                 if (!screen.host || !screen.host->isShown()) continue;
                 const bool light = screen.controller->state().light;
@@ -729,12 +767,13 @@ private:
     const bool ownPicture_ = !os_shell::core::wallpaperFile().empty();
     std::map<std::string, float> shades_; // by monitor, for the light or dark it starts in
     wayland::Timer stageTimer_{app_.loop(), [this] { advance(); }};
+    wayland::Timer retry_{app_.loop(), [this] { coverOutputs(); }};
+    int failures_ = 0;
     bool authenticated_ = false, opened_ = false, servicesStarted_ = false, scanning_ = false, primaryBiometricAssigned_ = false;
 };
 
-} // namespace
-
-int main(int argc, char **argv) {
+// Another code than 0 has os-lock-boot start the next one, which finds the session still locked; 2 is for the arguments.
+int run(int argc, char **argv) {
     // Keep glibc to one malloc arena so worker/Vulkan/silk threads do not retain unnecessary private arenas.
     mallopt(M_ARENA_MAX, 1);
     std::setlocale(LC_ALL, ""); // PAM's messages
@@ -812,7 +851,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    wallpaperFuture.get(); // painted by now: 9 MB less
+    try {
+        wallpaperFuture.get(); // painted by now: 9 MB less
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "os-lock: no wallpaper: %s\n", error.what());
+    }
 
     std::unique_ptr<wayland::EventLoop::Watch> console;
     if (arguments.stats) {
@@ -823,9 +866,27 @@ int main(int argc, char **argv) {
             else console.reset();
         });
     }
-    const int code = app->run();
+    int code = 1;
+    try {
+        code = app->run();
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "os-lock: %s\n", error.what());
+    }
+    // Whatever went wrong after that: once is enough to unlock
+    if (locker.isOpen()) code = 0;
     signalWatch.reset();
     if (greeterSigFd >= 0) close(greeterSigFd);
     if (!app->connectionError().empty()) std::fprintf(stderr, "os-lock: %s\n", app->connectionError().c_str());
     return code;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "os-lock: %s\n", error.what());
+        return 1;
+    }
 }

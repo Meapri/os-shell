@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <new>
 #include <utility>
 
 namespace os_lock {
@@ -46,11 +45,12 @@ bool Secret::append(std::string_view text) {
     if (text.size() > kMaxBytes - size_ || text.find('\0') != text.npos) return false;
     if (!page_) {
         void *page = mmap(nullptr, kPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (page == MAP_FAILED) throw std::bad_alloc();
+        if (page == MAP_FAILED) return false;
         page_ = static_cast<char *>(page);
         // Best effort: RLIMIT_MEMLOCK may be used up
         mlock(page_, kPage);
         madvise(page_, kPage, MADV_DONTDUMP);
+        madvise(page_, kPage, MADV_WIPEONFORK); // PAM's helpers get it from PAM
     }
     std::memcpy(page_ + size_, text.data(), text.size());
     size_ += text.size();

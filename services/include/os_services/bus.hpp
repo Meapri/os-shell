@@ -31,12 +31,17 @@ public:
     bool openSession();
     bool openSystem();
     void close();
+    // For a connection that breaks by itself. `lost` runs at once: nothing of the old connection is left, neither
+    // slots nor names. `reopen` follows a little later, and up to eight times at growing distances while it returns
+    // false or the new connection breaks as well. Set again on each opening; close() forgets both.
+    void onLost(std::function<void()> lost, std::function<bool()> reopen);
     sd_bus* get() const { return bus_; }
     explicit operator bool() const { return bus_ != nullptr; }
 
     BusMessage methodCall(const std::string& destination, const std::string& path, const char* interface,
                           const char* member) const;
-    // Asynchronous. Handlers are dropped, not called, when the bus closes first.
+    // Asynchronous. The handler always runs, later and never from inside call(): with an error and no message when
+    // the call could not even be sent. Only close() drops the handlers.
     void call(BusMessage message, Reply reply = {}, uint64_t timeoutUs = 5'000'000);
     void callSimple(const std::string& destination, const std::string& path, const char* interface, const char* member,
                     Reply reply = {});
@@ -51,6 +56,9 @@ public:
 
 private:
     bool attach();
+    void disconnect();
+    void lose();
+    void retry();
     void process();
     void update();
 

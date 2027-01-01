@@ -14,6 +14,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -110,6 +111,7 @@ public:
 private:
     struct Shared;
     static void work(const std::shared_ptr<Shared> &shared);
+    bool ask(std::optional<Secret> password, Completion done); // or about the face
     void finish();
 
     std::shared_ptr<Shared> shared_;

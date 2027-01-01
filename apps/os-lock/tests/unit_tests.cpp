@@ -21,7 +21,9 @@
 #include <cairo.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -214,6 +216,16 @@ TEST(destroyed_secret_unmaps_its_page) {
     CHECK(mincore(const_cast<char *>(page), 1, &resident) != 0 && errno == ENOMEM);
 }
 
+TEST(secret_stays_out_of_child_processes) {
+    const Secret secret = secretOf("hunter2");
+    const pid_t child = fork();
+    if (child == 0) _exit(std::ranges::all_of(std::string_view(secret.c_str(), 64), [](char byte) { return byte == 0; }) ? 0 : 1);
+    int status = -1;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    CHECK_EQ(status, 0);
+    CHECK_EQ(std::string(secret.view()), "hunter2");
+}
+
 // ---- Keys ----
 
 TEST(keys_edit_the_password) {
@@ -313,6 +325,35 @@ TEST(answers_arrive_on_the_loop) {
     REQUIRE(runUntil(loop, [&] { return result.has_value(); }));
     CHECK(result->outcome == Outcome::Denied);
     CHECK_EQ(threads(), before + 1);
+}
+
+TEST(without_a_thread_there_is_an_answer) {
+    if (geteuid() == 0) return; // root has no such limit
+    EventLoop loop;
+    PamAuthenticator auth(loop, std::make_unique<MockAuthBackend>(MockAuthBackend::Options{.password = "right"}));
+    std::optional<AuthResult> result;
+    const auto take = [&](const AuthResult &r) { result = r; };
+    rlimit before{};
+    REQUIRE(getrlimit(RLIMIT_NPROC, &before) == 0);
+    const rlimit none{1, before.rlim_max};
+    REQUIRE(setrlimit(RLIMIT_NPROC, &none) == 0);
+    for (const bool face : {false, true}) {
+        result.reset();
+        CHECK(face ? auth.authenticateBiometric(take) : auth.authenticate(secretOf("right"), take));
+        CHECK(!result); // on the loop, as always
+        runUntil(loop, [&] { return result.has_value(); });
+        CHECK(result && result->outcome == Outcome::Unavailable && !result->message.empty());
+        CHECK(!auth.isBusy());
+    }
+    setrlimit(RLIMIT_NPROC, &before);
+    sigset_t blocked;
+    pthread_sigmask(SIG_SETMASK, nullptr, &blocked);
+    CHECK(!sigismember(&blocked, SIGTERM));
+    // And the next attempt finds one
+    result.reset();
+    CHECK(auth.authenticate(secretOf("right"), take));
+    REQUIRE(runUntil(loop, [&] { return result.has_value(); }));
+    CHECK(result->ok());
 }
 
 TEST(mock_denies_first) {
@@ -1277,6 +1318,110 @@ TEST(lumen_id_socket_client_streaming_and_unlock) {
     CHECK_EQ(controller->state().lumenId, "matched");
     CHECK(controller->state().unlocked);
     server.join();
+}
+
+// lumen-idd as a script: one answer after another, each to a connection of its own. "..." keeps it open, silent, until the
+// client goes.
+struct FakeDaemon {
+    check::TempDir dir;
+    const std::string socketPath = dir.path + "/lumen-id.sock";
+    std::vector<std::string> requests; // after finish()
+
+    explicit FakeDaemon(std::vector<std::string> answers) {
+        fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        std::memcpy(addr.sun_path, socketPath.c_str(), socketPath.size() + 1);
+        if (bind(fd_, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) != 0 || listen(fd_, 4) != 0) std::abort();
+        thread_ = std::thread([this, answers = std::move(answers)] {
+            for (auto answer : answers) {
+                const int client = accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
+                if (client < 0) return;
+                const bool stays = answer.ends_with("...");
+                if (stays) answer.resize(answer.size() - 3);
+                char buffer[512];
+                ssize_t size = recv(client, buffer, sizeof(buffer), 0);
+                std::string request(buffer, size_t(std::max<ssize_t>(size, 0)));
+                [[maybe_unused]] const auto sent = send(client, answer.data(), answer.size(), MSG_NOSIGNAL);
+                while (stays && (size = recv(client, buffer, sizeof(buffer), 0)) > 0) request.append(buffer, size_t(size));
+                close(client);
+                requests.push_back(std::move(request));
+            }
+        });
+    }
+    ~FakeDaemon() { finish(); }
+    void finish() {
+        if (!thread_.joinable()) return;
+        shutdown(fd_, SHUT_RD); // wakes accept()
+        thread_.join();
+        close(fd_);
+    }
+
+private:
+    int fd_ = -1;
+    std::thread thread_;
+};
+
+TEST(lumen_id_scan_begun_by_an_observer_goes_on) {
+    // The first connection ends together with its answer. That end is not one of the second scan.
+    FakeDaemon daemon({"{\"event\":\"scanning\"}\n{\"event\":\"not_recognized\"}\n{\"event\":\"timeout\"}\n",
+                       "{\"event\":\"scanning\"}\n{\"event\":\"matched\"}\n"});
+    EventLoop loop;
+    LumenIdSocketClient client(loop, {.socketPath = daemon.socketPath, .user = "na\nen\""});
+    std::vector<LumenIdPhase> phases;
+    int late = 0, second = 0;
+    client.subscribe([&](LumenIdPhase phase, const std::string &) {
+        phases.push_back(phase);
+        client.unsubscribe(second); // before its turn
+        if (phase == LumenIdPhase::NotRecognized) client.startScan();
+    });
+    second = client.subscribe([&](LumenIdPhase, const std::string &) { ++late; });
+    client.startScan();
+    CHECK(runUntil(loop, [&] { return client.phase() == LumenIdPhase::Matched; }));
+    CHECK((phases == std::vector{LumenIdPhase::Scanning, LumenIdPhase::NotRecognized, LumenIdPhase::Scanning, LumenIdPhase::Matched}));
+    CHECK_EQ(late, 0);
+    daemon.finish();
+    REQUIRE(daemon.requests.size() == 2);
+    CHECK_EQ(std::ranges::count(daemon.requests[0], '\n'), 1); // nobody's name is another command
+}
+
+TEST(lumen_id_does_not_wait_for_ever) {
+    FakeDaemon daemon({"{\"event\":\"scanning\"}\n...", "{\"event\":\"scanning\"}\n" + std::string(100000, 'x') + "...", "{\"event\":\"scanning\"}\n[}\n{\"event\":7}\n"});
+    EventLoop loop;
+    LumenIdSocketClient client(loop, {.socketPath = daemon.socketPath, .user = "naen", .longestSilence = 150ms});
+    std::vector<LumenIdPhase> phases;
+    client.subscribe([&](LumenIdPhase phase, const std::string &) { phases.push_back(phase); });
+    for (int round = 0; round < 3; ++round) { // it says nothing more, or no end comes, or nothing that makes sense
+        const auto start = Clock::now();
+        phases.clear();
+        client.startScan();
+        CHECK(runUntil(loop, [&] { return phases.size() == 2; }));
+        CHECK((phases == std::vector{LumenIdPhase::Scanning, LumenIdPhase::Timeout}));
+        if (round == 0) CHECK(Clock::now() - start >= 150ms);
+    }
+    const auto wakeups = loop.stats().wakeups;
+    loop.iterate(200ms);
+    CHECK(loop.stats().wakeups <= wakeups + 1); // the end of our own limit: nothing is left running
+    daemon.finish();
+    REQUIRE(daemon.requests.size() == 3);
+    CHECK(daemon.requests[0].find("\"cancel\"") != std::string::npos);
+}
+
+TEST(lumen_id_match_that_nobody_used_is_taken_back) {
+    for (const bool greeter : {true, false}) {
+        FakeDaemon daemon({"{\"event\":\"matched\"}\n", "{\"ok\":true}\n"});
+        EventLoop loop;
+        LumenIdSocketClient client(loop, {.socketPath = daemon.socketPath, .user = "naen", .issueApproval = greeter});
+        client.startScan();
+        CHECK(runUntil(loop, [&] { return client.phase() == LumenIdPhase::Matched; }));
+        client.cancel();
+        client.cancel(); // once is enough
+        CHECK(client.phase() == LumenIdPhase::Matched);
+        if (greeter) std::this_thread::sleep_for(50ms);
+        daemon.finish();
+        REQUIRE(daemon.requests.size() == (greeter ? 2u : 1u));
+        if (greeter) CHECK(daemon.requests[1].find("\"cancel\"") != std::string::npos && daemon.requests[1].find("\"naen\"") != std::string::npos);
+    }
 }
 
 TEST(lumen_id_not_recognized_retry_and_cancel_on_password) {

@@ -59,6 +59,7 @@ private:
     Handler handler_;
     std::string path_;
     int listener_ = -1;
+    int spare_ = -1; // given up to take in a client when there is no other descriptor left
     ino_t inode_ = 0;
     std::unique_ptr<uiui::wayland::EventLoop::Watch> watch_;
     std::list<std::unique_ptr<Client>> clients_; // oldest first

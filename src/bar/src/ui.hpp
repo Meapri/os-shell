@@ -285,6 +285,7 @@ class Overlay {
     std::function<bool(const uiui::wayland::KeyInput &)> keyHandler_;
     bool open_ = false;
     bool trimAfterEnter_ = false;
+    int trimTries_ = 0;
     std::function<void()> after_;
     uiui::wayland::Timer hideTimer_, afterTimer_, trimTimer_, enterTimer_;
     std::function<void()> enter_; // until its surface has been seen
@@ -294,6 +295,8 @@ class Overlay {
 };
 
 // The output a panel is on: the named one, else the first
+// A new output is announced before its size is, and no surface can be laid out on one without
+inline bool isKnown(const uiui::wayland::OutputInfo &output) { return output.size.width > 0 && output.size.height > 0; }
 uiui::wayland::OutputInfo outputInfo(const uiui::wayland::WaylandApp &app, const std::string &name);
 std::string focusedOutput(const ShellContext &context);
 // The icon of the app a window belongs to, or null

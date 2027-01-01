@@ -13,6 +13,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -87,14 +89,16 @@ std::optional<Instance> findInstance() {
     return {};
 }
 
-void startLocker(const Instance &instance, const char *locker) {
-    if (fork() != 0) return;
+pid_t startLocker(const Instance &instance, const char *locker) {
+    const pid_t child = fork();
+    if (child < 0) std::fprintf(stderr, "os-lock-sleep: cannot start %s: %s\n", locker, std::strerror(errno));
+    if (child != 0) return child;
     // The lock outlives this process
     setsid();
     signal(SIGCHLD, SIG_DFL);
     setenv("WAYLAND_DISPLAY", instance.display.c_str(), 1);
     execl(locker, locker, "--before-sleep", nullptr);
-    execl(kPlainLocker, kPlainLocker, nullptr);
+    execl(kPlainLocker, kPlainLocker, "--before-sleep", nullptr);
     _exit(127);
 }
 
@@ -110,8 +114,14 @@ void lockBeforeSleep(const char *locker) {
         std::this_thread::sleep_for(kMakingWay);
         return;
     }
-    startLocker(*instance, locker);
+    pid_t child = startLocker(*instance, locker);
+    bool again = true;
     while (isLocked(*instance) != true) {
+        // Gone, and nothing is locked (nobody has to wait for it: SIGCHLD is ignored). The other one, once.
+        if ((child < 0 || (kill(child, 0) < 0 && errno == ESRCH)) && std::exchange(again, false)) {
+            std::fprintf(stderr, "os-lock-sleep: %s ended without locking\n", locker);
+            child = startLocker(*instance, kPlainLocker);
+        }
         if (Clock::now() - began > kLongestWait) {
             std::fprintf(stderr, "os-lock-sleep: NOT locked in time, the machine sleeps anyway\n");
             return;
@@ -126,6 +136,7 @@ void lockBeforeSleep(const char *locker) {
 struct State {
     const char *locker;
     int inhibitor = -1;
+    int error = 0; // the next sleep would not wait for the lock
 };
 
 int inhibit(sd_bus *bus, State &state) {
@@ -136,8 +147,11 @@ int inhibit(sd_bus *bus, State &state) {
     int result = sd_bus_call_method(bus, kLogin[0], kLogin[1], kLogin[2], "Inhibit", &error, &reply, "ssss", "sleep", "os-lock",
                                     "Lock the session before sleep", "delay");
     if (result >= 0) result = sd_bus_message_read(reply, "h", &fd);
-    if (result >= 0) state.inhibitor = fcntl(fd, F_DUPFD_CLOEXEC, 3); // the message owns the other
-    else std::fprintf(stderr, "os-lock-sleep: no inhibitor: %s\n", error.message ? error.message : std::strerror(-result));
+    if (result >= 0) {
+        state.inhibitor = fcntl(fd, F_DUPFD_CLOEXEC, 3); // the message owns the other
+        if (state.inhibitor < 0) result = -errno;
+    }
+    if (result < 0) std::fprintf(stderr, "os-lock-sleep: no inhibitor: %s\n", error.message ? error.message : std::strerror(-result));
     sd_bus_message_unref(reply);
     sd_bus_error_free(&error);
     return result;
@@ -152,7 +166,7 @@ int onPrepareForSleep(sd_bus_message *message, void *data, sd_bus_error *) {
         if (state.inhibitor >= 0) close(state.inhibitor);
         state.inhibitor = -1;
     } else {
-        inhibit(sd_bus_message_get_bus(message), state);
+        state.error = std::min(inhibit(sd_bus_message_get_bus(message), state), 0);
     }
     return 0;
 }
@@ -175,6 +189,7 @@ int main(int argc, char **argv) {
         result = sd_bus_process(bus, nullptr);
         if (result == 0) result = sd_bus_wait(bus, UINT64_MAX);
         if (result == -EINTR) result = 0;
+        if (state.error < 0) result = state.error;
     }
     std::fprintf(stderr, "os-lock-sleep: %s\n", std::strerror(-result));
     return 1; // systemd starts it again

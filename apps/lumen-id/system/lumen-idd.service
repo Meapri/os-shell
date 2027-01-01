@@ -16,3 +16,9 @@ ReadWritePaths=/var/lib/lumen-id /run/lumen-id
 MemoryDenyWriteExecute=no
 Restart=on-failure
 RestartSec=2s
+# The daemon gives a scan that is under way 8 s to end
+TimeoutStopSec=15s
+# Pictures of faces and what is known of them stay out of core dumps
+LimitCORE=0
+UMask=0077
+TasksMax=256

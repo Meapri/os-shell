@@ -36,7 +36,7 @@ case $name in
                 on=$(get ssid 집_5G)
                 while IFS='|' read -r signal security ssid; do
                     echo "$([ "$ssid" = "$on" ] && echo yes || echo no):$signal:$security:$ssid"
-                done <<< $'82|WPA2|집_5G\n64|WPA2|사무실 회의실\n47|WPA3|이웃집 공유기\n31||Cafe Free WiFi' ;;
+                done <<< "$(get networks $'82|WPA2|집_5G\n64|WPA2|사무실 회의실\n47|WPA3|이웃집 공유기\n31||Cafe Free WiFi')" ;;
             *"connection show") printf 'u1:802-11-wireless\nu2:802-11-wireless\nu3:loopback\n' ;;
             *"connection show u1") echo 집_5G ;;
             *"connection show u2") echo "사무실 회의실" ;;

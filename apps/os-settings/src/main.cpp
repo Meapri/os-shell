@@ -4,7 +4,9 @@
 #include "SingleInstance.h"
 #include "UiUiLinux/IprVulkanSurfaceBackend.h"
 #include "UiUiLinux/WaylandApp.h"
+#include <signal.h>
 #include <sys/epoll.h>
+#include <sys/signalfd.h>
 #include <unistd.h>
 #include <chrono>
 #include <iostream>
@@ -46,6 +48,37 @@ void report(const std::string &command, WaylandApp &app, LinuxHost &host, settin
     std::cout.flush();
 }
 
+// SIGTERM and its like close the window as its button does. Ended by the signal itself, the app would leave behind the
+// programs it listens to, which notice nothing until they next have something to say.
+class Signals {
+    public:
+    Signals() {
+        sigemptyset(&set_);
+        for (const int signal : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&set_, signal);
+        // Before the first thread, which takes the mask over
+        pthread_sigmask(SIG_BLOCK, &set_, nullptr);
+        fd_ = signalfd(-1, &set_, SFD_CLOEXEC | SFD_NONBLOCK);
+        if (fd_ < 0) release();
+    }
+    ~Signals() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+    Signals(const Signals &) = delete;
+    Signals &operator=(const Signals &) = delete;
+    int fd() const { return fd_; }
+    // The next one ends the app at once, should it hang on its way out
+    void release() { pthread_sigmask(SIG_UNBLOCK, &set_, nullptr); }
+    void take() {
+        signalfd_siginfo info;
+        while (read(fd_, &info, sizeof(info)) == ssize_t(sizeof(info))) {}
+        release();
+    }
+
+    private:
+    sigset_t set_;
+    int fd_ = -1;
+};
+
 int run(const Options &options) {
     SingleInstance instance;
     const auto result = instance.acquire({
@@ -55,6 +88,7 @@ int run(const Options &options) {
         std::cerr << "os-settings: 설정 창에 연결할 수 없습니다.\n";
         return 1;
     }
+    Signals signals;
     std::string error;
     auto app = WaylandApp::connect(&error);
     if (!app) {
@@ -80,7 +114,11 @@ int run(const Options &options) {
         root = settings::SettingsView::create(model, section);
         return root;
     });
-    auto close = [&] { app->quit(); };
+    // The socket goes first: from here on a launch opens the next window, however long this one takes to go
+    auto close = [&] {
+        instance.close();
+        app->quit();
+    };
     host->setCloseHandler(close);
     host->setKeyHandler([&](const auto &key) { return root->handleKey(key); });
     root->attach(*host, close);
@@ -101,6 +139,11 @@ int run(const Options &options) {
         }
     };
     auto ipc = loop.watch(instance.fd(), EPOLLIN, [&](auto) { instance.dispatch(); });
+    std::unique_ptr<EventLoop::Watch> ending;
+    if (signals.fd() >= 0) ending = loop.watch(signals.fd(), EPOLLIN, [&](auto) {
+        signals.take();
+        close();
+    });
     std::string lines;
     std::unique_ptr<EventLoop::Watch> probe;
     if (options.stats) {
@@ -124,12 +167,16 @@ int run(const Options &options) {
     // Never launch the desktop services on the first-frame path. The render loop has a
     // guaranteed first commit, so it can sleep on Wayland instead of polling a timer.
     while (!loop.isQuitting() && host->isShown() && !host->surface().stats().presents) loop.iterate();
-    if (host->surface().stats().presents) {
+    // run() would forget that it has been told to quit before it began
+    const bool closedEarly = loop.isQuitting();
+    if (!closedEarly && host->surface().stats().presents) {
         if (options.stats) std::cout << "presented " << now() << std::endl;
         model.startDeferred();
         root->refresh();
     }
-    const int code = app->run();
+    const int code = closedEarly ? 0 : app->run();
+    ipc.reset();
+    instance.close();
     model.scanChanged = {};
     model.changed = {};
     if (model.scan.open()) model.closeScan();

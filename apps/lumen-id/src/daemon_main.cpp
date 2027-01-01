@@ -13,7 +13,6 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -27,12 +26,15 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <iomanip>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +45,12 @@ using namespace lumen_id;
 
 constexpr int kDefaultIdleExitSeconds = 30;
 constexpr int kApprovalTtlSeconds = 6;
+// Of a match that waits for a key: os-lock looks at the face again after 10 s, and then PAM has to ask
+constexpr int kWaitingApprovalTtlSeconds = 15;
+// Connections at once, of one user and of all. Root and the greeter always get in.
+constexpr int kMaxClientsPerUser = 8, kMaxClients = 48;
+constexpr int kShutdownSeconds = 8; // for what is under way when the daemon ends; loading the models takes the longest
+constexpr size_t kMaxLabelBytes = 128;
 constexpr int kEnrollSeconds = 45;
 constexpr int kEnrollAloneSeconds = 15; // without a face: the person has left, so the IR light goes off
 constexpr uint32_t kPreviewSide = 96;
@@ -105,6 +113,21 @@ struct ScanLog {
     }
 };
 
+// Goes on while the machine sleeps, unlike steady_clock: an approval must not wait for somebody who opens the lid.
+std::chrono::nanoseconds bootTime() {
+    timespec now{};
+    ::clock_gettime(CLOCK_BOOTTIME, &now);
+    return std::chrono::seconds(now.tv_sec) + std::chrono::nanoseconds(now.tv_nsec);
+}
+
+// Whole characters only
+std::string shortened(std::string text, size_t most) {
+    if (text.size() <= most) return text;
+    while (most > 0 && (static_cast<unsigned char>(text[most]) & 0xC0) == 0x80) --most;
+    text.resize(most);
+    return text;
+}
+
 double secondsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
@@ -132,8 +155,42 @@ std::string frameEvent(const IrFrame *frame, const std::optional<DetectedFace> &
 }
 
 struct PendingApproval {
-    std::chrono::steady_clock::time_point expiresAt;
+    std::chrono::nanoseconds expiresAt{}; // bootTime()
     float score = 0.0f;
+};
+
+// The client hung up, or wants to stop
+bool hasLeft(int fd) {
+    pollfd pfd{fd, POLLIN, 0};
+    if (::poll(&pfd, 1, 0) <= 0) return false;
+    if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) return true;
+    char buf[256];
+    const ssize_t n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (n < 0) return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
+    return n == 0 || std::string_view(buf, size_t(n)).find("cancel") != std::string_view::npos;
+}
+
+// Sets `cancel` as soon as the client has left. Ends with its scope, whatever happens in there.
+class CancelWatcher {
+public:
+    CancelWatcher(int fd, std::atomic<bool> &cancel) : thread_([this, fd, &cancel] {
+        while (!done_.load() && !cancel.load()) {
+            pollfd pfd{fd, POLLIN, 0};
+            if (::poll(&pfd, 1, 40) > 0 && hasLeft(fd)) cancel.store(true);
+        }
+    }) {}
+    ~CancelWatcher() { stop(); }
+    CancelWatcher(const CancelWatcher &) = delete;
+    CancelWatcher &operator=(const CancelWatcher &) = delete;
+
+    void stop() {
+        done_.store(true);
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    std::atomic<bool> done_{false};
+    std::thread thread_; // after what it uses
 };
 
 struct DaemonOptions {
@@ -169,16 +226,18 @@ int getSystemdListenFd() {
 }
 
 int bindListenSocket(const std::string &socketPath) {
+    sockaddr_un addr{};
+    if (socketPath.empty() || socketPath.size() >= sizeof(addr.sun_path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     std::error_code ec;
     const auto parent = std::filesystem::path(socketPath).parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
-        ::chmod(parent.c_str(), 0755);
-    }
-    ::unlink(socketPath.c_str());
+    // The mode of a directory that was there already, such as /tmp, is nobody's business here
+    if (!parent.empty() && std::filesystem::create_directories(parent, ec)) ::chmod(parent.c_str(), 0755);
+    struct stat old{};
+    if (::lstat(socketPath.c_str(), &old) == 0 && S_ISSOCK(old.st_mode)) ::unlink(socketPath.c_str());
 
-    sockaddr_un addr{};
-    if (socketPath.size() >= sizeof(addr.sun_path)) return -1;
     int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
 
@@ -202,17 +261,22 @@ public:
         greeterUid_ = uidOfUser("greeter");
     }
 
-    void handleClient(int fd) {
-        ucred cred{};
-        socklen_t len = sizeof(cred);
-        if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0) {
-            writeJsonLine(fd, "{\"ok\":false,\"error\":\"peercred_failed\"}");
-            return;
-        }
+    // Root or the greeter: what a login depends on
+    bool isPrivileged(const ucred &cred) const {
+        return cred.uid == 0 || (greeterUid_ && cred.uid == *greeterUid_);
+    }
 
+    // They are only here: until somebody takes them or they expire, the daemon must not go
+    bool hasPendingApproval() {
+        const std::lock_guard lock(approvalMutex_);
+        std::erase_if(approvals_, [now = bootTime()](const auto &entry) { return entry.second.expiresAt < now; });
+        return !approvals_.empty();
+    }
+
+    void handleClient(int fd, const ucred &cred) {
         std::string buf;
-        const auto reqLine = readJsonLine(fd, buf, 2000);
-        if (!reqLine) return;
+        const auto reqLine = readJsonLine(fd, buf, 2000, 16384);
+        if (!reqLine || buf.find("cancel") != std::string::npos) return; // it has changed its mind already
 
         const auto cmd = jsonGetString(*reqLine, "cmd");
         if (!cmd) {
@@ -243,14 +307,68 @@ public:
 
 private:
     bool canAccessUser(const ucred &cred, const std::string &user) const {
-        if (cred.uid == 0) return true;
-        if (greeterUid_ && cred.uid == *greeterUid_) return true;
+        if (isPrivileged(cred)) return true;
         if (const auto targetUid = uidOfUser(user); targetUid && *targetUid == cred.uid) return true;
         return false;
     }
 
-    bool canIssueApproval(const ucred &cred) const {
-        return cred.uid == 0 || (greeterUid_ && cred.uid == *greeterUid_);
+    // The one scan that has the camera
+    struct Scan {
+        std::string user;
+        std::atomic<bool> cancel{false};
+    };
+    class CameraTurn {
+    public:
+        // Waits behind another scan for as long as the client does
+        CameraTurn(LumenIdDaemon &daemon, int fd, std::string user) : daemon_(daemon), lock_(daemon.cameraMutex_, std::defer_lock) {
+            scan.user = std::move(user);
+            while (!gStop.load() && !hasLeft(fd)) {
+                if (!lock_.try_lock_for(std::chrono::milliseconds(50))) continue;
+                const std::lock_guard guard(daemon_.scanMutex_);
+                daemon_.scan_ = &scan;
+                return;
+            }
+        }
+        ~CameraTurn() {
+            if (!lock_.owns_lock()) return;
+            const std::lock_guard guard(daemon_.scanMutex_);
+            daemon_.scan_ = nullptr;
+        }
+        CameraTurn(const CameraTurn &) = delete;
+        CameraTurn &operator=(const CameraTurn &) = delete;
+
+        bool isMine() const { return lock_.owns_lock(); }
+        bool isCancelled() const { return scan.cancel.load() || gStop.load(); }
+        Scan scan;
+
+    private:
+        LumenIdDaemon &daemon_;
+        std::unique_lock<std::timed_mutex> lock_;
+    };
+
+    void cancelScan(const std::function<bool(const std::string &user)> &ifOf) {
+        const std::lock_guard lock(scanMutex_);
+        if (scan_ && ifOf(scan_->user)) scan_->cancel.store(true);
+    }
+
+    // A face was deleted, or Lumen ID switched off: whoever is being looked at now was let in by rules that are gone.
+    // Empty: everybody.
+    void revoke(const std::string &user) {
+        {
+            const std::lock_guard lock(approvalMutex_);
+            ++rules_;
+            if (user.empty()) approvals_.clear();
+            else approvals_.erase(user);
+        }
+        cancelScan([&](const std::string &whose) { return user.empty() || whose == user; });
+    }
+
+    // Changes the configuration on the disk, and nothing that somebody else has changed meanwhile
+    bool updateConfig(const std::function<void(DaemonConfig &)> &change, std::string *errOut) {
+        const std::lock_guard lock(storeMutex_);
+        DaemonConfig cfg = store_.loadConfig();
+        change(cfg);
+        return store_.saveConfig(cfg, errOut);
     }
 
     DaemonConfig loadEffectiveConfig() const {
@@ -319,63 +437,30 @@ private:
             return;
         }
 
-        const auto now = std::chrono::steady_clock::now();
-        std::lock_guard lock(approvalMutex_);
-        auto it = approvals_.find(user);
-        if (it == approvals_.end()) {
-            writeJsonLine(fd, "{\"ok\":false}");
-            return;
+        std::optional<PendingApproval> approval;
+        {
+            const std::lock_guard lock(approvalMutex_);
+            if (const auto it = approvals_.find(user); it != approvals_.end()) {
+                if (bootTime() <= it->second.expiresAt) approval = it->second;
+                approvals_.erase(it); // Single-use: always erase on check
+            }
         }
-        const bool valid = now <= it->second.expiresAt;
-        const float score = it->second.score;
-        approvals_.erase(it); // Single-use: always erase on check
-        if (valid) {
-            writeJsonLine(fd, "{\"ok\":true,\"score\":" + formatScore(score) + "}");
-        } else {
-            writeJsonLine(fd, "{\"ok\":false}");
-        }
+        writeJsonLine(fd, approval ? "{\"ok\":true,\"score\":" + formatScore(approval->score) + "}" : "{\"ok\":false}");
     }
 
     void handleCancel(int fd, const ucred &cred, std::string_view req) {
         const std::string user = jsonGetString(req, "user").value_or("");
-        if (!user.empty() && !canAccessUser(cred, user)) {
+        if (!user.empty() && (!isValidUsername(user) || !canAccessUser(cred, user))) {
             writeJsonLine(fd, "{\"ok\":false,\"error\":\"permission_denied\"}");
             return;
         }
-        activeCancel_.store(true, std::memory_order_relaxed);
+        // Without a name it is the scan of whoever asks, and never that of somebody else
+        cancelScan([&](const std::string &whose) { return user.empty() ? canAccessUser(cred, whose) : whose == user; });
         if (!user.empty()) {
-            std::lock_guard lock(approvalMutex_);
+            const std::lock_guard lock(approvalMutex_);
             approvals_.erase(user);
         }
         writeJsonLine(fd, "{\"ok\":true}");
-    }
-
-    // Watches client socket for disconnect or {"cmd":"cancel"} while camera operation is in flight.
-    static std::thread spawnCancelWatcher(int clientFd, std::atomic<bool> &cancelFlag, std::atomic<bool> &doneFlag) {
-        return std::thread([clientFd, &cancelFlag, &doneFlag] {
-            while (!doneFlag.load(std::memory_order_relaxed) && !cancelFlag.load(std::memory_order_relaxed)) {
-                pollfd pfd{clientFd, POLLIN | POLLHUP | POLLERR, 0};
-                const int pr = ::poll(&pfd, 1, 40);
-                if (pr <= 0) continue;
-                if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) {
-                    cancelFlag.store(true, std::memory_order_relaxed);
-                    return;
-                }
-                if (pfd.revents & POLLIN) {
-                    char buf[256];
-                    const ssize_t n = ::recv(clientFd, buf, sizeof(buf), MSG_DONTWAIT);
-                    if (n <= 0) {
-                        cancelFlag.store(true, std::memory_order_relaxed);
-                        return;
-                    }
-                    std::string_view msg(buf, size_t(n));
-                    if (msg.find("cancel") != std::string_view::npos) {
-                        cancelFlag.store(true, std::memory_order_relaxed);
-                        return;
-                    }
-                }
-            }
-        });
     }
 
     void handleVerify(int fd, const ucred &cred, std::string_view req) {
@@ -384,32 +469,34 @@ private:
             writeJsonLine(fd, "{\"event\":\"unavailable\",\"reason\":\"permission_denied\"}");
             return;
         }
-        const bool wantApproval = jsonGetBool(req, "issueApproval").value_or(false) && canIssueApproval(cred);
-
-        const DaemonConfig cfg = loadEffectiveConfig();
-        if (!cfg.enabled) {
-            writeJsonLine(fd, "{\"event\":\"unavailable\",\"reason\":\"disabled\"}");
-            return;
-        }
-        const auto profiles = store_.loadUserProfiles(user);
-        if (profiles.empty()) {
-            writeJsonLine(fd, "{\"event\":\"unavailable\",\"reason\":\"not_enrolled\"}");
-            return;
-        }
-
-        // Clear any stale approval before starting a fresh scan
-        {
-            std::lock_guard lock(approvalMutex_);
-            approvals_.erase(user);
-        }
+        const bool wantApproval = jsonGetBool(req, "issueApproval").value_or(false) && isPrivileged(cred);
 
         // The live picture only goes to root and to the person themselves, and only when asked for.
         const auto targetUid = uidOfUser(user);
         const bool telemetry = jsonGetBool(req, "telemetry").value_or(false) &&
                                (cred.uid == 0 || (targetUid && *targetUid == cred.uid));
 
-        std::lock_guard camLock(cameraMutex_);
-        activeCancel_.store(false, std::memory_order_relaxed);
+        // Without a camera that is free, to say at once what is missing. What counts is read again below.
+        const auto refuses = [&](const DaemonConfig &cfg, const std::vector<FaceProfile> &profiles) {
+            if (cfg.enabled && !profiles.empty()) return false;
+            writeJsonLine(fd, std::string("{\"event\":\"unavailable\",\"reason\":\"") + (cfg.enabled ? "not_enrolled" : "disabled") + "\"}");
+            return true;
+        };
+        if (refuses(loadEffectiveConfig(), store_.loadUserProfiles(user))) return;
+
+        CameraTurn turn(*this, fd, user);
+        if (!turn.isMine()) return;
+
+        // Clear any stale approval before starting a fresh scan
+        uint64_t rules = 0;
+        {
+            const std::lock_guard lock(approvalMutex_);
+            approvals_.erase(user);
+            rules = rules_; // before they are read
+        }
+        const DaemonConfig cfg = loadEffectiveConfig();
+        const auto profiles = store_.loadUserProfiles(user);
+        if (refuses(cfg, profiles)) return;
 
         // Open IR camera (starting hardware IR warm-up) concurrently with lazy ONNX model loading.
         IrCamera camera;
@@ -433,9 +520,8 @@ private:
 
         if (!writeJsonLine(fd, "{\"event\":\"scanning\"}")) return;
 
-        std::atomic<bool> localCancel{false};
-        std::atomic<bool> watchDone{false};
-        std::thread watcher = spawnCancelWatcher(fd, localCancel, watchDone);
+        auto &cancel = turn.scan.cancel;
+        CancelWatcher watcher(fd, cancel);
 
         const auto started = std::chrono::steady_clock::now();
         const auto deadline = started + std::chrono::milliseconds(cfg.timeoutMs);
@@ -447,17 +533,15 @@ private:
         std::string finalEvent;
         ScanLog log;
 
-        while (!gStop.load(std::memory_order_relaxed) &&
-               !localCancel.load(std::memory_order_relaxed) &&
-               !activeCancel_.load(std::memory_order_relaxed)) {
+        while (!turn.isCancelled() && !camera.isLost()) {
             const auto now = std::chrono::steady_clock::now();
             if (now >= deadline) break;
 
             const int remMs = static_cast<int>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
             );
-            auto frame = camera.captureUsableFrame(std::min(remMs, 500), &localCancel);
-            if (localCancel.load(std::memory_order_relaxed) || activeCancel_.load(std::memory_order_relaxed)) break;
+            auto frame = camera.captureUsableFrame(std::min(remMs, 500), &cancel);
+            if (turn.isCancelled()) break;
             if (!frame) {
                 if (telemetry && !writeJsonLine(fd, frameEvent(nullptr, std::nullopt, 0, 0, 0, "dark", ""))) break;
                 continue;
@@ -468,7 +552,7 @@ private:
             log.add(*frame, face, stats);
             if (telemetry && !writeJsonLine(fd, frameEvent(&*frame, face, stats.maxScore, 0, 0,
                                                            face ? "ready" : "no_face", ""))) {
-                localCancel.store(true, std::memory_order_relaxed);
+                cancel.store(true);
                 break;
             }
             if (!face || !validFaceGeometry(*face)) {
@@ -486,13 +570,16 @@ private:
             if (!sentFaceDetected) {
                 sentFaceDetected = true;
                 if (!writeJsonLine(fd, "{\"event\":\"face_detected\"}")) {
-                    localCancel.store(true, std::memory_order_relaxed);
+                    cancel.store(true);
                     break;
                 }
             }
 
             auto emb = engine_.extractEmbedding(frame->normalized.data(), frame->width, frame->height, *face);
-            if (!emb) continue;
+            if (!emb) {
+                consecutiveMatches = 0;
+                continue;
+            }
 
             const float score = Store::bestSimilarity(profiles, *emb);
             bestScore = std::max(bestScore, score);
@@ -505,13 +592,16 @@ private:
             if (score >= cfg.threshold) {
                 ++consecutiveMatches;
                 if (fastVerified || consecutiveMatches >= cfg.requiredMatches) {
-                    if (wantApproval) {
-                        const int ttlSec = cfg.autoDismiss ? kApprovalTtlSeconds : 120;
-                        std::lock_guard lock(approvalMutex_);
-                        approvals_[user] = PendingApproval{
-                            std::chrono::steady_clock::now() + std::chrono::seconds(ttlSec),
-                            score,
-                        };
+                    {
+                        const std::lock_guard lock(approvalMutex_);
+                        if (turn.isCancelled() || rules != rules_) {
+                            cancel.store(true);
+                            break;
+                        }
+                        if (wantApproval) {
+                            const int ttl = cfg.autoDismiss ? kApprovalTtlSeconds : kWaitingApprovalTtlSeconds;
+                            approvals_[user] = {bootTime() + std::chrono::seconds(ttl), score};
+                        }
                     }
                     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - started
@@ -528,17 +618,19 @@ private:
 
         const auto counters = camera.counters();
         camera.close();
-        watchDone.store(true, std::memory_order_relaxed);
-        if (watcher.joinable()) watcher.join();
+        watcher.stop();
 
-        const bool cancelled = localCancel.load(std::memory_order_relaxed) || activeCancel_.load(std::memory_order_relaxed);
+        const bool cancelled = turn.isCancelled();
         log.print("verify",
-                  !finalEvent.empty() ? "matched" : cancelled ? "cancelled" : sawAnyFace ? "not recognized" : "timed out",
+                  !finalEvent.empty() ? "matched" : cancelled ? "cancelled" : camera.isLost() ? "lost the camera" : sawAnyFace ? "not recognized" : "timed out",
                   counters, secondsSince(started),
                   " best=" + formatScore(bestScore) + " threshold=" + formatScore(cfg.threshold));
 
         if (!finalEvent.empty()) {
-            writeJsonLine(fd, finalEvent);
+            if (!writeJsonLine(fd, finalEvent) && wantApproval) { // nobody is there to make use of it
+                const std::lock_guard lock(approvalMutex_);
+                approvals_.erase(user);
+            }
         } else if (cancelled) {
             writeJsonLine(fd, "{\"event\":\"cancelled\"}");
         } else if (sawAnyFace) {
@@ -558,16 +650,16 @@ private:
             writeJsonLine(fd, "{\"event\":\"error\",\"reason\":\"invalid_user\"}");
             return;
         }
-        const std::string label = jsonGetString(req, "label").value_or("기본 얼굴");
+        const std::string label = shortened(jsonGetString(req, "label").value_or("기본 얼굴"), kMaxLabelBytes);
 
         const auto fail = [&](const std::string &reason) {
             std::fprintf(stderr, "lumen-idd: enroll: %s\n", reason.c_str());
             writeJsonLine(fd, "{\"event\":\"error\",\"reason\":" + jsonQuote(reason) + "}");
         };
 
-        std::lock_guard camLock(cameraMutex_);
-        DaemonConfig cfg = loadEffectiveConfig();
-        activeCancel_.store(false, std::memory_order_relaxed);
+        CameraTurn turn(*this, fd, user);
+        if (!turn.isMine()) return;
+        const DaemonConfig cfg = loadEffectiveConfig();
 
         IrCamera camera;
         std::string camErr;
@@ -582,15 +674,11 @@ private:
         }
         if (!camOk) return fail(camErr);
 
-        std::atomic<bool> localCancel{false};
-        std::atomic<bool> watchDone{false};
-        std::thread watcher = spawnCancelWatcher(fd, localCancel, watchDone);
-        const auto cancelled = [&] {
-            return localCancel.load(std::memory_order_relaxed) || activeCancel_.load(std::memory_order_relaxed) ||
-                   gStop.load(std::memory_order_relaxed);
-        };
+        auto &cancel = turn.scan.cancel;
+        CancelWatcher watcher(fd, cancel);
+        const auto cancelled = [&] { return turn.isCancelled(); };
         const auto send = [&](const std::string &line) {
-            if (!writeJsonLine(fd, line)) localCancel.store(true, std::memory_order_relaxed);
+            if (!writeJsonLine(fd, line)) cancel.store(true);
         };
 
         const auto started = std::chrono::steady_clock::now();
@@ -606,8 +694,8 @@ private:
         sendProgress();
 
         while (!guide.finished() && !cancelled() && std::chrono::steady_clock::now() < deadline) {
-            auto frame = camera.captureUsableFrame(500, &localCancel);
-            if (cancelled()) break;
+            auto frame = camera.captureUsableFrame(500, &cancel);
+            if (cancelled() || camera.isLost()) break;
 
             FaceEngine::DetectStats stats;
             std::optional<DetectedFace> face;
@@ -633,8 +721,7 @@ private:
 
         const auto counters = camera.counters();
         camera.close();
-        watchDone.store(true, std::memory_order_relaxed);
-        if (watcher.joinable()) watcher.join();
+        watcher.stop();
 
         std::string reasons = " step=" + std::to_string(guide.step()) + "/" + std::to_string(EnrollGuide::kSteps);
         for (size_t i = 0; i < states.size(); ++i) {
@@ -651,6 +738,7 @@ private:
             return;
         }
         if (!log.error.empty()) return fail("model_failed");
+        if (camera.isLost()) return fail("IR camera disconnected");
         if (!guide.finished()) {
             // Which of the two it was decides what the person should do about it
             const char *detail = counters.usable == 0 ? "dark" : log.withFace == 0 ? "no_face" : "incomplete";
@@ -664,11 +752,17 @@ private:
         profile.createdAt = static_cast<int64_t>(std::time(nullptr));
         profile.embeddings = guide.takeSamples();
 
-        if (!store_.addProfile(user, profile, &err)) return fail(err);
+        bool saved = false;
+        {
+            const std::lock_guard lock(storeMutex_);
+            saved = store_.addProfile(user, profile, &err);
+        }
+        if (!saved) return fail(err);
 
         // Ensure config.json exists and is enabled upon enrollment
-        cfg.enabled = true;
-        store_.saveConfig(cfg, nullptr);
+        if (!updateConfig([](DaemonConfig &now) { now.enabled = true; }, &err)) {
+            std::fprintf(stderr, "lumen-idd: enroll: the configuration was not saved: %s\n", err.c_str());
+        }
 
         writeJsonLine(fd, "{\"event\":\"enrolled\",\"id\":" + jsonQuote(profile.id) +
                           ",\"label\":" + jsonQuote(profile.label) +
@@ -684,14 +778,16 @@ private:
         const std::string id = jsonGetString(req, "id").value_or("");
         const bool all = jsonGetBool(req, "all").value_or(false);
         std::string err;
-        if (!store_.deleteProfile(user, id, all, &err)) {
+        bool deleted = false;
+        {
+            const std::lock_guard lock(storeMutex_);
+            deleted = store_.deleteProfile(user, id, all, &err);
+        }
+        if (!deleted) {
             writeJsonLine(fd, "{\"ok\":false,\"error\":" + jsonQuote(err) + "}");
             return;
         }
-        {
-            std::lock_guard lock(approvalMutex_);
-            approvals_.erase(user);
-        }
+        revoke(user);
         writeJsonLine(fd, "{\"ok\":true}");
     }
 
@@ -705,18 +801,13 @@ private:
             writeJsonLine(fd, "{\"ok\":false,\"error\":\"missing_enabled\"}");
             return;
         }
-        DaemonConfig cfg = loadEffectiveConfig();
-        cfg.enabled = *enabled;
         std::string err;
-        if (!store_.saveConfig(cfg, &err)) {
+        if (!updateConfig([&](DaemonConfig &cfg) { cfg.enabled = *enabled; }, &err)) {
             writeJsonLine(fd, "{\"ok\":false,\"error\":" + jsonQuote(err) + "}");
             return;
         }
-        if (!cfg.enabled) {
-            std::lock_guard lock(approvalMutex_);
-            approvals_.clear();
-        }
-        writeJsonLine(fd, std::string("{\"ok\":true,\"enabled\":") + (cfg.enabled ? "true" : "false") + "}");
+        if (!*enabled) revoke({});
+        writeJsonLine(fd, std::string("{\"ok\":true,\"enabled\":") + (*enabled ? "true" : "false") + "}");
     }
 
     void handleSetAutoDismiss(int fd, const ucred &cred, std::string_view req) {
@@ -729,27 +820,94 @@ private:
             writeJsonLine(fd, "{\"ok\":false,\"error\":\"missing_auto_dismiss\"}");
             return;
         }
-        DaemonConfig cfg = loadEffectiveConfig();
-        cfg.autoDismiss = *autoDismiss;
         std::string err;
-        if (!store_.saveConfig(cfg, &err)) {
+        if (!updateConfig([&](DaemonConfig &cfg) { cfg.autoDismiss = *autoDismiss; }, &err)) {
             writeJsonLine(fd, "{\"ok\":false,\"error\":" + jsonQuote(err) + "}");
             return;
         }
-        writeJsonLine(fd, std::string("{\"ok\":true,\"autoDismiss\":") + (cfg.autoDismiss ? "true" : "false") + "}");
+        writeJsonLine(fd, std::string("{\"ok\":true,\"autoDismiss\":") + (*autoDismiss ? "true" : "false") + "}");
     }
 
-    DaemonOptions opts_;
-    Store store_;
+    const DaemonOptions opts_;
+    const Store store_;
+    std::mutex storeMutex_; // for reading, changing and writing
+
+    std::timed_mutex cameraMutex_; // with it:
     FaceEngine engine_;
     std::string loadedModelDir_;
+
     std::optional<uid_t> greeterUid_;
 
-    std::mutex cameraMutex_;
-    std::atomic<bool> activeCancel_{false};
+    std::mutex scanMutex_;
+    Scan *scan_ = nullptr;
 
-    std::mutex approvalMutex_;
+    std::mutex approvalMutex_; // with it:
     std::unordered_map<std::string, PendingApproval> approvals_;
+    uint64_t rules_ = 0; // how often they were changed to somebody's disadvantage
+};
+
+// The connections, each with a thread of its own. Only the main thread uses it.
+class Clients {
+public:
+    explicit Clients(LumenIdDaemon &daemon) : daemon_(daemon) {}
+
+    void accept(int listenFd) {
+        const int fd = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+        if (fd < 0) {
+            // Out of descriptors, say: the connection stays where it is, and poll() would report it again at once
+            if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED) ::poll(nullptr, 0, 100);
+            return;
+        }
+        ucred cred{};
+        socklen_t size = sizeof(cred);
+        if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) < 0) {
+            ::close(fd);
+            return;
+        }
+        reap();
+        const auto ofUser = std::ranges::count_if(all_, [&](const auto &client) { return client->uid == cred.uid; });
+        if (!daemon_.isPrivileged(cred) && (ofUser >= kMaxClientsPerUser || int(all_.size()) >= kMaxClients)) {
+            writeJsonLine(fd, "{\"ok\":false,\"event\":\"unavailable\",\"error\":\"busy\",\"reason\":\"busy\"}", 0);
+            ::close(fd);
+            return;
+        }
+        const auto &client = all_.emplace_back(std::make_unique<Client>());
+        client->uid = cred.uid;
+        try {
+            client->thread = std::thread([&daemon = daemon_, &done = client->done, fd, cred] {
+                try {
+                    daemon.handleClient(fd, cred);
+                } catch (const std::exception &error) { // one request fails, and not the daemon
+                    std::fprintf(stderr, "lumen-idd: %s\n", error.what());
+                }
+                ::close(fd);
+                done.store(true);
+            });
+        } catch (const std::system_error &error) {
+            std::fprintf(stderr, "lumen-idd: no thread for a client: %s\n", error.what());
+            ::close(fd);
+            all_.pop_back();
+        }
+    }
+
+    // Lets go of those that are done. Whether there are others.
+    bool reap() {
+        std::erase_if(all_, [](const auto &client) {
+            if (!client->done.load()) return false;
+            client->thread.join();
+            return true;
+        });
+        return !all_.empty();
+    }
+
+private:
+    struct Client {
+        uid_t uid = 0;
+        std::atomic<bool> done{false};
+        std::thread thread;
+    };
+    LumenIdDaemon &daemon_;
+    std::vector<std::unique_ptr<Client>> all_;
 };
 
 } // namespace
@@ -774,47 +932,45 @@ int main(int argc, char **argv) {
             return 1;
         }
         ownedSocket = true;
+    } else {
+        ::fcntl(listenFd, F_SETFL, ::fcntl(listenFd, F_GETFL) | O_NONBLOCK);
     }
 
     LumenIdDaemon daemon(opts);
-    std::atomic<int> activeClients{0};
+    Clients clients(daemon);
     auto lastActivity = std::chrono::steady_clock::now();
 
-    while (!gStop.load(std::memory_order_relaxed)) {
+    while (!gStop.load()) {
         pollfd pfd{listenFd, POLLIN, 0};
         const int pr = ::poll(&pfd, 1, 500);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pr == 0) {
-            if (opts.idleExitSec > 0 && activeClients.load(std::memory_order_relaxed) == 0) {
-                const auto idleSec = std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::steady_clock::now() - lastActivity
-                ).count();
-                if (idleSec >= opts.idleExitSec) break;
-            }
-            continue;
-        }
-
-        int clientFd = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
-        if (clientFd < 0) continue;
-
-        // A client that stops reading must not keep the camera, and its IR light, on.
-        const timeval patience{1, 0};
-        ::setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof(patience));
-
-        lastActivity = std::chrono::steady_clock::now();
-        activeClients.fetch_add(1, std::memory_order_relaxed);
-        std::thread([&daemon, &activeClients, &lastActivity, clientFd] {
-            daemon.handleClient(clientFd);
-            ::close(clientFd);
+        if (pr > 0) {
+            if (pfd.revents & (POLLERR | POLLNVAL)) break;
+            clients.accept(listenFd);
             lastActivity = std::chrono::steady_clock::now();
-            activeClients.fetch_sub(1, std::memory_order_relaxed);
-        }).detach();
+        } else if (clients.reap() || daemon.hasPendingApproval()) {
+            lastActivity = std::chrono::steady_clock::now();
+        } else if (opts.idleExitSec > 0 && secondsSince(lastActivity) >= opts.idleExitSec) {
+            break;
+        }
     }
 
+    // With systemd's socket, whoever comes now waits there for the next daemon.
     ::close(listenFd);
     if (ownedSocket) ::unlink(opts.socketPath.c_str());
+
+    // Everything a client's thread uses is on this stack, so they go first. All of them watch gStop.
+    gStop.store(true);
+    const auto stopping = std::chrono::steady_clock::now();
+    while (clients.reap()) {
+        if (secondsSince(stopping) > kShutdownSeconds) {
+            std::fprintf(stderr, "lumen-idd: a client is still busy, ending anyway\n");
+            ::_exit(0); // the kernel stops the camera
+        }
+        ::poll(nullptr, 0, 10);
+    }
     return 0;
 }

@@ -4,9 +4,14 @@
 #include "os_services/os_services.hpp"
 #include "os_services/paths.hpp"
 
+#include <fcntl.h>
+#include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -190,6 +195,223 @@ TEST(process_runner) {
     runner.run({"sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' x"}, [&](const ProcessResult& r) { big = r.out; });
     CHECK(loop.runUntil([&] { return !big.empty(); }, 5000));
     CHECK_EQ(big.size(), 3000000u);
+}
+
+// ---- Children ----
+
+namespace {
+
+// Gone, or a zombie that someone else has to reap
+bool ended(pid_t pid) {
+    const auto stat = readFile("/proc/" + std::to_string(pid) + "/stat");
+    return !stat || stat->substr(stat->rfind(')') + 2, 1) == "Z";
+}
+
+// Zombies and living children of this process
+int children() {
+    const std::string self = std::to_string(getpid());
+    const auto list = readFile("/proc/" + self + "/task/" + self + "/children");
+    return list ? int(std::ranges::count(*list, ' ')) : -1;
+}
+
+struct PathGuard {
+    std::string before = envOr("PATH", "/usr/bin");
+    explicit PathGuard(const std::string& path) { setenv("PATH", path.c_str(), 1); }
+    ~PathGuard() { setenv("PATH", before.c_str(), 1); }
+};
+
+} // namespace
+
+TEST(watchers_die_with_a_crashed_shell) {
+    TempDir tmp;
+    const std::string file = tmp.path + "/pid";
+    // The shell, which will have no chance to clean up
+    const pid_t shell = fork();
+    if (shell == 0) {
+        ReactorHost host;
+        EventLoop loop;
+        loop.add(host);
+        ProcessRunner runner(host.reactor);
+        runner.stream({"sh", "-c", "trap '' TERM HUP PIPE; echo $$ > " + file + ".new; mv " + file + ".new " + file
+                                   + "; exec sleep 60"}, {}, {});
+        loop.runFor(20000);
+        _exit(0);
+    }
+    EventLoop loop;
+    for (int i = 0; i < 300 && !std::filesystem::exists(file); i++) loop.runFor(10);
+    const pid_t watcher = std::atoi(tmp.read("pid").c_str());
+    REQUIRE(watcher > 1);
+    CHECK(!ended(watcher));
+    ::kill(shell, SIGKILL);
+    waitpid(shell, nullptr, 0);
+    for (int i = 0; i < 200 && !ended(watcher); i++) loop.runFor(10);
+    CHECK(ended(watcher));
+}
+
+TEST(stream_child_environment) {
+    ReactorHost host;
+    EventLoop loop;
+    loop.add(host);
+    ProcessRunner runner(host.reactor);
+    std::vector<std::string> lines;
+    bool done = false;
+    ProcessResult result;
+    const auto line = [&](std::string_view l) { lines.emplace_back(l); };
+    const auto exit = [&](const ProcessResult& r) { result = r; done = true; };
+
+    // Neither blocked nor ignored signals, nor descriptors, come along
+    sigset_t block, before;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &block, &before);
+    signal(SIGPIPE, SIG_IGN);
+    const int leak = open("/dev/null", O_RDONLY); // without O_CLOEXEC
+    ProcessOptions o;
+    o.env = {"OS_TEST=값"};
+    o.cwd = "/usr";
+    runner.stream({"sh", "-c", "echo $OS_TEST; pwd; ls /proc/self/fd | wc -l; grep -E 'Sig(Blk|Ign)' /proc/self/status; "
+                               "readlink /proc/self/fd/0; exit 4"}, line, exit, o);
+    CHECK(loop.runUntil([&] { return done; }, 3000));
+    close(leak);
+    sigprocmask(SIG_SETMASK, &before, nullptr);
+    CHECK_EQ(result.exitCode, 4);
+    REQUIRE(lines.size() == 6);
+    CHECK_EQ(lines[0], "값");
+    CHECK_EQ(lines[1], "/usr");
+    CHECK_EQ(lines[2], "4");
+    CHECK_EQ(lines[3], "SigBlk:\t0000000000000000");
+    CHECK_EQ(lines[4], "SigIgn:\t0000000000000000");
+    CHECK_EQ(lines[5], "/dev/null");
+
+    // What cannot be started says so, and leaves nothing behind
+    done = false;
+    runner.stream({"/does/not/exist"}, line, exit);
+    CHECK(!done);
+    CHECK(loop.runUntil([&] { return done; }, 3000));
+    CHECK(!result.started);
+    CHECK(!result.err.empty());
+    done = false;
+    o = {};
+    o.cwd = "/does/not/exist";
+    runner.stream({"true"}, line, exit, o);
+    CHECK(loop.runUntil([&] { return done; }, 3000));
+    CHECK(!result.started);
+    CHECK_EQ(children(), 0);
+}
+
+TEST(stopped_children_are_reaped) {
+    ReactorHost host;
+    EventLoop loop;
+    loop.add(host);
+    {
+        ProcessRunner runner(host.reactor);
+        // One that does not listen to SIGTERM
+        std::string pid;
+        const auto id = runner.stream({"sh", "-c", "trap '' TERM; echo $$; while :; do sleep 0.1; done"},
+                                      [&](std::string_view l) { pid = l; }, {});
+        CHECK(loop.runUntil([&] { return !pid.empty(); }, 3000));
+        runner.kill(id);
+        loop.runFor(300);
+        CHECK(!ended(std::atoi(pid.c_str())));
+        CHECK(loop.runUntil([&] { return children() == 0; }, 4000));
+
+        // Many that end, in every way there is
+        int finished = 0;
+        for (int i = 0; i < 20; i++) {
+            runner.run({"true"}, [&](const ProcessResult&) { finished++; });
+            runner.stream({"true"}, {}, [&](const ProcessResult&) { finished++; });
+            CHECK(runner.detach({"true"}));
+        }
+        CHECK(loop.runUntil([&] { return finished == 40 && children() == 0; }, 5000));
+
+        // Endless complaints do not fill the memory
+        ProcessResult result;
+        bool done = false;
+        runner.stream({"sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' x >&2"}, {},
+                      [&](const ProcessResult& r) { result = r; done = true; });
+        CHECK(loop.runUntil([&] { return done; }, 5000));
+        CHECK(!result.err.empty() && result.err.size() <= 65536);
+
+        runner.stream({"sleep", "60"}, {}, {});
+        runner.stream({"sh", "-c", "trap '' TERM; while :; do sleep 0.1; done"}, {}, {});
+        CHECK_EQ(children(), 2);
+    }
+    CHECK_EQ(children(), 0); // the destructor does not leave watchers
+    loop.runFor(50);
+    loop.resetCounters();
+    loop.runFor(300);
+    CHECK_EQ(loop.wakeups(), 0u);
+}
+
+TEST(detach_into_a_scope) {
+    TempDir tmp;
+    ReactorHost host;
+    EventLoop loop;
+    loop.add(host);
+    ProcessRunner runner(host.reactor);
+    const std::string log = tmp.path + "/log";
+    tmp.write("bin/app", "#!/bin/sh\necho \"$# $1 [$2] ${IN_SCOPE:-plain}\" >> " + log
+                         + "\necho out; echo err >&2\necho alive >> " + log + "\n", true);
+    // Stands in for the real one: nothing here reaches the session's systemd
+    const std::string fake = "#!/bin/sh\necho \"run $*\" >> " + tmp.path + "/calls\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n";
+    tmp.write("bin/systemd-run", fake + "IN_SCOPE=scope exec \"$@\"\n", true);
+    const PathGuard path(tmp.path + "/bin:/usr/bin");
+    const auto logged = [&](const std::string& text) {
+        return loop.runUntil([&] { return std::filesystem::exists(log) && tmp.read("log") == text; }, 3000);
+    };
+    // A file tells nobody, so the loop needs something to wake it
+    std::function<void()> tick = [&] { host.reactor.after(20, tick); };
+    tick();
+
+    CHECK(runner.detachScoped({"app", "--toggle", "$HOME %u"}));
+    CHECK(logged("2 --toggle [$HOME %u] scope\nalive\n"));
+    CHECK(tmp.read("calls").find("--user --scope") != std::string::npos);
+    loop.runFor(200);
+    CHECK(logged("2 --toggle [$HOME %u] scope\nalive\n")); // once
+    CHECK_EQ(children(), 0);
+
+    CHECK(!runner.detachScoped({"no-such-program"}));
+    CHECK(!runner.detachScoped({}));
+
+    // No scope to be had: the program starts all the same
+    std::filesystem::remove(log);
+    tmp.write("bin/systemd-run", "#!/bin/sh\necho 'Failed to connect to user scope bus' >&2\nexit 1\n", true);
+    CHECK(runner.detachScoped({"app", "--toggle", ""}));
+    CHECK(logged("2 --toggle [] plain\nalive\n"));
+    std::filesystem::remove(log);
+    std::filesystem::remove(tmp.path + "/bin/systemd-run");
+    const PathGuard without(tmp.path + "/bin");
+    CHECK(runner.detachScoped({"app", "x", ""}));
+    CHECK(logged("2 x [] plain\nalive\n"));
+}
+
+// ---- Signals ----
+
+TEST(signal_listeners_that_leave_while_it_is_emitted) {
+    Signal<> signal;
+    std::string order;
+    decltype(signal.connect([] {})) second = 0;
+    signal.connect([&] { order += "a"; signal.disconnect(second); });
+    second = signal.connect([&] { order += "b"; }); // its owner is gone by then
+    signal.connect([&] { order += "c"; signal.connect([&] { order += "d"; }); });
+    signal.emit();
+    CHECK_EQ(order, "ac");
+}
+
+// ---- Files ----
+
+TEST(files_that_are_none) {
+    TempDir tmp;
+    CHECK_EQ(readFile(tmp.write("plain", "text")).value_or("?"), "text");
+    CHECK_EQ(readFile(tmp.write("empty", "")).value_or("?"), "");
+    mkfifo((tmp.path + "/fifo").c_str(), 0600); // would wait for a writer
+    const int64_t before = nowMs();
+    CHECK(!readFile(tmp.path + "/fifo"));
+    CHECK(!readFile("/dev/zero")); // would never end
+    CHECK(!readFile(tmp.path));
+    CHECK(IconResolver::rasterizeFile(tmp.path + "/fifo", 32) == nullptr);
+    CHECK(IconResolver::rasterizeFile("/dev/zero", 32) == nullptr);
+    CHECK(nowMs() - before < 1000);
 }
 
 // ---- Korean search ----
@@ -386,6 +608,14 @@ TEST(icon_rasterization) {
     CHECK(IconResolver::rasterizeData("<svg", 32) == nullptr);
     CHECK(IconResolver::rasterizeFile("/no/such.svg", 32) == nullptr);
     CHECK(IconResolver::rasterizeFile(svg, 0) == nullptr);
+    // 30 KB that would become 900 MB
+    const std::string bomb = tmp.path + "/bomb.png";
+    const std::string script = "import struct,sys,zlib\nc=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d))\n"
+                               "open(sys.argv[1],'wb').write(b'\\x89PNG\\r\\n\\x1a\\n'+c(b'IHDR',struct.pack('>IIBBBBB',15000,15000,1,0,0,0,0))"
+                               "+c(b'IDAT',zlib.compress(bytes(1876*15000)))+c(b'IEND',b''))\n";
+    REQUIRE(std::system(("python3 -I " + tmp.write("bomb.py", script) + " " + bomb).c_str()) == 0);
+    CHECK(std::filesystem::file_size(bomb) < 100000);
+    CHECK(IconResolver::rasterizeFile(bomb, 32) == nullptr);
 
     RgbaImage wide{4, 2, false, {}};
     for (int i = 0; i < 8; i++) wide.pixels.insert(wide.pixels.end(), {200, 100, 50, 255});
@@ -893,6 +1123,37 @@ TEST(hyprland_events_that_edit_the_state_are_announced) {
     CHECK_EQ(changes, 2);
 }
 
+TEST(hyprland_recovers_from_a_broken_answer) {
+    FakeHyprland fake;
+    fake.windows(true);
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    loop.runFor(50);
+
+    // Cut off in the middle, and no further event comes to ask again
+    fake.reply("j/clients", R"([{"address":"0xa","mapp)");
+    fake.event("openwindow>>c,1,three,three");
+    loop.runFor(150);
+    CHECK_EQ(s.windows().size(), 2u); // what was known stays
+    fake.windows(false);
+    CHECK(loop.runUntil([&] { return s.windows().size() == 1; }, 2000));
+
+    // One that stays broken is not asked without end
+    fake.reply("j/clients", "nonsense");
+    fake.event("closewindow>>a");
+    loop.runFor(4000); // 100 + 200 + 400 + 800 + 1600 ms
+    loop.resetCounters();
+    loop.runFor(500);
+    CHECK_EQ(loop.wakeups(), 0u);
+    // The next event asks again
+    fake.windows(true);
+    fake.event("openwindow>>b,1,two,two");
+    CHECK(loop.runUntil([&] { return s.windows().size() == 2; }, 2000));
+}
+
 TEST(notification_plain_text) {
     const auto plain = NotificationService::plainText;
     CHECK_EQ(plain("<b>굵게</b> &amp; <i>x</i>"), "굵게 & x");
@@ -900,6 +1161,12 @@ TEST(notification_plain_text) {
     CHECK_EQ(plain("a < b && c > d"), "a < b && c > d");
     CHECK_EQ(plain("<unknown> &bogus; <"), "<unknown> &bogus; <");
     CHECK_EQ(plain("&lt;b&gt;"), "<b>"); // decoded once, not stripped
+    // Took seconds when each of them searched the rest of the text
+    const int64_t before = nowMs();
+    const std::string open(1 << 20, '<');
+    CHECK_EQ(plain(open).size(), open.size());
+    CHECK_EQ(plain(open + ">").size(), open.size() + 1);
+    CHECK(nowMs() - before < 1000);
 }
 
 int main(int argc, char** argv) { return check::runAll(argc, argv); }

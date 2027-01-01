@@ -19,6 +19,11 @@ namespace {
 std::string jsonQuote(std::string_view text) {
     std::string out = "\"";
     for (char c : text) {
+        if (static_cast<unsigned char>(c) < 0x20) { // a line must stay one
+            constexpr char kHex[] = "0123456789abcdef";
+            out += {'\\', 'u', '0', '0', kHex[c >> 4], kHex[c & 15]};
+            continue;
+        }
         if (c == '"' || c == '\\') out.push_back('\\');
         out.push_back(c);
     }
@@ -40,6 +45,14 @@ bool sendNonBlocking(int fd, std::string_view payload) {
     return true;
 }
 
+// One of them may come, go, or change the phase while it is told
+void tellObservers(const std::vector<std::pair<int, BiometricClient::Observer>> &observers, const LumenIdPhase &phase, const std::string &detail) {
+    const auto snapshot = observers;
+    for (const auto &[id, fn] : snapshot) {
+        if (fn && std::ranges::any_of(observers, [id](const auto &entry) { return entry.first == id; })) fn(phase, detail);
+    }
+}
+
 } // namespace
 
 const char *lumenIdPhaseName(LumenIdPhase phase) {
@@ -57,7 +70,7 @@ const char *lumenIdPhaseName(LumenIdPhase phase) {
 // ---- LumenIdSocketClient ----
 
 LumenIdSocketClient::LumenIdSocketClient(uiui::wayland::EventLoop &loop, Options options)
-    : loop_(loop), options_(std::move(options)) {}
+    : loop_(loop), options_(std::move(options)), silence_(loop, [this] { cancel(); }) {}
 
 LumenIdSocketClient::~LumenIdSocketClient() {
     cancel();
@@ -77,6 +90,7 @@ void LumenIdSocketClient::unsubscribe(int id) {
 }
 
 void LumenIdSocketClient::closeSocket() {
+    silence_.stop();
     watch_.reset();
     if (fd_ >= 0) {
         ::close(fd_);
@@ -89,81 +103,68 @@ void LumenIdSocketClient::setPhase(LumenIdPhase next, const std::string &detail)
     if (phase_ == next && detail_ == detail) return;
     phase_ = next;
     detail_ = detail;
-    const auto snapshot = observers_;
-    for (const auto &[id, fn] : snapshot) {
-        if (fn) fn(phase_, detail_);
-    }
+    tellObservers(observers_, phase_, detail_);
 }
 
 bool LumenIdSocketClient::isLikely() const {
     return !isBlocked() && !options_.user.empty() && ::access(options_.socketPath.c_str(), W_OK) == 0;
 }
 
-void LumenIdSocketClient::startScan() {
-    closeSocket();
-    if (isBlocked() || options_.user.empty() || options_.socketPath.empty()) {
-        setPhase(LumenIdPhase::Hidden);
-        return;
-    }
-
+int LumenIdSocketClient::connectToDaemon() const {
     sockaddr_un addr{};
-    if (options_.socketPath.size() >= sizeof(addr.sun_path)) {
-        setPhase(LumenIdPhase::Hidden);
-        return;
-    }
-
-    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        setPhase(LumenIdPhase::Hidden);
-        return;
-    }
-
+    if (options_.socketPath.empty() || options_.socketPath.size() >= sizeof(addr.sun_path)) return -1;
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
     addr.sun_family = AF_UNIX;
     std::memcpy(addr.sun_path, options_.socketPath.c_str(), options_.socketPath.size() + 1);
-
-    const int rc = ::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr));
-    if (rc < 0 && errno != EINPROGRESS && errno != EAGAIN) {
+    // At once or not at all: a local socket has no connection that is under way (EAGAIN: its queue is full).
+    // What is at the other end says who is looking at us, so it has to be root's daemon, or one's own in a test.
+    ucred peer{};
+    socklen_t size = sizeof(peer);
+    if (::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) < 0 ||
+        ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0 || (peer.uid != 0 && peer.uid != ::geteuid())) {
         ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void LumenIdSocketClient::startScan() {
+    closeSocket();
+    ++scan_;
+    if (isBlocked() || options_.user.empty()) {
+        dropApproval();
         setPhase(LumenIdPhase::Hidden);
         return;
     }
+    approved_ = false; // the daemon forgets the last one with a new scan
 
+    fd_ = connectToDaemon();
     const std::string req =
         "{\"cmd\":\"verify\",\"user\":" + jsonQuote(options_.user) +
         ",\"issueApproval\":" + (options_.issueApproval ? "true" : "false") + "}\n";
-
-    if (rc == 0 && !sendNonBlocking(fd, req)) {
-        ::close(fd);
+    if (fd_ < 0 || !sendNonBlocking(fd_, req)) {
+        closeSocket();
         setPhase(LumenIdPhase::Hidden);
         return;
     }
+    watch_ = loop_.watch(fd_, EPOLLIN | EPOLLHUP | EPOLLERR, [this](uint32_t events) { onReadable(events); });
+    silence_.start(options_.longestSilence);
+}
 
-    fd_ = fd;
-    const bool needsSend = (rc < 0);
-    uint32_t events = uint32_t(EPOLLIN | EPOLLHUP | EPOLLERR) | (needsSend ? uint32_t(EPOLLOUT) : 0u);
-    auto pendingReq = std::make_shared<std::string>(needsSend ? req : std::string{});
-
-    watch_ = loop_.watch(fd_, events, [this, pendingReq](uint32_t ev) {
-        if ((ev & EPOLLOUT) && !pendingReq->empty()) {
-            int err = 0;
-            socklen_t len = sizeof(err);
-            if (::getsockopt(fd_, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0 || !sendNonBlocking(fd_, *pendingReq)) {
-                closeSocket();
-                setPhase(LumenIdPhase::Hidden);
-                return;
-            }
-            pendingReq->clear();
-            // Switch to read-only interest once request is sent
-            watch_ = loop_.watch(fd_, EPOLLIN | EPOLLHUP | EPOLLERR, [this](uint32_t rev) { onReadable(rev); });
-        }
-        if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-            onReadable(ev);
-        }
-    });
+// A match that nobody used must not log in whoever comes next
+void LumenIdSocketClient::dropApproval() {
+    if (!std::exchange(approved_, false)) return;
+    const int fd = connectToDaemon();
+    if (fd < 0) return;
+    sendNonBlocking(fd, "{\"cmd\":\"cancel\",\"user\":" + jsonQuote(options_.user) + "}\n");
+    ::close(fd);
 }
 
 void LumenIdSocketClient::onReadable(uint32_t events) {
     if (fd_ < 0) return;
+    const auto scan = scan_;
+    silence_.start(options_.longestSilence);
 
     char chunk[2048];
     bool closed = false;
@@ -186,7 +187,7 @@ void LumenIdSocketClient::onReadable(uint32_t events) {
         }
     }
 
-    while (fd_ >= 0) {
+    while (fd_ >= 0 && scan == scan_) {
         const auto nl = rxBuffer_.find('\n');
         if (nl == std::string::npos) break;
         std::string line = rxBuffer_.substr(0, nl);
@@ -195,7 +196,8 @@ void LumenIdSocketClient::onReadable(uint32_t events) {
         if (!line.empty()) handleLine(line);
     }
 
-    if ((closed || (events & (EPOLLHUP | EPOLLERR))) && fd_ >= 0) {
+    // Of this scan, and not of one that an observer has begun since
+    if ((closed || (events & (EPOLLHUP | EPOLLERR))) && fd_ >= 0 && scan == scan_) {
         closeSocket();
         if (phase_ == LumenIdPhase::Scanning || phase_ == LumenIdPhase::FaceDetected) {
             setPhase(LumenIdPhase::Timeout);
@@ -215,6 +217,7 @@ void LumenIdSocketClient::handleLine(std::string_view line) {
     } else if (event == "matched") {
         autoDismiss_ = (*parsed)["autoDismiss"].isBool() ? (*parsed)["autoDismiss"].boolean() : true;
         closeSocket();
+        approved_ = options_.issueApproval;
         setPhase(LumenIdPhase::Matched);
     } else if (event == "not_recognized") {
         closeSocket();
@@ -240,6 +243,7 @@ void LumenIdSocketClient::cancel() {
         sendNonBlocking(fd_, req);
     }
     closeSocket();
+    dropApproval();
     if (phase_ == LumenIdPhase::Scanning || phase_ == LumenIdPhase::FaceDetected) {
         setPhase(LumenIdPhase::Timeout);
     }
@@ -299,10 +303,7 @@ void MockBiometricClient::setPhase(LumenIdPhase next, const std::string &detail)
     if (phase_ == next && detail_ == detail) return;
     phase_ = next;
     detail_ = detail;
-    const auto snapshot = observers_;
-    for (const auto &[id, fn] : snapshot) {
-        if (fn) fn(phase_, detail_);
-    }
+    tellObservers(observers_, phase_, detail_);
 }
 
 void MockBiometricClient::startScan() {

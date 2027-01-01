@@ -1,5 +1,5 @@
-// A password in one page of its own: locked into memory, left out of core dumps, never reallocated, and
-// wiped when it is cleared, moved over or destroyed.
+// A password in one page of its own: locked into memory, left out of core dumps and of child processes, never
+// reallocated, and wiped when it is cleared, moved over or destroyed.
 #pragma once
 
 #include <cstddef>
@@ -19,7 +19,7 @@ public:
     Secret(const Secret &) = delete;
     Secret &operator=(const Secret &) = delete;
 
-    // All of the UTF-8 text, or none of it when it does not fit
+    // All of the UTF-8 text, or none of it when it does not fit or there is no memory
     bool append(std::string_view text);
     bool removeLastCharacter();
     void clear();

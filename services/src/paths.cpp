@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 
@@ -41,12 +42,21 @@ std::vector<std::string> dataDirs() {
 } // namespace paths
 
 std::optional<std::string> readFile(const std::string& path) {
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    // Apps name files too, as the picture of a notification: a pipe would keep the shell waiting, and a device such as
+    // /dev/zero never ends
+    constexpr size_t kMost = 64u << 20;
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return {};
+    struct stat info{};
     std::string out;
     char buffer[16384];
-    ssize_t n;
-    while ((n = read(fd, buffer, sizeof buffer)) > 0) out.append(buffer, size_t(n));
+    ssize_t n = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) ? 1 : -1;
+    while (n > 0) {
+        n = read(fd, buffer, sizeof buffer);
+        if (n < 0 && errno == EINTR) n = 1;
+        else if (n > 0) out.append(buffer, size_t(n));
+        if (out.size() > kMost) n = -1;
+    }
     close(fd);
     if (n < 0) return {};
     return out;
@@ -63,6 +73,7 @@ bool writeFileAtomic(const std::string& path, std::string_view content) {
     bool ok = true;
     while (ok && !content.empty()) {
         const ssize_t n = write(fd, content.data(), content.size());
+        if (n < 0 && errno == EINTR) continue;
         ok = n > 0;
         if (ok) content.remove_prefix(size_t(n));
     }

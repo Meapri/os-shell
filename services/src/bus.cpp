@@ -3,6 +3,8 @@
 #include <sys/epoll.h>
 
 #include <ctime>
+#include <mutex>
+#include <unordered_map>
 
 namespace os_services {
 namespace {
@@ -11,6 +13,26 @@ uint64_t nowUs() {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return uint64_t(ts.tv_sec) * 1'000'000 + uint64_t(ts.tv_nsec) / 1000;
+}
+
+constexpr int kRetries = 8, kRetryMs = 250;
+constexpr uint64_t kStableUs = 10'000'000; // after this long a connection counts as one that works
+
+// Per-instance, kept out of the public header to preserve ABI compatibility.
+struct Recovery {
+    std::function<void()> lost;
+    std::function<bool()> reopen;
+    Reactor::Id timer = 0;
+    int tries = 0;
+    uint64_t openedAt = 0;
+};
+std::mutex gRecoveryMutex;
+std::unordered_map<const Bus*, Recovery> gRecovery;
+
+Recovery* recoveryOf(const Bus* bus) {
+    const std::lock_guard lock(gRecoveryMutex);
+    const auto it = gRecovery.find(bus);
+    return it == gRecovery.end() ? nullptr : &it->second;
 }
 
 int onReply(sd_bus_message* m, void* data, sd_bus_error*) {
@@ -27,12 +49,12 @@ int onMatch(sd_bus_message* m, void* data, sd_bus_error*) {
 } // namespace
 
 bool Bus::openSession() {
-    close();
+    disconnect();
     return sd_bus_open_user(&bus_) >= 0 && attach();
 }
 
 bool Bus::openSystem() {
-    close();
+    disconnect();
     return sd_bus_open_system(&bus_) >= 0 && attach();
 }
 
@@ -43,6 +65,45 @@ bool Bus::attach() {
 }
 
 void Bus::close() {
+    disconnect();
+    if (const auto* recovery = recoveryOf(this)) {
+        reactor_.cancel(recovery->timer);
+        const std::lock_guard lock(gRecoveryMutex);
+        gRecovery.erase(this);
+    }
+}
+
+void Bus::onLost(std::function<void()> lost, std::function<bool()> reopen) {
+    const std::lock_guard lock(gRecoveryMutex);
+    Recovery& recovery = gRecovery[this];
+    recovery.lost = std::move(lost);
+    recovery.reopen = std::move(reopen);
+    recovery.openedAt = nowUs();
+}
+
+// Copies of the functions, because both may replace or forget them
+void Bus::lose() {
+    disconnect();
+    Recovery* recovery = recoveryOf(this);
+    if (!recovery) return;
+    if (nowUs() - recovery->openedAt > kStableUs) recovery->tries = 0;
+    retry();
+    if (const auto lost = recovery->lost) lost();
+}
+
+void Bus::retry() {
+    Recovery* recovery = recoveryOf(this);
+    if (!recovery || recovery->tries >= kRetries) return;
+    reactor_.cancel(recovery->timer);
+    recovery->timer = reactor_.after(kRetryMs << recovery->tries++, [this] {
+        Recovery* now = recoveryOf(this);
+        if (!now) return;
+        now->timer = 0;
+        if (const auto reopen = now->reopen; reopen && !reopen()) retry();
+    });
+}
+
+void Bus::disconnect() {
     reactor_.unwatch(watch_);
     reactor_.cancel(timer_);
     watch_ = timer_ = 0;
@@ -70,7 +131,7 @@ void Bus::process() {
     if (!bus_) return;
     if (r < 0) {
         // The bus is gone. Stop watching the dead socket, which would report EPOLLHUP forever.
-        close();
+        lose();
         return;
     }
     if (r > 0) pump(); // more to do, after the other sources had their turn
@@ -103,10 +164,15 @@ BusMessage Bus::methodCall(const std::string& destination, const std::string& pa
 }
 
 void Bus::call(BusMessage message, Reply reply, uint64_t timeoutUs) {
-    if (!bus_ || !message) return;
     auto* handler = new Reply(std::move(reply));
     sd_bus_slot* slot = nullptr;
-    if (sd_bus_call_async(bus_, &slot, message.get(), onReply, handler, timeoutUs) < 0) {
+    if (!bus_ || !message || sd_bus_call_async(bus_, &slot, message.get(), onReply, handler, timeoutUs) < 0) {
+        // Whoever waits for the answer must not wait forever
+        if (*handler)
+            reactor_.post([reply = std::move(*handler)] {
+                const sd_bus_error error = SD_BUS_ERROR_MAKE_CONST(SD_BUS_ERROR_DISCONNECTED, "The call could not be sent");
+                reply(nullptr, &error);
+            });
         delete handler;
         return;
     }

@@ -1,5 +1,8 @@
 # Sourced by the scenes. The window is 880x600 points at 200,100, unless a scene moves it.
 X=200 Y=100 H=600
+# A mouse and a keyboard that stay. Every `inject` brings its own and takes it away again; were those the only ones, the
+# app would have to bind a new wl_pointer within 50 ms each time, and what it misses until then the compositor drops.
+/tmp/bin/uiui-inject type "" move 60 770 sleep 100000000 & sleep .3
 # Nothing is timed here: a check waits until it holds, since the machine may be busy with other things.
 until_() { local i; for i in $(seq "${TRIES:-50}"); do eval "$1" && return 0; sleep .1; done; return 1; }
 settings() { rm -f /tmp/probe.in; start probe os-settings --stats "$@"; TRIES=150 until_ 'grep -q "^presented" $O/probe.log' || bad "the window appears" "$(tail -2 $O/probe.log)"; sleep "${SETTLE:-.6}"; }

@@ -9,6 +9,7 @@
 
 #include "Options.h"
 #include "os_services/reactor.hpp"
+#include <sys/types.h>
 #include <functional>
 #include <map>
 #include <optional>
@@ -45,9 +46,11 @@ class SingleInstance {
     int fd() const { return reactor_.fd(); }
     void dispatch() { reactor_.dispatch(); }
     std::function<void(const InstanceCommand &)> onCommand;
+    // Stops listening. Before a window takes itself apart, so that a launch in that moment opens the next one.
+    void close();
 
     const std::string &path() const { return path_; }
-    // One command to whoever listens on `path`. Nothing when nobody does.
+    // One command to whoever listens on `path`. Nothing when nobody does or it is just leaving, "" when it hangs.
     static std::optional<std::string> send(const std::string &path, std::string_view line, int timeoutMs = 1500);
 
     private:
@@ -65,4 +68,7 @@ class SingleInstance {
     os_services::Reactor reactor_;
     std::map<int, Client> clients_;
     int listener_ = -1;
+    os_services::Reactor::Id listenerWatch_ = 0;
+    dev_t device_ = 0; // of the socket, which may be another's by the time this one leaves
+    ino_t inode_ = 0;
 };

@@ -385,6 +385,7 @@ double airBetween(const Digit &left, const Digit &right, double height, double w
 double strokeOf(const std::vector<Edge> &one) {
     std::vector<double> all;
     for (const auto &edge : one) all.push_back(2 * edge.radius);
+    if (all.empty()) return kPointSize / 10; // a font without digits: the lock screen has to come all the same
     std::ranges::nth_element(all, all.begin() + long(all.size() / 2));
     return all[all.size() / 2];
 }

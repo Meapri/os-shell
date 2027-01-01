@@ -57,18 +57,22 @@ public:
 
     // Collects the output. `done` always runs, later and never from inside run().
     Id run(const std::vector<std::string>& argv, Done done = {}, const ProcessOptions& options = {});
-    // Delivers stdout line by line for as long as the process lives
+    // Delivers stdout line by line for as long as the process lives. It never outlives this process, nor the thread
+    // that started it, whichever way that ends.
     Id stream(const std::vector<std::string>& argv, Line onLine, Done onExit, const ProcessOptions& options = {});
     // Starts an application in its own session, with its output discarded
     bool detach(const std::vector<std::string>& argv, const ProcessOptions& options = {});
-    // Forgets the callbacks and terminates the process
+    // The same in a systemd scope of its own, so that the application is neither accounted to the unit this process
+    // runs in nor shares its fate. Without systemd it is a plain detach(). False when there is no such program.
+    bool detachScoped(const std::vector<std::string>& argv, const ProcessOptions& options = {});
+    // Forgets the callbacks and terminates the process, by force if it does not comply
     void kill(Id id);
 
 private:
     struct Child;
     Id start(const std::vector<std::string>& argv, const ProcessOptions& options, std::shared_ptr<Child> child,
              bool detached);
-    void readPipe(const std::shared_ptr<Child>& child, bool isError);
+    void readPipe(const std::shared_ptr<Child>& child, bool isError, int turns);
     void finish(const std::shared_ptr<Child>& child);
     void release(const std::shared_ptr<Child>& child);
 

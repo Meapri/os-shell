@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -214,7 +215,8 @@ void SystemControlService::start() {
 void SystemControlService::refresh() {
     sysState(this).audioMask = kAudioBoth;
     readAudio();
-    readBrightness();
+    if (brightnessFd_ >= 0) readBrightness();
+    else watchBrightness(); // there may be a screen with a backlight again
     readBattery();
     readNetwork();
     readTheme();
@@ -451,7 +453,15 @@ void SystemControlService::readBrightness() {
         // Reading both re-arms POLLPRI and returns the current actual_brightness with zero fd churn
         char buffer[32];
         const ssize_t n = pread(brightnessFd_, buffer, sizeof buffer, 0);
-        if (n > 0) now = parseInt64(std::string_view(buffer, size_t(n)));
+        if (n > 0) {
+            now = parseInt64(std::string_view(buffer, size_t(n)));
+        } else if (n == 0 || errno != EINTR) {
+            // The device is gone, and its file would report that without end
+            reactor_.unwatch(brightnessWatch_);
+            brightnessWatch_ = 0;
+            close(brightnessFd_);
+            brightnessFd_ = -1;
+        }
     }
     if (backlight_.empty() || brightnessBusy_) return;
     if (!now) now = readNumber(backlight_ + "/brightness");
@@ -802,6 +812,16 @@ void SystemControlService::connectWifi(const std::string& ssid, std::function<vo
 void SystemControlService::connectSystemBus() {
     if (!system_.openSystem()) return;
     sysState(this).systemBusOpen = true;
+    system_.onLost([this] {
+        sysState(this).systemBusOpen = false;
+        assign(bluetooth_, BluetoothState{}, bluetoothChanged);
+    }, [this] {
+        connectSystemBus();
+        if (!system_) return false;
+        readBattery();
+        readNetworkSoon(250);
+        return true;
+    });
     const std::string changedRule = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',";
     system_.match(changedRule + "sender='org.freedesktop.UPower',path='/org/freedesktop/UPower/devices/DisplayDevice'",
                   [this](sd_bus_message*) { readBattery(); });

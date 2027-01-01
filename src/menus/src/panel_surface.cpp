@@ -17,7 +17,9 @@ constexpr auto kFocusDelay = 30ms;
 } // namespace
 
 wayland::Size focusedOutput(const ShellContext &context) {
-    const auto outputs = context.app.outputs();
+    auto outputs = context.app.outputs();
+    // A new one is announced before its size is
+    std::erase_if(outputs, [](const auto &output) { return output.size.width <= 0 || output.size.height <= 0; });
     if (const auto *hypr = context.services.hypr)
         for (const auto &monitor : hypr->monitors())
             for (const auto &output : outputs)

@@ -28,6 +28,7 @@ class Page final : public uiui::ViewController {
     private:
     void viewDidLoad() override;
     void viewWillLayoutSubviews() override;
+    void catchUp();
     void display();
     void windows();
     void network();
@@ -66,5 +67,6 @@ class Page final : public uiui::ViewController {
     Form form_;
     std::shared_ptr<Cards> cards_;
     double inner_ = 0; // of a card, between its margins
+    bool catchingUp_ = false; // rows wait for the finger to go up
 };
 } // namespace settings

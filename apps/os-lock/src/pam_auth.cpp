@@ -208,6 +208,12 @@ struct PamAuthenticator::Shared {
         if (wake < 0) throw std::system_error(errno, std::generic_category(), "eventfd");
     }
     ~Shared() { close(wake); }
+    // With the mutex held
+    void tell(AuthResult answer) {
+        result = std::move(answer);
+        const uint64_t one = 1;
+        [[maybe_unused]] const auto written = write(wake, &one, sizeof(one));
+    }
 
     std::unique_ptr<AuthBackend> backend;
     int wake;
@@ -239,13 +245,21 @@ PamAuthenticator::~PamAuthenticator() {
 }
 
 bool PamAuthenticator::authenticate(Secret password, Completion done) {
+    return ask(std::move(password), std::move(done));
+}
+
+bool PamAuthenticator::authenticateBiometric(Completion done) {
+    return ask(std::nullopt, std::move(done));
+}
+
+bool PamAuthenticator::ask(std::optional<Secret> password, Completion done) {
     if (busy_) return false;
     busy_ = true;
     done_ = std::move(done);
     {
         const std::lock_guard lock(shared_->mutex);
+        shared_->biometricRequest = !password;
         shared_->request = std::move(password);
-        shared_->biometricRequest = false;
     }
     if (worker_.joinable()) {
         shared_->changed.notify_one();
@@ -255,28 +269,15 @@ bool PamAuthenticator::authenticate(Secret password, Completion done) {
     sigset_t all, before;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &before);
-    worker_ = std::thread([shared = shared_] { work(shared); });
-    pthread_sigmask(SIG_SETMASK, &before, nullptr);
-    return true;
-}
-
-bool PamAuthenticator::authenticateBiometric(Completion done) {
-    if (busy_) return false;
-    busy_ = true;
-    done_ = std::move(done);
-    {
+    try {
+        worker_ = std::thread([shared = shared_] { work(shared); });
+    } catch (const std::system_error &error) {
+        // No thread to be had right now. The next attempt may get one, so that is the answer, and not the end of the lock.
         const std::lock_guard lock(shared_->mutex);
         shared_->request.reset();
-        shared_->biometricRequest = true;
+        shared_->biometricRequest = false;
+        shared_->tell({AuthResult::Outcome::Unavailable, error.what()});
     }
-    if (worker_.joinable()) {
-        shared_->changed.notify_one();
-        return true;
-    }
-    sigset_t all, before;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &before);
-    worker_ = std::thread([shared = shared_] { work(shared); });
     pthread_sigmask(SIG_SETMASK, &before, nullptr);
     return true;
 }
@@ -301,9 +302,7 @@ void PamAuthenticator::work(const std::shared_ptr<Shared> &shared) {
             result = {AuthResult::Outcome::Unavailable, error.what()};
         }
         lock.lock();
-        shared->result = std::move(result);
-        const uint64_t one = 1;
-        [[maybe_unused]] const auto written = write(shared->wake, &one, sizeof(one));
+        shared->tell(std::move(result));
     }
 }
 

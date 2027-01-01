@@ -56,5 +56,9 @@ if(LUMEN_ID_TESTS)
     add_executable(lumen-id-tests tests/unit_tests.cpp)
     target_compile_options(lumen-id-tests PRIVATE -Wall -Wextra)
     target_link_libraries(lumen-id-tests PRIVATE lumen_id_core PkgConfig::PAM pthread)
+    # Both are tested from the outside
+    add_dependencies(lumen-id-tests lumen-idd pam_lumen_id)
+    target_compile_definitions(lumen-id-tests PRIVATE
+        LUMEN_IDD_PATH="$<TARGET_FILE:lumen-idd>" PAM_LUMEN_ID_PATH="$<TARGET_FILE:pam_lumen_id>")
     add_test(NAME lumen-id-unit COMMAND lumen-id-tests)
 endif()

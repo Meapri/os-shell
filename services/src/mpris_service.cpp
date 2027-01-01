@@ -30,6 +30,11 @@ MprisService::~MprisService() { bus_.close(); }
 
 bool MprisService::start() {
     if (!bus_.openSession()) return false;
+    bus_.onLost([this] {
+        if (entries_.empty()) return;
+        entries_.clear();
+        changed.emit();
+    }, [this] { return start(); });
     bus_.match("type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',"
                "member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'", [this](sd_bus_message* m) {
         const std::string name = readString(m), before = readString(m), now = readString(m);
@@ -48,7 +53,8 @@ bool MprisService::start() {
             if (interface == kPlayer) readPlayer(*entry, m);
             // Some players only say what became outdated
             const char* invalidated = nullptr;
-            bool stale = interface == kRoot;
+            // One that did not answer the first time has more to say than what changed
+            bool stale = interface == kRoot || !entry->loaded;
             if (!stale && sd_bus_message_enter_container(m, 'a', "s") > 0)
                 while (sd_bus_message_read_basic(m, 's', &invalidated) > 0) stale = true;
             if (stale) refresh(entry->player.busName);

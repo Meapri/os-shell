@@ -28,6 +28,9 @@ class TaskbarPanel final : public PanelInterface {
     bool isVisible() const override;
     void shutdown() override;
 
+    // After outputs came or went: call it from WaylandApp::setOutputsChangedHandler.
+    void syncOutputs();
+
     // Other panels tell the bar when they open and close: it stays up meanwhile and lights their button.
     void setPanelOpen(PanelId panel, bool open);
     // Reveals the bar for a moment

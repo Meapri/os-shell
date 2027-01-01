@@ -5,6 +5,7 @@
 #include "UiUiLinux/EventLoop.h"
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -62,6 +63,8 @@ public:
         std::string socketPath = "/run/lumen-id/lumen-id.sock";
         std::string user;
         bool issueApproval = false; // true in --greeter mode so pam_lumen_id.so can authorize greetd
+        // Longer than any scan. A daemon that hangs must not leave the lock screen scanning for ever, without a retry.
+        std::chrono::milliseconds longestSilence{45000};
     };
 
     LumenIdSocketClient(uiui::wayland::EventLoop &loop, Options options);
@@ -78,6 +81,8 @@ public:
     bool autoDismiss() const override { return autoDismiss_; }
 
 private:
+    int connectToDaemon() const; // -1 without one
+    void dropApproval();
     void onReadable(uint32_t events);
     void handleLine(std::string_view line);
     void closeSocket();
@@ -90,6 +95,9 @@ private:
     std::string rxBuffer_;
     LumenIdPhase phase_ = LumenIdPhase::Hidden;
     bool autoDismiss_ = true;
+    bool approved_ = false; // the daemon may still hold an approval for PAM
+    uint64_t scan_ = 0;     // an observer may start another one
+    uiui::wayland::Timer silence_;
     std::string detail_;
     int nextId_ = 1;
     std::vector<std::pair<int, Observer>> observers_;

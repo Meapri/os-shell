@@ -24,6 +24,12 @@ Exit status 2 for arguments it does not know.
 
 `$XDG_RUNTIME_DIR/os-settings.sock`, one line in, one line out: `show [ID]` → `ok`, `quit` → `ok`, `ping` → `ok PID`, anything else → `error …`.
 
+A window stops listening the moment it is told to close, so a launch right after that opens the next one. SIGTERM, SIGINT and SIGHUP close it the same way; a second one ends it at once.
+
+## What it listens to
+
+`hanul-ctl watch` runs while the section for the keyboard is open, `pactl subscribe` while the one for sound or Bluetooth is (`Model::listen`, `followBluetoothSound`). Both end two seconds or less after another section is opened, and with the window.
+
 ## What it writes
 
 - `~/.config/hypr/config/inputs.lua`: only the value the user changed, only if its key is on exactly one line with a plain literal. Everything else stays byte for byte.
@@ -47,10 +53,12 @@ The window opens at 880×600 and shrinks to 760×480. A sidebar of 192 runs its 
 |---|---|
 | `Cards` | the page: headings, rows and notes on the SDK's own inset list. A row says what it is at its left and keeps a box at its right for the page's controls |
 | `SectionList` | the sidebar, on the SDK's sidebar list |
-| `Form` | puts the SDK's controls into those boxes and keeps each one across refreshes, so that a drag or an animation is never cut off |
+| `Form` | puts the SDK's controls into those boxes and keeps each one across refreshes, per box, so that a drag or an animation is never cut off |
 | `Sheet` | what opens over the window: `LumenIdStudio`, `BrightnessSheet` and `QuestionSheet` |
 
 `Cards` fills the cells that changed itself. The SDK's `reconfigureItemsAtIndexPaths` crashes on a list with separators whose layout waits for an update, which every change of theme causes.
+
+A list whose rows come or go is set anew, which takes its controls out of the window for a moment. While one of them is held, `Page` lets the rows wait until it is let go (`Cards::postpone`); otherwise a service that reports in the middle of a click would swallow it.
 
 A sheet is configured after it has been made, never in its constructor: the SDK asks for a `shared_ptr` to it.
 
@@ -65,3 +73,5 @@ Switches, sliders and segments are the SDK's, in these greys. Its own greys lean
 ## Tests
 
 `tests/e2e.sh build/os-settings OUTDIR [SCENE...]` runs every scene in its own bubblewrap sandbox with a private headless Hyprland; see `tests/sandbox.sh`. The live session is never involved. The `lumen` scenes need `/usr/local/bin/lumen-id` to exist; `tests/fake_lumen_id.py` lies over it in the sandbox and draws a face, so no camera is used.
+
+`held`, `listeners` and `reopen` guard what is easily lost: a click while rows change, the end of what the app listens to, and a launch while the last window closes. `helpers.sh` keeps one mouse and one keyboard plugged in for the whole scene; with a new one for every `inject`, the compositor drops what the app has not bound in time.

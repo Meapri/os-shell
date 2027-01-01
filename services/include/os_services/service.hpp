@@ -4,6 +4,7 @@
 // inside dispatch(). The only call that is safe from another thread is Reactor::post().
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -24,7 +25,8 @@ public:
     virtual void dispatch() = 0;
 };
 
-// Multicast callback. Listeners may connect and disconnect from within a callback.
+// Multicast callback. Listeners may connect and disconnect from within a callback. One that was disconnected is not
+// called any more, not even by an emission that is under way: what it captured may be gone.
 template <typename... Args>
 class Signal {
 public:
@@ -39,7 +41,11 @@ public:
     }
     void emit(Args... args) const {
         const std::vector<Entry> snapshot(handlers_.begin(), handlers_.end());
-        for (const Entry& e : snapshot) (*e.handler)(args...);
+        for (const Entry& e : snapshot) {
+            const bool connected = &e == &snapshot.front()
+                || std::any_of(handlers_.begin(), handlers_.end(), [&e](const Entry& now) { return now.id == e.id; });
+            if (connected) (*e.handler)(args...);
+        }
     }
 
 private:

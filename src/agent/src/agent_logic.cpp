@@ -337,10 +337,14 @@ std::optional<CodeLine> readCode(std::string_view line, Listing &listing) {
         int count = 1;
         if (const auto plus = line.find('+'); plus != line.npos) {
             const char *end = line.data() + line.size();
+            // Of the answer's own making: far less than what fits, so that counting on never overflows
+            constexpr int kMost = 99'999'999;
             const auto read = std::from_chars(line.data() + plus + 1, end, first);
             if (read.ptr != end && *read.ptr == ',') {
                 std::from_chars(read.ptr + 1, end, count);
             }
+            first = std::clamp(first, 0, kMost);
+            count = std::clamp(count, 0, kMost);
         }
         listing.line = first;
         listing.digits = std::to_string(std::max(first, first + count - 1)).size();

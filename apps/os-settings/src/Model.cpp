@@ -23,6 +23,12 @@ constexpr int kAuditLines = 15;
 constexpr int kCodecSwitchMs = 8000;
 // Between two changes of the glass while its slider is dragged: about every second frame
 constexpr int kGlassPauseMs = 30;
+// A listener outlives its section by this: what was just set is still on its way, and sections are often flicked through
+constexpr int kListenerLingerMs = 2000;
+// By then a listener has said how things are. One that has nothing to say does not speak up
+constexpr int kFirstReportMs = 600;
+// A restarted input method that has not come back by then keeps the mode it starts with
+constexpr int kImeReturnMs = 10000;
 
 ProcessOptions plainLocale(int timeoutMs = 15000) {
     ProcessOptions options;
@@ -76,10 +82,25 @@ std::string readSysWord(const std::string &path) {
     const auto text = readFile(path);
     return text ? std::string(trim(*text)) : "";
 }
+SystemControlService::Options onlyListen(bool ime) {
+    SystemControlService::Options options;
+    // The one service that is always there has the rest
+    options.sysfs = options.stateDir = "/nonexistent";
+    options.systemBus = false;
+    options.watchIme = ime;
+    options.watchAudio = !ime;
+    return options;
+}
+
+SystemControlService::Options listenToNeither() {
+    SystemControlService::Options options;
+    options.watchIme = options.watchAudio = false;
+    return options;
+}
 } // namespace
 
 Model::Model(uiui::wayland::EventLoop &loop)
-    : loop_(loop), glassSender_([this](const std::string &lua, GlassTintSender::Done done) {
+    : system(listenToNeither()), loop_(loop), glassSender_([this](const std::string &lua, GlassTintSender::Done done) {
           // Nobody is told when it fails: without the plugin the value waits in its file
           processes_.run({"hyprctl", "repl", lua}, [this, done = std::move(done)](const ProcessResult &) {
               local_.after(kGlassPauseMs, done);
@@ -88,6 +109,72 @@ Model::Model(uiui::wayland::EventLoop &loop)
 
 Model::~Model() {
     *alive_ = false;
+}
+
+Model::Listener::Listener(uiui::wayland::EventLoop &loop, To what) : service(onlyListen(what == To::Ime)) {
+    service.start();
+    watch = loop.watch(service.fd(), EPOLLIN, [this](uint32_t) { service.dispatch(); });
+}
+
+// Starts what the section needs, and ends what nobody needs any more
+void Model::listen() {
+    if (needsIme() && !imeListener_) {
+        imeListener_ = std::make_unique<Listener>(loop_, Listener::To::Ime);
+        auto &service = imeListener_->service;
+        service.imeChanged.connect([this, &service] { imeReported(service.ime()); });
+        after(kFirstReportMs, [this] {
+            if (imeListener_ && imeListener_->service.ime() != ime_) imeReported(imeListener_->service.ime());
+        });
+    }
+    if (needsAudio() && !audioListener_) {
+        audioListener_ = std::make_unique<Listener>(loop_, Listener::To::Audio);
+        auto &service = audioListener_->service;
+        const auto take = [this, &service] {
+            audio_ = service.audio();
+            if (section_ == Section::Sound) refreshSoon();
+        };
+        service.audioChanged.connect(take);
+        service.failed.connect([this](const std::string &what) { failed(what); });
+        after(kFirstReportMs, [this] {
+            if (!audioListener_ || audioListener_->service.audio() == audio_) return;
+            audio_ = audioListener_->service.audio();
+            if (section_ == Section::Sound) refreshSoon();
+        });
+    }
+    if ((imeListener_ && !needsIme()) || (audioListener_ && !needsAudio())) {
+        after(kListenerLingerMs, [this] {
+            if (!needsIme()) imeListener_.reset();
+            if (!needsAudio()) audioListener_.reset();
+        });
+    }
+}
+
+void Model::failed(const std::string &what) {
+    failure = "적용하지 못했어요 · " + what;
+    refreshSoon();
+}
+
+void Model::imeReported(const ImeState &next) {
+    ime_ = next;
+    if (ime_.running && !imeModeToRestore_.empty()) {
+        // hanul-ime starts in English
+        const auto mode = std::exchange(imeModeToRestore_, {});
+        if (ime_.mode != mode) system.setIme(mode);
+        listen();
+    }
+    if (section_ == Section::Keyboard) {
+        readImeUnit();
+        refreshSoon();
+    }
+}
+
+// So that the section does not open on "not running" before its listener has said anything
+void Model::readImeOnce() {
+    processes_.run({paths::localBin() + "/hanul-ctl", "status"}, [this](const ProcessResult &r) {
+        const auto json = r.ok() && !imeListener_ ? Json::parse(trim(r.out)) : std::nullopt;
+        if (!json || !(*json)["mode"].isString()) return;
+        ime_ = {true, (*json)["mode"].string(), (*json)["active"].boolean(), (*json)["composing"].boolean()};
+    }, plainLocale(3000));
 }
 
 void Model::refreshSoon() {
@@ -205,17 +292,6 @@ void Model::startDeferred() {
     if (!forcedDark_) dark_ = !system.lightMode();
 
     system.themeChanged.connect([this] { readTheme(); });
-    system.imeChanged.connect([this] {
-        if (system.ime().running && !imeModeToRestore_.empty()) {
-            // hanul-ime starts in English
-            const auto mode = std::exchange(imeModeToRestore_, {});
-            if (system.ime().mode != mode) system.setIme(mode);
-        }
-        if (section_ == Section::Keyboard) {
-            readImeUnit();
-            refreshSoon();
-        }
-    });
     system.networkChanged.connect([this] {
         const bool on = system.network().wifiEnabled;
         // Not for the first reading: the section has asked for the list itself
@@ -229,7 +305,10 @@ void Model::startDeferred() {
         wifiWasOn_ = on;
         if (section_ == Section::Network) refreshSoon();
     });
+    // Read once at the start, for a section that opens before its listener has said anything
     system.audioChanged.connect([this] {
+        if (audioListener_) return;
+        audio_ = system.audio();
         if (section_ == Section::Sound) refreshSoon();
     });
     system.brightnessChanged.connect([this] {
@@ -246,10 +325,7 @@ void Model::startDeferred() {
     system.powerProfileChanged.connect([this] {
         if (section_ == Section::Battery) refreshSoon();
     });
-    system.failed.connect([this](const std::string &what) {
-        failure = "적용하지 못했어요 · " + what;
-        refreshSoon();
-    });
+    system.failed.connect([this](const std::string &what) { failed(what); });
     hyprland.changed.connect([this] {
         if (const bool now = windowMaximized(); std::exchange(wasMaximized_, now) != now) refreshSoon();
         if (section_ == Section::Windows) {
@@ -278,6 +354,7 @@ void Model::startDeferred() {
     attach(local_);
 
     enterAsync(section_);
+    if (!imeListener_) readImeOnce();
 
     bool needsRefresh = dark_ != prevDark || !(system.barPrefs() == initialBarPrefs_);
     if (section_ == Section::Display) {
@@ -310,6 +387,7 @@ void Model::ensureInputsWatched() {
 }
 
 void Model::enterAsync(Section section) {
+    listen();
     switch (section) {
         case Section::Display:
             if (fontName.empty()) {
@@ -457,7 +535,11 @@ std::string Model::displaySummary() const {
 // ---- Network ----
 
 void Model::scanWifi(bool rescan) {
-    if (scanning) return;
+    if (scanning) {
+        // The list on its way may be older than what this one is asked for
+        if (!rescan) scanAgain_ = true;
+        return;
+    }
     if (rescan) wifiStatus.clear();
     scanning = true;
     rescanning = rescan;
@@ -485,6 +567,7 @@ void Model::scanWifi(bool rescan) {
                 });
             }
             refreshSoon();
+            if (std::exchange(scanAgain_, false) && section_ == Section::Network) scanWifi(false);
         });
     }, plainLocale());
 }
@@ -538,9 +621,10 @@ void Model::followBluetoothSound(bool follow) {
         ProcessOptions options = plainLocale(0);
         cardEvents_ = processes_.stream({"pactl", "subscribe"}, [this](std::string_view line) {
             if (line.find(" on card ") != std::string_view::npos) readBluetoothSound();
-        }, [this](const ProcessResult &) {
-            // The sound server went away. It comes back when it was only restarted
+        }, [this](const ProcessResult &r) {
             cardEvents_ = 0;
+            if (!r.started) return; // there is no pactl, and there will be none in a moment
+            // The sound server went away. It comes back when it was only restarted
             after(3000, [this] {
                 if (section_ == Section::Bluetooth) followBluetoothSound(true);
             });
@@ -636,11 +720,16 @@ void Model::restartIme() {
     if (imeRestarting) return;
     imeRestarting = true;
     imeStatus.clear();
-    imeModeToRestore_ = system.ime().running ? system.ime().mode : "";
+    imeModeToRestore_ = ime_.running ? ime_.mode : "";
     refreshSoon();
-    processes_.run({"systemctl", "--user", "restart", kImeUnit}, [this](const ProcessResult &r) {
+    processes_.run({"systemctl", "--user", "restart", kImeUnit}, [this, turn = ++imeRestart_](const ProcessResult &r) {
         imeRestarting = false;
         if (!r.ok()) imeModeToRestore_.clear();
+        after(kImeReturnMs, [this, turn] {
+            if (turn != imeRestart_ || imeRestarting) return;
+            imeModeToRestore_.clear();
+            listen();
+        });
         imeStatus = r.ok() ? "한글 입력기를 다시 시작했어요" : "다시 시작하지 못했어요: " + reasonOf(r);
         readImeUnit();
         refreshSoon();

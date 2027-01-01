@@ -8,24 +8,41 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <sstream>
 
 namespace lumen_id {
 namespace {
 
-std::string readWholeFile(const std::string &path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return {};
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
+constexpr size_t kMaxFileBytes = 4 << 20; // a profile has about 10 KB
+constexpr int kMaxDepth = 16;
+
+enum class Reading { Done, Missing, Failed };
+
+// Only a regular file, and not through a link: this runs as root. One that cannot be read is not the same as none.
+Reading readWholeFile(const std::string &path, std::string &out) {
+    out.clear();
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return errno == ENOENT ? Reading::Missing : Reading::Failed;
+    struct stat info{};
+    bool fine = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
+    char chunk[16384];
+    while (fine) {
+        const ssize_t size = ::read(fd, chunk, sizeof(chunk));
+        if (size == 0) break;
+        if (size < 0 && errno == EINTR) continue;
+        fine = size > 0 && out.size() + size_t(size) <= kMaxFileBytes;
+        if (fine) out.append(chunk, size_t(size));
+    }
+    ::close(fd);
+    if (!fine) out.clear();
+    return fine ? Reading::Done : Reading::Failed;
 }
 
 // Simple cursor parser for structured user profile JSON files written by Store::saveUserProfiles.
@@ -74,46 +91,102 @@ struct Parser {
     }
     std::optional<double> parseNumber() {
         skipWs();
-        if (p >= s.size()) return std::nullopt;
-        const size_t start = p;
-        if (s[p] == '-' || s[p] == '+') ++p;
-        while (p < s.size() && (std::isdigit(static_cast<unsigned char>(s[p])) || s[p] == '.' || s[p] == 'e' || s[p] == 'E' || s[p] == '-' || s[p] == '+')) {
-            ++p;
-        }
-        if (p == start) return std::nullopt;
-        const std::string token(s.substr(start, p - start));
-        char *end = nullptr;
-        const double val = std::strtod(token.c_str(), &end);
-        if (!end || end == token.c_str()) return std::nullopt;
-        return val;
+        double value = 0;
+        const auto [end, error] = std::from_chars(s.data() + p, s.data() + s.size(), value);
+        if (error != std::errc{} || !std::isfinite(value)) return std::nullopt;
+        p = size_t(end - s.data());
+        return value;
     }
-    void skipValue() {
+    // Calls `item` for everything up to `close`. False, and for good, as soon as something is not as it should be: a loop
+    // that only skipped it would not get any further.
+    template <typename Item> bool each(char close, Item item) {
+        if (consume(close)) return true;
+        do {
+            if (!item()) return false;
+        } while (consume(','));
+        return consume(close);
+    }
+    // Calls `member` with every key of an object
+    template <typename Member> bool eachMember(Member member) {
+        return consume('{') && each('}', [&] {
+            const auto key = parseString();
+            return key && consume(':') && member(*key);
+        });
+    }
+    bool skipValue(int depth = 0) {
         skipWs();
-        if (p >= s.size()) return;
-        const char c = s[p];
-        if (c == '"') {
-            parseString();
-        } else if (c == '{') {
-            ++p;
-            while (p < s.size() && !consume('}')) {
-                parseString();
-                consume(':');
-                skipValue();
-                consume(',');
-            }
-        } else if (c == '[') {
-            ++p;
-            while (p < s.size() && !consume(']')) {
-                skipValue();
-                consume(',');
-            }
-        } else {
-            while (p < s.size() && s[p] != ',' && s[p] != '}' && s[p] != ']' && !std::isspace(static_cast<unsigned char>(s[p]))) {
-                ++p;
-            }
+        if (p >= s.size() || depth > kMaxDepth) return false;
+        if (s[p] == '"') return parseString().has_value();
+        if (s[p] == '{') return eachMember([&](const std::string &) { return skipValue(depth + 1); });
+        if (consume('[')) return each(']', [&] { return skipValue(depth + 1); });
+        for (const std::string_view word : {"true", "false", "null"}) {
+            if (s.substr(p, word.size()) == word) return p += word.size(), true;
         }
+        return parseNumber().has_value();
     }
 };
+
+bool parseEmbedding(Parser &parser, std::vector<Embedding> &out) {
+    Embedding emb{};
+    size_t count = 0;
+    double square = 0;
+    const bool fine = parser.consume('[') && parser.each(']', [&] {
+        const auto number = parser.parseNumber();
+        if (!number || count == emb.size() || std::fabs(*number) > 1e6) return false;
+        emb[count++] = float(*number);
+        square += *number * *number;
+        return true;
+    });
+    if (!fine || count != emb.size() || square < 1e-12) return false;
+    l2Normalize(emb);
+    out.push_back(emb);
+    return true;
+}
+
+bool parseProfile(Parser &parser, FaceProfile &out) {
+    return parser.eachMember([&](const std::string &key) {
+        if (key == "id" || key == "label") {
+            auto text = parser.parseString();
+            if (!text) return false;
+            (key == "id" ? out.id : out.label) = std::move(*text);
+            return true;
+        }
+        if (key == "createdAt") {
+            const auto number = parser.parseNumber();
+            if (!number || std::fabs(*number) > 1e15) return false;
+            out.createdAt = static_cast<int64_t>(*number);
+            return true;
+        }
+        if (key == "embeddings") return parser.consume('[') && parser.each(']', [&] { return parseEmbedding(parser, out.embeddings); });
+        return parser.skipValue();
+    });
+}
+
+// All of the file, or nothing of it
+bool parseProfiles(std::string_view text, std::vector<FaceProfile> &out) {
+    Parser parser{text, 0};
+    const bool fine = parser.eachMember([&](const std::string &key) {
+        if (key != "profiles") return parser.skipValue();
+        return parser.consume('[') && parser.each(']', [&] {
+            FaceProfile profile;
+            if (!parseProfile(parser, profile)) return false;
+            if (!profile.id.empty() && !profile.embeddings.empty()) out.push_back(std::move(profile));
+            return true;
+        });
+    });
+    if (!fine) out.clear();
+    return fine;
+}
+
+// False when there is a file which could not be read: writing a new one would lose what is in it. A damaged one can be
+// replaced, and counts as empty.
+bool readProfiles(const std::string &path, std::vector<FaceProfile> &out) {
+    std::string raw;
+    const auto reading = readWholeFile(path, raw);
+    if (reading != Reading::Done) return reading == Reading::Missing;
+    if (!parseProfiles(raw, out)) std::fprintf(stderr, "lumen-id: %s is damaged: no face in it counts\n", path.c_str());
+    return true;
+}
 
 } // namespace
 
@@ -138,40 +211,50 @@ bool Store::writeFileAtomic(const std::string &path, const std::string &content,
         }
     }
 
-    const std::string tmp = path + ".tmp." + std::to_string(::getpid());
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    // A name of its own, so that nobody else writes to it or has put a link there
+    std::string tmp = path + ".tmp.XXXXXX";
+    const int fd = ::mkostemp(tmp.data(), O_CLOEXEC);
     if (fd < 0) {
         if (errorOut) *errorOut = std::string("open failed: ") + std::strerror(errno);
         return false;
     }
-
-    size_t written = 0;
-    while (written < content.size()) {
-        const ssize_t n = ::write(fd, content.data() + written, content.size() - written);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errorOut) *errorOut = std::string("write failed: ") + std::strerror(errno);
-            ::close(fd);
-            ::unlink(tmp.c_str());
-            return false;
-        }
-        written += size_t(n);
-    }
-    ::fchmod(fd, mode);
-    ::fsync(fd);
-    ::close(fd);
-
-    if (::rename(tmp.c_str(), path.c_str()) < 0) {
-        if (errorOut) *errorOut = std::string("rename failed: ") + std::strerror(errno);
+    const auto fail = [&](const char *what) {
+        if (errorOut) *errorOut = std::string(what) + " failed: " + std::strerror(errno);
         ::unlink(tmp.c_str());
         return false;
+    };
+
+    size_t written = 0;
+    bool fine = true;
+    while (fine && written < content.size()) {
+        const ssize_t n = ::write(fd, content.data() + written, content.size() - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n > 0) written += size_t(n);
+        else fine = false;
+    }
+    // Not renamed before it is all there: after a power cut there is the old file or the new one
+    fine = fine && ::fchmod(fd, mode) == 0 && ::fsync(fd) == 0;
+    const int error = errno;
+    if (::close(fd) != 0 && fine) return fail("close");
+    if (!fine) {
+        errno = error;
+        return fail("write");
+    }
+    if (::rename(tmp.c_str(), path.c_str()) < 0) return fail("rename");
+
+    if (const int directory = ::open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); directory >= 0) {
+        ::fsync(directory);
+        ::close(directory);
     }
     return true;
 }
 
 DaemonConfig Store::loadConfig() const {
     DaemonConfig cfg;
-    const std::string raw = readWholeFile(configPath());
+    std::string raw;
+    const auto reading = readWholeFile(configPath(), raw);
+    // Perhaps it says that Lumen ID is off
+    if (reading == Reading::Failed) cfg.enabled = false;
     if (raw.empty()) return cfg;
 
     if (auto v = jsonGetBool(raw, "enabled")) cfg.enabled = *v;
@@ -179,8 +262,8 @@ DaemonConfig Store::loadConfig() const {
     if (auto v = jsonGetString(raw, "devicePath")) cfg.devicePath = *v;
     if (auto v = jsonGetString(raw, "modelDir"); v && !v->empty()) cfg.modelDir = *v;
     if (auto v = jsonGetNumber(raw, "threshold")) cfg.threshold = float(std::clamp(*v, 0.20, 0.90));
-    if (auto v = jsonGetNumber(raw, "timeoutMs")) cfg.timeoutMs = std::clamp(int(*v), 1500, 30000);
-    if (auto v = jsonGetNumber(raw, "requiredMatches")) cfg.requiredMatches = std::clamp(int(*v), 1, 5);
+    if (auto v = jsonGetNumber(raw, "timeoutMs")) cfg.timeoutMs = int(std::clamp(*v, 1500.0, 30000.0));
+    if (auto v = jsonGetNumber(raw, "requiredMatches")) cfg.requiredMatches = int(std::clamp(*v, 1.0, 5.0));
     return cfg;
 }
 
@@ -202,61 +285,7 @@ bool Store::saveConfig(const DaemonConfig &config, std::string *errorOut) const 
 std::vector<FaceProfile> Store::loadUserProfiles(const std::string &user) const {
     std::vector<FaceProfile> profiles;
     if (!isValidUsername(user)) return profiles;
-    const std::string raw = readWholeFile(userPath(user));
-    if (raw.empty()) return profiles;
-
-    Parser parser{raw, 0};
-    if (!parser.consume('{')) return profiles;
-    while (parser.p < raw.size() && !parser.consume('}')) {
-        auto key = parser.parseString();
-        if (!key || !parser.consume(':')) break;
-        if (*key != "profiles") {
-            parser.skipValue();
-            parser.consume(',');
-            continue;
-        }
-        if (!parser.consume('[')) break;
-        while (parser.p < raw.size() && !parser.consume(']')) {
-            if (!parser.consume('{')) break;
-            FaceProfile prof;
-            while (parser.p < raw.size() && !parser.consume('}')) {
-                auto pk = parser.parseString();
-                if (!pk || !parser.consume(':')) break;
-                if (*pk == "id") {
-                    if (auto v = parser.parseString()) prof.id = *v;
-                } else if (*pk == "label") {
-                    if (auto v = parser.parseString()) prof.label = *v;
-                } else if (*pk == "createdAt") {
-                    if (auto v = parser.parseNumber()) prof.createdAt = static_cast<int64_t>(*v);
-                } else if (*pk == "embeddings") {
-                    if (parser.consume('[')) {
-                        while (parser.p < raw.size() && !parser.consume(']')) {
-                            if (!parser.consume('[')) break;
-                            Embedding emb{};
-                            size_t idx = 0;
-                            while (parser.p < raw.size() && !parser.consume(']')) {
-                                auto num = parser.parseNumber();
-                                if (num && idx < emb.size()) emb[idx] = float(*num);
-                                ++idx;
-                                parser.consume(',');
-                            }
-                            if (idx == emb.size()) {
-                                l2Normalize(emb);
-                                prof.embeddings.push_back(emb);
-                            }
-                            parser.consume(',');
-                        }
-                    }
-                } else {
-                    parser.skipValue();
-                }
-                parser.consume(',');
-            }
-            if (!prof.id.empty() && !prof.embeddings.empty()) profiles.push_back(std::move(prof));
-            parser.consume(',');
-        }
-        parser.consume(',');
-    }
+    readProfiles(userPath(user), profiles);
     return profiles;
 }
 
@@ -267,10 +296,13 @@ bool Store::saveUserProfiles(const std::string &user, const std::vector<FaceProf
         return false;
     }
 
-    std::error_code ec;
     const std::string usersDir = dataDir_ + "/users";
+    std::error_code ec;
     std::filesystem::create_directories(usersDir, ec);
-    ::chmod(usersDir.c_str(), 0700);
+    if (::chmod(usersDir.c_str(), 0700) != 0) {
+        if (errorOut) *errorOut = std::string("chmod failed: ") + std::strerror(errno);
+        return false;
+    }
 
     std::ostringstream out;
     out << std::setprecision(7);
@@ -298,7 +330,15 @@ bool Store::saveUserProfiles(const std::string &user, const std::vector<FaceProf
 }
 
 bool Store::addProfile(const std::string &user, const FaceProfile &profile, std::string *errorOut) const {
-    auto profiles = loadUserProfiles(user);
+    std::vector<FaceProfile> profiles;
+    if (!isValidUsername(user)) {
+        if (errorOut) *errorOut = "invalid username";
+        return false;
+    }
+    if (!readProfiles(userPath(user), profiles)) {
+        if (errorOut) *errorOut = "the enrolled faces cannot be read";
+        return false;
+    }
     profiles.push_back(profile);
     return saveUserProfiles(user, profiles, errorOut);
 }
@@ -312,7 +352,11 @@ bool Store::deleteProfile(const std::string &user, const std::string &profileId,
     if (deleteAll) {
         return saveUserProfiles(user, {}, errorOut);
     }
-    auto profiles = loadUserProfiles(user);
+    std::vector<FaceProfile> profiles;
+    if (!readProfiles(userPath(user), profiles)) {
+        if (errorOut) *errorOut = "the enrolled faces cannot be read";
+        return false;
+    }
     const size_t before = profiles.size();
     profiles.erase(std::remove_if(profiles.begin(), profiles.end(),
                                   [&](const FaceProfile &p) { return p.id == profileId; }),

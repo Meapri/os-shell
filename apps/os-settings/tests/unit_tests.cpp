@@ -13,6 +13,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -240,6 +241,47 @@ void sharesOneInstance() {
     CHECK(os_services::fileExists(stale));
     SingleInstance third(stale);
     CHECK(third.acquire({Kind::Show, {}}) == Result::Primary);
+
+    // One that leaves while a launch waits for its answer: that launch opens the next window, and keeps its socket
+    const auto leaving = dir.path + "/leaving.sock";
+    auto old = std::make_unique<SingleInstance>(leaving);
+    CHECK(old->acquire({Kind::Show, {}}) == Result::Primary);
+    SingleInstance next(leaving);
+    std::atomic<int> outcome{-1};
+    std::thread launch([&] { outcome = int(next.acquire({Kind::Show, {}})); });
+    pollfd waiting{old->fd(), POLLIN, 0};
+    CHECK(poll(&waiting, 1, 2000) == 1);
+    old->close();
+    launch.join();
+    CHECK(outcome == int(Result::Primary));
+    old.reset();
+    CHECK(os_services::fileExists(leaving));
+
+    // The same when the launch came first to the path
+    SingleInstance late(leaving);
+    std::filesystem::remove(leaving);
+    CHECK(late.acquire({Kind::Show, {}}) == Result::Primary);
+    next.close();
+    CHECK(os_services::fileExists(leaving));
+    late.close();
+    late.close();
+    CHECK(!os_services::fileExists(leaving));
+
+    // One that hangs holds nobody up for longer than asked, not even with its queue full
+    const auto hung = dir.path + "/hung.sock";
+    SingleInstance hanging(hung);
+    CHECK(hanging.acquire({Kind::Show, {}}) == Result::Primary);
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<int> queue;
+    std::strcpy(address.sun_path, hung.c_str());
+    for (int i = 0; i < 32; ++i) {
+        queue.push_back(socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0));
+        if (connect(queue.back(), reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) break;
+    }
+    CHECK(queue.size() < 32);
+    CHECK(SingleInstance::send(hung, "ping", 100) == "");
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+    for (const int client : queue) close(client);
 
     // The default path follows the environment
     setenv("XDG_RUNTIME_DIR", dir.path.c_str(), 1);

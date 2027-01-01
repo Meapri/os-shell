@@ -1,5 +1,6 @@
 #include "os_shell/core/ipc_server.hpp"
 
+#include <fcntl.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -87,6 +88,7 @@ bool IpcServer::start(std::string path, std::string *error) {
     }
     if (stat(path.c_str(), &info) == 0) inode_ = info.st_ino;
     listener_ = fd;
+    spare_ = open("/dev/null", O_RDONLY | O_CLOEXEC);
     path_ = std::move(path);
     watch_ = loop_.watch(fd, EPOLLIN, [this](uint32_t) { accept(); });
     return true;
@@ -98,6 +100,7 @@ void IpcServer::stop() {
     if (listener_ < 0) return;
     close(listener_);
     listener_ = -1;
+    if (spare_ >= 0) close(std::exchange(spare_, -1));
     // Only our own: a newer shell may have replaced it
     struct stat info{};
     if (lstat(path_.c_str(), &info) == 0 && info.st_ino == inode_) unlink(path_.c_str());
@@ -107,7 +110,17 @@ void IpcServer::accept() {
     while (listener_ >= 0) {
         const int fd = accept4(listener_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (fd < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            // Without a descriptor left the client stays in the queue, and the loop would be told about it without end.
+            // The one in reserve takes it in, to turn it away.
+            if ((errno == EMFILE || errno == ENFILE) && spare_ >= 0) {
+                close(std::exchange(spare_, -1));
+                const int refused = accept4(listener_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                const bool took = refused >= 0;
+                if (took) close(refused);
+                spare_ = open("/dev/null", O_RDONLY | O_CLOEXEC);
+                if (took) continue;
+            }
             return;
         }
         // Fast path: os-shell-ctl sends the whole request before we even accept, so try a single
