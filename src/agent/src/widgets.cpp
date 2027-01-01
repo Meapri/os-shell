@@ -102,6 +102,7 @@ ButtonPtr makeButton(Style style, std::string title, std::string_view icon, doub
     button->setConfiguration(look);
     if (style == Style::Gray) {
         button->layer()->setCornerRadius(height / 2);
+        button->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
         lift(*button);
     }
     button->setAction([perform = std::move(action)](const auto &) { perform(); });
@@ -131,6 +132,7 @@ std::shared_ptr<LinuxTextField> makeField() {
     field->setContentInsets({0, 14, 0, 14});
     field->setBackgroundColor(ink::fill());
     field->layer()->setCornerRadius(kComposer / 2);
+    field->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
     lift(*field);
     return field;
 }

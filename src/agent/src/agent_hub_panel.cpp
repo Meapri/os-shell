@@ -26,7 +26,7 @@ constexpr double kSpace = 320; // of an Agent Space's picture
 constexpr double kBetween = 28;
 constexpr double kPage = 56;   // where the columns begin below their titles
 constexpr double kWindowRow = 36;
-constexpr double kRound = 13;  // of the picture, as of a row
+constexpr double kRound = 14;  // of the picture, matching window corners
 } // namespace
 
 struct AgentHubPanel::Impl final : PanelSurface {

@@ -256,7 +256,7 @@ std::shared_ptr<Badge> Badge::create() {
     auto view = std::make_shared<Badge>();
     view->setUserInteractionEnabled(false);
     view->setHidden(true);
-    view->addSubview(view->plate_ = plate(kHeight / 2, color::ink(), true));
+    view->addSubview(view->plate_ = plate(kHeight / 2, color::ink()));
     view->addSubview(view->label_ = label("", 10, FontWeight::Semibold, color::inverse()));
     return view;
 }
@@ -373,7 +373,7 @@ std::shared_ptr<ActionButton> ActionButton::create() {
 
 void ActionButton::seat(const RectD &frame, double radius) const {
     pill_->setFrame(rect(frame));
-    setRadius(*pill_, radius, radius >= capsule(frame.width, frame.height));
+    setRadius(*pill_, radius, isCircle(frame.width, frame.height, radius));
 }
 
 void ActionButton::choose(bool chosen, double seconds) {

@@ -66,6 +66,7 @@ std::shared_ptr<uiui::Label> makeWallpaperLabel(double pointSize, uiui::FontWeig
 std::shared_ptr<PressableView> PressableView::create(double cornerRadius) {
     auto view = std::make_shared<PressableView>();
     view->layer()->setCornerRadius(cornerRadius);
+    view->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
     auto hover = std::make_shared<HoverRecognizer>();
     hover->addTarget(view, &PressableView::hoverDidChange);
     view->addGestureRecognizer(hover);

@@ -39,7 +39,6 @@ constexpr double kPill = kBarHeight - 2 * kInset, kCell = kPill + 4, kNarrowest 
 constexpr const char *kOverflow = "tray"; // the owner of the menu with the icons that have no room
 constexpr double kIcon = 24, kFullBleed = .88, kTrayIcon = 16;
 constexpr double kRaise = 2, kDot = 10 / 3.; // an app makes way for the dot below it
-constexpr double kAppRadius = 11;      // of the pill under an app, whose picture has corners of its own
 constexpr double kTipHeight = 28, kTipPad = 12, kTipWidth = 300;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kMenuPatience = 4s; // for the menu of an app: one that comes later takes the keyboard out of the blue
@@ -102,7 +101,7 @@ class Wash final {
         if (target_ == seat) return;
         const auto move = [&] {
             ui::place(*view, seat);
-            ui::setRadius(*view, radius, radius >= ui::capsule(seat.width, seat.height));
+            ui::setRadius(*view, radius, ui::isCircle(seat.width, seat.height, radius));
         };
         std::exchange(target_, seat) ? ui::easeOut(.16, move) : View::performWithoutAnimation(move);
     }
@@ -1160,12 +1159,12 @@ struct TaskbarPanel::Impl {
             auto &app = apps[i];
             app.item->button->setHidden(i >= fit.visible);
             if (i < fit.visible) {
-                place(app.item, 2 + double(i) * fit.slot, fit.slot, wide, kAppRadius);
+                place(app.item, 2 + double(i) * fit.slot, fit.slot, wide);
                 mark(app);
             }
         }
         more->button->setHidden(!fit.overflow);
-        if (fit.overflow) place(more, 2 + double(fit.visible) * fit.slot, fit.slot, wide, kAppRadius);
+        if (fit.overflow) place(more, 2 + double(fit.visible) * fit.slot, fit.slot, wide);
         if (const auto key = hovered.lock(); key && key->strip) {
             if (key->button->isHidden()) hover(key, false);
             else key->strip->wash.aim(key->seat, key->radius);

@@ -73,7 +73,7 @@ public:
         row->pill_->setUserInteractionEnabled(false);
         row->pill_->setBackgroundColor(tone::fill());
         row->pill_->setHidden(true);
-        menus::setCorner(*row->pill_, 13);
+        menus::setCorner(*row->pill_, std::min(menus::kPanelRadius - 6., (kRow - 2.) / 2.));
         menus::lift(*row->pill_);
         row->setPointerInteractionEnabled(true);
         row->run(std::move(action));
@@ -106,7 +106,9 @@ public:
 protected:
     void layoutSubviews() override {
         Button::layoutSubviews();
-        pill_->setFrame({6, 1, bounds().size.width - 12, bounds().size.height - 2});
+        const double height = std::max(0., bounds().size.height - 2);
+        pill_->setFrame({6, 1, bounds().size.width - 12, height});
+        menus::setCorner(*pill_, std::min(menus::kPanelRadius - 6., height / 2));
     }
 
 private:
@@ -755,12 +757,12 @@ struct ControlCenterPanel::Impl {
         note_ = put(player, make_shared<View>(), {kPad, 4, kMedia, kMedia});
         note_->setBackgroundColor(tone::fill());
         note_->setUserInteractionEnabled(false);
-        menus::setCorner(*note_, 8);
+        menus::setCorner(*note_, menus::kPanelRadius - kPad);
         put(*note_, SymbolView::create("music.note", 17), note_->bounds());
         cover_ = put(player, make_shared<ImageView>(), {kPad, 4, kMedia, kMedia});
         cover_->setUserInteractionEnabled(false);
         cover_->setClipsToBounds(true);
-        menus::setCorner(*cover_, 8);
+        menus::setCorner(*cover_, menus::kPanelRadius - kPad);
         cover_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
         song_ = put(player, menus::makeLabel(12.5, FontWeight::Semibold), {kPad + 50, 7, 142, 17});
         artist_ = put(player, menus::makeLabel(11, FontWeight::Medium, tone::sub()), {kPad + 50, 25, 142, 15});

@@ -10,6 +10,7 @@
 #include "os_shell/shell_context.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -23,6 +24,9 @@ namespace os_shell::bar::ui {
 inline constexpr double kInset = 4;
 // The corners of a capsule, or of a circle
 inline double capsule(double width, double height) { return std::min(width, height) / 2; }
+inline bool isCircle(double width, double height, double radius) {
+    return std::abs(width - height) <= .5 && radius >= capsule(width, height) - 1e-6;
+}
 
 // One curve for all of it: at full speed at once and slower all the way, cubic-bezier(0.23, 1, 0.32, 1) but for a hair.
 // It is a spring let go at the speed of its own decay, so one that is interrupted goes on from where it is.

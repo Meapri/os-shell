@@ -69,7 +69,7 @@ class TaskRail::Cell final : public CollectionViewListCell {
         const auto content = contentView();
         pill_ = place(content, std::make_shared<View>());
         pill_->setBackgroundColor(ink::fill());
-        pill_->layer()->setCornerRadius(13);
+        pill_->layer()->setCornerRadius(16);
         pill_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
         pill_->setUserInteractionEnabled(false);
         lift(*pill_);

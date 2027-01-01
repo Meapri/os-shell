@@ -230,7 +230,7 @@ std::shared_ptr<PanelButton> PanelButton::create(Style style, std::function<void
     auto button = std::make_shared<PanelButton>();
     button->style_ = std::move(style);
     button->image_ = symbol(button->style_.symbol, button->style_.symbolPoints, ImageSymbolWeight::Semibold);
-    button->layer()->setCornerRadius(button->style_.height / 2);
+    setCorner(*button, button->style_.height / 2);
     if (button->style_.leading) {
         // Titles below one another begin in one line, whatever their symbols measure
         button->setContentHorizontalAlignment(ButtonHorizontalAlignment::Left);
@@ -430,7 +430,7 @@ std::shared_ptr<LinuxTextField> makeField(const std::string &placeholder) {
     field->setPlaceholderColor(tone::sub());
     field->setContentInsets({0, 14, 0, 14});
     field->setBackgroundColor(tone::fill());
-    field->layer()->setCornerRadius(17);
+    setCorner(*field, 17);
     lift(*field);
     return field;
 }
