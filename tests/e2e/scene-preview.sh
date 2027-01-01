@@ -47,9 +47,9 @@ is "clicking preview card closes preview" "$(preview)" false
 # 6. Hover again, bridge to card #2 close button (top-right of right card) and close it
 inject move 639 772; sleep .8
 is "preview reopens cleanly" "$(preview)" true
-# Right card spans roughly x=642..854, y=574..730; close button is at top-right ~(840, 588)
-inject move 639 750 move 748 650; sleep .25
-inject move 839 587; sleep .25
+# Right card spans roughly x=641..845, y=593..739; close button is at top-right ~(831, 606)
+inject move 639 750 move 742 666; sleep .25
+inject move 831 606; sleep .25
 part preview-close-hover "340,520 600x280"
 inject click; sleep .5
 is "close button closes second window" "$(hyprctl -j clients | jq -r 'map(select(.class == "kitty")) | length')" 1

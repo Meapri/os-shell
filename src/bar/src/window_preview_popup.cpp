@@ -15,10 +15,10 @@ using os_services::HyprMonitor;
 using os_services::HyprWindow;
 
 namespace {
-// Outer glass and concentric inner cards: R_outer(20) - kPad(8) = kCardRadius(12), thumb = 8.
-constexpr double kRadius = 20, kPad = 8, kCardRadius = kRadius - kPad, kThumbRadius = 8;
-constexpr double kCardWidth = 212, kMinCardWidth = 156, kCardHeight = 156, kCardGap = 6;
-constexpr double kHeader = 28, kCardPad = 6, kIcon = 15, kClose = 20;
+// Outer glass and concentric inner cards: R_outer(16) - kPad(5) = kCardRadius(11), R_card(11) - kCardPad(4) = kThumbRadius(7).
+constexpr double kRadius = 16, kPad = 5, kCardRadius = kRadius - kPad, kThumbRadius = kCardRadius - 4;
+constexpr double kCardWidth = 204, kMinCardWidth = 152, kCardHeight = 146, kCardGap = 4;
+constexpr double kHeader = 26, kCardPad = 4, kIcon = 14, kClose = 20;
 constexpr double kRise = .14, kFall = .11, kTravel = 5;
 constexpr size_t kCapturesAtOnce = 3;
 constexpr int kCaptureTries = 2;
@@ -160,23 +160,23 @@ struct WindowPreviewPopup::Card {
         ui::place(*tile, {0, 0, w, h});
         tile->seat({0, 0, w, h}, kCardRadius);
         ui::place(*activePlate, {0, 0, w, h});
-        ui::place(*closeBtn, {w - kClose - 5, (kHeader - kClose) / 2 + 1, kClose, kClose});
+        ui::place(*closeBtn, {w - kClose - 3, (kHeader - kClose) / 2, kClose, kClose});
         layoutHeader();
         layoutThumb();
     }
 
     void layoutHeader() {
         const double w = rect.width;
-        const double iconX = kCardPad + 1;
+        const double iconX = kCardPad + 2;
         icon->setHidden(!hasIcon);
-        ui::place(*icon, {iconX, (kHeader - kIcon) / 2 + 1, kIcon, kIcon});
-        const double textX = hasIcon ? iconX + kIcon + 6 : kCardPad + 2;
+        ui::place(*icon, {iconX, (kHeader - kIcon) / 2, kIcon, kIcon});
+        const double textX = hasIcon ? iconX + kIcon + 5 : kCardPad + 2;
         const bool showClose = hovered || closeHovered;
         const double badgeW = (!showClose && !badge->text().empty()) ? std::min(52., ui::textWidth(*badge)) : 0;
-        const double rightRoom = showClose ? (kClose + 9) : (badgeW > 0 ? badgeW + 12 : kCardPad + 2);
+        const double rightRoom = showClose ? (kClose + 6) : (badgeW > 0 ? badgeW + 10 : kCardPad + 2);
         badge->setHidden(badgeW <= 0);
-        if (badgeW > 0) ui::place(*badge, {w - badgeW - kCardPad - 2, 1, badgeW, kHeader});
-        ui::place(*title, {textX, 1, std::max(1., w - textX - rightRoom), kHeader});
+        if (badgeW > 0) ui::place(*badge, {w - badgeW - kCardPad - 2, 0, badgeW, kHeader});
+        ui::place(*title, {textX, 0, std::max(1., w - textX - rightRoom), kHeader});
     }
 
     void layoutThumb() {
