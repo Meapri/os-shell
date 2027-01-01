@@ -5,22 +5,30 @@
 #include <malloc.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace os_shell::bar {
 using namespace uiui;
-using os_services::HyprMonitor;
+using namespace std::chrono_literals;
 using os_services::HyprWindow;
 
 namespace {
-// Outer glass and concentric inner cards: R_outer(16) - kPad(5) = kCardRadius(11), R_card(11) - kCardPad(4) = kThumbRadius(7).
-constexpr double kRadius = 16, kPad = 5, kCardRadius = kRadius - kPad, kThumbRadius = kCardRadius - 4;
-constexpr double kCardWidth = 204, kMinCardWidth = 152, kCardHeight = 146, kCardGap = 4;
-constexpr double kHeader = 26, kCardPad = 4, kIcon = 14, kClose = 20;
-constexpr double kRise = .14, kFall = .11, kTravel = 5;
-constexpr size_t kCapturesAtOnce = 3;
+constexpr double kCardPad = 4, kCardRadius = kPreviewRadius - kPreviewPad, kThumbRadius = kCardRadius - kCardPad;
+static_assert(kCardRadius == 11 && kThumbRadius == 7);
+constexpr double kHeader = 26, kIcon = 14, kClose = 20, kEmblem = 40;
+constexpr double kThumbHeight = kPreviewCardHeight - kHeader - kCardPad;
+constexpr double kRise = .2, kFall = .13, kFallForFocus = .08, kTravel = 6; // within the gap to the bar
+// The glass goes a long way compared with the rest. ui::easeOut() would have a third of that behind it after one frame.
+constexpr double kSlide = .3, kSlidePush = .3;
+constexpr double kPageIn = .16, kPageOut = .11;
+constexpr double kLight = .09, kUnlight = .16; // what is under the pointer, and no longer
+constexpr auto kLeaving = 200ms;  // until nothing is left to be seen of a page or a card
+constexpr auto kSettling = 260ms; // a click right after the cards have moved was meant for what was there before
+constexpr auto kAsked = 1500ms;   // for a window to close: one that asks the user first is a card like the others again
+constexpr auto kFresh = 1s;
+constexpr size_t kCapturesAtOnce = 3, kCapturesAhead = 6, kCapturesKept = 32, kPagesLeaving = 2;
 constexpr int kCaptureTries = 2;
 constexpr int kEnterLooks = 60;
 
@@ -31,14 +39,44 @@ ipr::Transform3D towards(BarEdge edge, double way) {
     return moved;
 }
 
-const HyprMonitor *monitorFor(const std::vector<HyprMonitor> &monitors, int id) {
-    const auto it = std::ranges::find(monitors, id, &HyprMonitor::id);
-    return it == monitors.end() ? nullptr : &*it;
+// ui::place() compares with where a view is drawn right now. One that has only just been sent off still is where it
+// came from, so sending it back there would be taken for done. What is animated here is therefore always set.
+void put(View &view, const RectD &frame) { view.setFrame(ui::rect(frame)); }
+
+void fade(View &view, double alpha, double seconds) {
+    View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut), [&] { view.setAlpha(alpha); });
+}
+
+void slide(bool animated, const std::function<void()> &changes) {
+    if (animated) View::animateSpring(kSlide, 0, kSlidePush * 2 * std::numbers::pi / kSlide, 0, {}, changes);
+    else View::performWithoutAnimation(changes);
+}
+
+wayland::LayerConfig surfaceConfig(BarEdge edge, const std::string &output, const PreviewLayout &layout, SizeD screen) {
+    using namespace wayland;
+    const bool rail = edge == BarEdge::Left || edge == BarEdge::Right;
+    const auto whole = [](double value) { return int32_t(std::lround(value)); };
+    const auto &at = layout.surface;
+    LayerConfig config;
+    config.nameSpace = "os-bar-preview";
+    config.output = output;
+    config.layer = Layer::Top;
+    config.exclusiveZone = -1;
+    config.keyboard = KeyboardInteractivity::None;
+    config.size = rail ? Size{whole(at.width), 0} : Size{0, whole(at.height)};
+    config.anchors = rail ? AnchorTop | AnchorBottom : AnchorLeft | AnchorRight;
+    switch (edge) {
+        case BarEdge::Bottom: config.anchors |= AnchorBottom; config.margins.bottom = whole(screen.height - at.bottom()); break;
+        case BarEdge::Top: config.anchors |= AnchorTop; config.margins.top = whole(at.y); break;
+        case BarEdge::Left: config.anchors |= AnchorLeft; config.margins.left = whole(at.x); break;
+        case BarEdge::Right: config.anchors |= AnchorRight; config.margins.right = whole(screen.width - at.right()); break;
+    }
+    return config;
 }
 } // namespace
 
 struct WindowPreviewPopup::Card {
-    explicit Card(std::string addr) : address(std::move(addr)) {
+    explicit Card(const HyprWindow &window) : address(window.address), stableId(window.stableId) {
         box = std::make_shared<View>();
 
         tile = ui::ActionButton::create();
@@ -58,22 +96,22 @@ struct WindowPreviewPopup::Card {
         badge = ui::label("", 10.5, FontWeight::Medium, ui::color::faint(), TextAlignment::Right);
         tile->add(badge);
 
-        // Fallback plate + emblem while the window capture arrives (or for parked/offscreen windows)
-        placeholder = ui::plate(kThumbRadius, ui::color::hover());
-        tile->add(placeholder);
-
+        // What stands in for the picture until it arrives, or for good if there is none
+        standIn = std::make_shared<View>();
+        standIn->setUserInteractionEnabled(false);
+        tile->add(standIn);
+        standIn->addSubview(placeholder = ui::plate(kThumbRadius, ui::color::hover()));
         emblem = std::make_shared<ImageView>();
         emblem->setContentGravity(ipr::ContentGravity::ResizeAspect);
         emblem->setUserInteractionEnabled(false);
-        tile->add(emblem);
-
+        standIn->addSubview(emblem);
         letter = ui::label("", 20, FontWeight::Semibold, ui::color::ink());
-        tile->add(letter);
+        standIn->addSubview(letter);
 
         shade = ui::plate(kThumbRadius, Color::clear());
         ui::lift(*shade);
         shade->layer()->setShadowPathIsBounds(true);
-        shade->setHidden(true);
+        shade->setAlpha(0);
         tile->add(shade);
 
         picture = std::make_shared<ImageView>();
@@ -84,178 +122,175 @@ struct WindowPreviewPopup::Card {
         picture->setAlpha(0);
         tile->add(picture);
 
-        // Close button sits above `tile` as a sibling so clicking it never triggers focus.
+        // Above `tile` as a sibling, so clicking it never triggers focus. Not hidden at rest but clear, which takes no
+        // pointer either: that way it can also fade out.
         closeBtn = ui::ActionButton::create();
         closeBtn->seat({0, 0, kClose, kClose}, kClose / 2);
         closeGlyph = ui::IconView::create("xmark", 9.5, ImageSymbolWeight::Bold);
         closeGlyph->setFrame({0, 0, kClose, kClose});
         closeBtn->add(closeGlyph);
         closeBtn->setAlpha(0);
-        closeBtn->setHidden(true);
         box->addSubview(closeBtn);
     }
 
-    void updateWindow(const ShellContext &context, const HyprWindow &window, const HyprMonitor *monitor, bool isActive,
-                      bool multiWindow, int focusedWorkspace) {
-        stableId = window.stableId;
-        active = isActive;
+    void update(const ShellContext &context, const HyprWindow &window, bool active, bool several, int focusedWorkspace, bool animated) {
         if (!pictured && window.width > 0 && window.height > 0) {
-            ratio = std::clamp(double(window.height) / window.width, .35, 1.8);
+            const double next = std::clamp(double(window.height) / window.width, .35, 1.8);
+            if (std::exchange(ratio, next) != next && rect.width > 0) View::performWithoutAnimation([this] { layoutThumb(); });
         }
         const std::string name = !window.title.empty() ? window.title
                                  : !window.appClass.empty() ? window.appClass
                                  : "제목 없는 창";
         ui::setText(*title, name);
-        const auto font = Font::systemFont(12, isActive ? FontWeight::Semibold : FontWeight::Medium);
+        const auto font = Font::systemFont(12, active ? FontWeight::Semibold : FontWeight::Medium);
         if (!(title->font() == font)) title->setFont(font);
 
-        // Show badge only when useful (parked, or on another workspace)
+        // Only what the thumbnail does not tell: parked, or on another workspace
         std::string tag;
         if (window.parked()) tag = "보관됨";
         else if (window.workspaceId > 0 && window.workspaceId != focusedWorkspace) tag = workspaceBadge(window);
-        else if (const auto st = stateBadge(window, monitor); st == "최대화" || st == "전체 화면") tag = "";
-        ui::setText(*badge, tag);
+        if (badge->text() != tag) {
+            badge->setText(tag);
+            if (rect.width > 0) View::performWithoutAnimation([this] { layoutHeader(); });
+        }
 
         if (std::exchange(appClass, window.appClass) != window.appClass || !named) {
             named = true;
             const auto smallIcon = ui::appPicture(context, appClass, kIcon);
-            const auto bigIcon = ui::appPicture(context, appClass, 40);
+            const auto bigIcon = ui::appPicture(context, appClass, kEmblem);
             icon->setImage(smallIcon);
             hasIcon = bool(smallIcon);
             emblem->setImage(bigIcon ? bigIcon : smallIcon);
             ui::setText(*letter, (bigIcon || smallIcon) ? "" : monogram(appClass.empty() ? name : appClass));
         }
-
-        showActivePlate = isActive && multiWindow;
-        refreshHighlight(false);
+        if (const bool plate = active && several; std::exchange(plated, plate) != plate) showPlate(animated);
     }
 
-    void setImage(std::shared_ptr<const Image> image, bool animate) {
+    // A first picture fades in over what stood in for it, a newer one takes its place
+    void setImage(std::shared_ptr<const Image> image, bool animated) {
         if (!image || image == picture->image()) return;
-        pictured = true;
-        ratio = std::clamp(image->size().height / std::max(1., image->size().width), .35, 1.8);
+        const double next = std::clamp(image->size().height / std::max(1., image->size().width), .35, 1.8);
+        // Rounding alone must not move the picture out of the place that was kept for it
+        const bool reshaped = std::abs(next - ratio) > .015;
+        if (reshaped) ratio = next;
         picture->setImage(std::move(image));
-        layoutThumb();
-        if (animate) {
-            View::animate(.12, 0, AnimationOptions(AnimationCurve::EaseOut), [this] {
-                picture->setAlpha(1);
-                placeholder->setAlpha(0);
-                emblem->setAlpha(0);
-                letter->setAlpha(0);
-            });
-        } else {
-            View::performWithoutAnimation([this] {
-                picture->setAlpha(1);
-                placeholder->setAlpha(0);
-                emblem->setAlpha(0);
-                letter->setAlpha(0);
-            });
+        if (reshaped && rect.width > 0) View::performWithoutAnimation([this] { layoutThumb(); });
+        if (std::exchange(pictured, true)) return;
+        const auto show = [this] {
+            picture->setAlpha(1);
+            shade->setAlpha(1);
+            standIn->setAlpha(0);
+        };
+        if (animated) View::animate(.16, 0, AnimationOptions(AnimationCurve::EaseOut), show);
+        else View::performWithoutAnimation(show);
+    }
+
+    void layout(const RectD &frame) { // also within an animation
+        put(*box, frame);
+        if (rect.width != frame.width || rect.height != frame.height) {
+            rect = frame;
+            const double w = frame.width, h = frame.height;
+            put(*tile, {0, 0, w, h});
+            tile->seat({0, 0, w, h}, kCardRadius);
+            put(*activePlate, {0, 0, w, h});
+            put(*closeBtn, {w - kClose - 3, (kHeader - kClose) / 2, kClose, kClose});
+            layoutHeader();
+            layoutThumb();
         }
-    }
-
-    void layout(RectD frame) {
         rect = frame;
-        const double w = frame.width, h = frame.height;
-        ui::place(*box, frame);
-        ui::place(*tile, {0, 0, w, h});
-        tile->seat({0, 0, w, h}, kCardRadius);
-        ui::place(*activePlate, {0, 0, w, h});
-        ui::place(*closeBtn, {w - kClose - 3, (kHeader - kClose) / 2, kClose, kClose});
-        layoutHeader();
-        layoutThumb();
     }
 
+    // The close button has its room also while it is not there, so that the title stays as it is under the pointer
     void layoutHeader() {
-        const double w = rect.width;
-        const double iconX = kCardPad + 2;
+        const double w = rect.width, iconX = kCardPad + 2;
         icon->setHidden(!hasIcon);
-        ui::place(*icon, {iconX, (kHeader - kIcon) / 2, kIcon, kIcon});
-        const double textX = hasIcon ? iconX + kIcon + 5 : kCardPad + 2;
-        const bool showClose = hovered || closeHovered;
-        const double badgeW = (!showClose && !badge->text().empty()) ? std::min(52., ui::textWidth(*badge)) : 0;
-        const double rightRoom = showClose ? (kClose + 6) : (badgeW > 0 ? badgeW + 10 : kCardPad + 2);
-        badge->setHidden(badgeW <= 0);
-        if (badgeW > 0) ui::place(*badge, {w - badgeW - kCardPad - 2, 0, badgeW, kHeader});
-        ui::place(*title, {textX, 0, std::max(1., w - textX - rightRoom), kHeader});
+        put(*icon, {iconX, (kHeader - kIcon) / 2, kIcon, kIcon});
+        const double textX = hasIcon ? iconX + kIcon + 5 : iconX;
+        const double badgeW = badge->text().empty() ? 0 : std::min(52., ui::textWidth(*badge));
+        put(*badge, {w - badgeW - kCardPad - 2, 0, std::max(1., badgeW), kHeader});
+        put(*title, {textX, 0, std::max(1., w - textX - std::max(kClose + 6, badgeW > 0 ? badgeW + 10 : 0)), kHeader});
     }
 
     void layoutThumb() {
-        const double w = rect.width, h = rect.height;
-        const double areaX = kCardPad, areaY = kHeader;
-        const double areaW = std::max(1., w - 2 * kCardPad);
-        const double areaH = std::max(1., h - kHeader - kCardPad);
-        ui::place(*placeholder, {areaX, areaY, areaW, areaH});
-        const bool hasEmblem = bool(emblem->image());
-        emblem->setHidden(pictured || !hasEmblem);
-        letter->setHidden(pictured || hasEmblem);
-        ui::place(*emblem, {ui::snap(areaX + (areaW - 40) / 2), ui::snap(areaY + (areaH - 40) / 2), 40, 40});
-        ui::place(*letter, {areaX, ui::snap(areaY + (areaH - 26) / 2), areaW, 26});
-
-        // Aspect-preserved thumbnail centered inside the thumb area
-        const double wide = ui::snap(std::clamp(areaH / ratio, 1., areaW));
-        const double tall = ui::snap(std::min(areaH, wide * ratio));
-        const RectD shown{ui::snap(areaX + (areaW - wide) / 2), ui::snap(areaY + (areaH - tall) / 2), wide, tall};
-        ui::place(*picture, shown);
-        ui::place(*shade, shown);
-        shade->setHidden(!pictured);
+        const double areaW = std::max(1., rect.width - 2 * kCardPad), areaH = kThumbHeight;
+        const double wide = ui::snap(std::clamp(areaH / ratio, 1., areaW)), tall = ui::snap(std::min(areaH, wide * ratio));
+        const RectD shown{ui::snap(kCardPad + (areaW - wide) / 2), ui::snap(kHeader + (areaH - tall) / 2), wide, tall};
+        put(*picture, shown);
+        put(*shade, shown);
+        put(*standIn, shown);
+        put(*placeholder, {0, 0, wide, tall});
+        put(*emblem, {ui::snap((wide - kEmblem) / 2), ui::snap((tall - kEmblem) / 2), kEmblem, kEmblem});
+        put(*letter, {0, ui::snap((tall - 26) / 2), wide, 26});
     }
 
     void setCardHover(bool inside) {
-        if (std::exchange(hovered, inside) == inside) return;
-        refreshHighlight(true);
+        if (std::exchange(hovered, inside) != inside) light();
     }
 
     void setCloseHover(bool inside) {
         if (std::exchange(closeHovered, inside) == inside) return;
-        closeBtn->choose(inside, .08);
-        refreshHighlight(true);
+        closeBtn->choose(inside, inside ? kLight : kUnlight);
+        light();
     }
 
-    void refreshHighlight(bool animated) {
-        const bool lit = hovered || closeHovered;
-        tile->choose(lit, animated ? (lit ? .08 : .11) : 0);
-        const double plateAlpha = (!lit && showActivePlate) ? 1. : 0.;
-        if (animated) {
-            View::animate(.10, 0, AnimationOptions(AnimationCurve::EaseOut), [this, plateAlpha] {
-                activePlate->setAlpha(plateAlpha);
-            });
-        } else {
-            View::performWithoutAnimation([this, plateAlpha] { activePlate->setAlpha(plateAlpha); });
-        }
-        if (lit) {
-            if (closeBtn->isHidden()) {
-                View::performWithoutAnimation([this] {
-                    closeBtn->setAlpha(0);
-                    closeBtn->setHidden(false);
-                });
-            }
-            if (animated) {
-                View::animate(.09, 0, AnimationOptions(AnimationCurve::EaseOut), [this] { closeBtn->setAlpha(1); });
-            } else {
-                View::performWithoutAnimation([this] { closeBtn->setAlpha(1); });
-            }
-        } else if (!closeBtn->isHidden()) {
-            View::performWithoutAnimation([this] {
-                closeBtn->setAlpha(0);
-                closeBtn->setHidden(true);
-            });
-        }
-        layoutHeader();
+    // Going from the card to its close button tells of leaving the one before or after entering the other
+    void light() {
+        const bool next = hovered || closeHovered;
+        if (std::exchange(lit, next) == next) return;
+        tile->choose(lit, lit ? kLight : kUnlight);
+        showPlate(true);
+        fade(*closeBtn, lit ? 1 : 0, lit ? kLight : kUnlight);
+        fade(*badge, lit ? 0 : 1, lit ? kLight : kUnlight);
+    }
+
+    void unlight() {
+        hovered = false;
+        setCloseHover(false);
+        light();
+    }
+
+    void showPlate(bool animated) {
+        const double alpha = plated && !lit ? 1 : 0;
+        if (animated) fade(*activePlate, alpha, lit ? kLight : kUnlight);
+        else View::performWithoutAnimation([&] { activePlate->setAlpha(alpha); });
     }
 
     std::string address, stableId, appClass;
     double ratio = .625;
     RectD rect;
-    bool pictured = false, named = false, hasIcon = false;
-    bool active = false, showActivePlate = false;
-    bool hovered = false, closeHovered = false;
+    bool pictured = false, named = false, hasIcon = false, plated = false;
+    bool hovered = false, closeHovered = false, lit = false;
+    std::optional<Clock::time_point> asked; // to close
 
     std::shared_ptr<View> box;
     std::shared_ptr<ui::ActionButton> tile, closeBtn;
-    std::shared_ptr<View> activePlate, placeholder, shade;
+    std::shared_ptr<View> activePlate, standIn, placeholder, shade;
     std::shared_ptr<ui::IconView> icon, closeGlyph;
     std::shared_ptr<ImageView> emblem, picture;
     std::shared_ptr<Label> title, badge, letter;
+};
+
+// The cards of one app. In the middle of the glass whatever size that has, so both move as one.
+struct WindowPreviewPopup::Page {
+    explicit Page(std::string key) : appKey(std::move(key)) {
+        box = std::make_shared<View>();
+        scroll = std::make_shared<ScrollView>();
+        scroll->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
+        scroll->setBounces(false);
+        scroll->setDelaysContentTouches(false);
+        scroll->setShowsHorizontalScrollIndicator(false);
+        scroll->setShowsVerticalScrollIndicator(false);
+        scroll->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
+        box->addSubview(scroll);
+    }
+
+    void center(SizeD glass) const { put(*box, {(glass.width - size.width) / 2, (glass.height - size.height) / 2, size.width, size.height}); }
+
+    std::string appKey;
+    SizeD size;
+    std::shared_ptr<View> box;
+    std::shared_ptr<ScrollView> scroll;
+    std::vector<std::shared_ptr<Card>> cards;
 };
 
 WindowPreviewPopup::WindowPreviewPopup(ShellContext &context)
@@ -264,7 +299,9 @@ WindowPreviewPopup::WindowPreviewPopup(ShellContext &context)
       enterTimer_(context.app.loop(), [this] { enterWhenSeen(); }),
       afterTimer_(context.app.loop(), [this] {
           if (const auto after = std::exchange(after_, nullptr)) after();
-      }) {}
+      }),
+      leaveTimer_(context.app.loop(), [this] { dropLeaving(); }),
+      askedTimer_(context.app.loop(), [this] { forgetAsked(); }) {}
 
 WindowPreviewPopup::~WindowPreviewPopup() {
     closeNow();
@@ -275,30 +312,47 @@ void WindowPreviewPopup::setAppearance(UserInterfaceStyle style) {
     if (host_) host_->setAppearance(style);
 }
 
+RectD WindowPreviewPopup::frame() const {
+    const auto &at = layout_.surface, &glass = layout_.glass;
+    return {at.x + glass.x, at.y + glass.y, glass.width, glass.height};
+}
+
+// ---- Opening ----
+
 void WindowPreviewPopup::ensureHost(const wayland::LayerConfig &config) {
     if (!root_) {
         root_ = ui::RootView::create();
         root_->onPointerInside = [this](bool inside) {
-            if (std::exchange(pointerInside_, inside) != inside && request_.onPointerInside) {
-                request_.onPointerInside(inside);
+            if (std::exchange(pointerInside_, inside) == inside) return;
+            if (!inside && left_) {
+                left_.reset();
+                updateInput();
             }
+            if (const auto tell = request_.onPointerInside) tell(inside); // a copy: it may bring another request
+        };
+        root_->onPointerMove = [this](PointD at) {
+            const auto &now = layout_.input;
+            if (!left_ || at.x < now.x || at.x >= now.right() || at.y < now.y || at.y >= now.bottom()) return;
+            left_.reset();
+            updateInput();
         };
         holder_ = std::make_shared<View>();
-        card_ = ui::glass(kRadius);
+        glass_ = ui::glass(kPreviewRadius);
+        content_ = std::make_shared<View>();
+        ui::setRadius(*content_, kPreviewRadius);
+        content_->setClipsToBounds(true);
         root_->addSubview(holder_);
-        holder_->addSubview(card_);
+        holder_->addSubview(glass_);
+        ui::lay(*glass_, content_);
     }
     if (!host_) {
-        const auto rootView = root_;
-        host_ = LinuxHost::createPanel(context_.app, config, context_.makeBackend(), [rootView] {
-            return ui::controllerFor(rootView);
-        });
+        host_ = LinuxHost::createPanel(context_.app, config, context_.makeBackend(), [root = root_] { return ui::controllerFor(root); });
         ui::enableHover(*host_);
         host_->setAppearance(appearance_.value_or(context_.uiStyle()));
         host_->setAdaptiveAppearance(true);
-        host_->setClosedHandler([this, session = session_] {
-            later_.run([this, session] {
-                if (session == session_) closeNow();
+        host_->setClosedHandler([this] {
+            later_.run([this, life = life_] {
+                if (life == life_) closeNow();
             });
         });
     } else if (host_->surface().layerConfig() != config) {
@@ -307,333 +361,381 @@ void WindowPreviewPopup::ensureHost(const wayland::LayerConfig &config) {
 }
 
 void WindowPreviewPopup::show(Request request) {
-    const bool wasOpen = open_ && host_ != nullptr;
-    const bool sameApp = wasOpen && request_.appKey == request.appKey;
     afterTimer_.stop();
-    if (const auto after = std::exchange(after_, nullptr)) after();
+    if (const auto after = std::exchange(after_, nullptr)) after(); // the last choice still counts
+    const auto *hypr = context_.services.hypr;
+    const auto info = ui::outputInfo(context_.app, request.output);
+    std::vector<const HyprWindow *> windows;
+    if (hypr && ui::isKnown(info)) {
+        for (const auto &address : request.windows) {
+            if (const auto *window = hypr->window(address)) windows.push_back(window);
+        }
+    }
+    if (windows.empty()) return close(); // which the last one's owner hears of
+
+    const bool wasVisible = isVisible(), wasOpen = open_;
+    const bool turns = !wasVisible || request_.appKey != request.appKey;
     hideTimer_.stop();
-    enterTimer_.stop();
-    pendingEnter_ = false;
     request_ = std::move(request);
     open_ = true;
-    if (!sameApp) ++session_;
+    looking_ = false;
+    scale_ = std::max(1., info.scale);
+    const SizeD screen = ui::sizeOf(info);
+    const RectD input = left_.value_or(layout_.input);
+    const bool shrinks = wasOpen && !turns && pointerInside_;
+    layout_ = previewLayout(request_.edge, request_.anchor, windows.size(), screen);
+    layout_.glass.x = ui::snap(layout_.glass.x); // the compositor does that for a surface, not for what lies in one
+    layout_.glass.y = ui::snap(layout_.glass.y);
 
-    if (request_.windows.empty() || !context_.services.hypr) {
-        closeNow();
-        return;
+    // Asked for first: making the surface takes longer than taking the pictures, which then are there from the start
+    wantCaptures(windows, turns);
+    pumpCaptures();
+
+    const auto config = surfaceConfig(request_.edge, request_.output, layout_, screen);
+    const bool stays = wasVisible && host_->surface().layerConfig() == config; // or it starts anew from another place
+    ensureHost(config);
+    const bool mapped = stays && host_->surface().isMapped();
+    const bool animated = mapped && !pendingEnter_;
+    turnTo(request_.appKey, animated);
+    fill(windows, animated);
+    arrange(animated);
+    const auto &now = layout_.input;
+    const bool less = now.width < input.width - .5 || now.height < input.height - .5;
+    left_ = shrinks && less ? std::optional(input) : std::nullopt;
+    updateInput();
+
+    if (!stays) {
+        View::performWithoutAnimation([this] {
+            holder_->setAlpha(.02);
+            holder_->setTransform(towards(request_.edge, kTravel));
+        });
     }
-
-    const bool animateIn = !wasOpen;
-    if (!sameApp) {
-        queue_.clear();
-        inFlight_.clear();
-        failures_.clear();
-    }
-    rebuild(animateIn);
-    if (!open_) return;
-
-    if (animateIn) {
-        framesBefore_ = host_->surface().stats().presents;
-        enterLooks_ = 0;
-        pendingEnter_ = true;
+    if (!mapped) {
+        if (!pendingEnter_) {
+            framesBefore_ = host_->surface().stats().presents;
+            enterLooks_ = 0;
+            pendingEnter_ = true;
+        }
         host_->show();
         enterWhenSeen();
-    } else if (!host_->isShown()) {
-        host_->show();
+    } else if (!wasOpen && !pendingEnter_) {
+        enter(); // from where it was on its way out
     }
-    pumpCaptures();
 }
 
-void WindowPreviewPopup::refresh() {
-    if (!open_ || !context_.services.hypr) return;
-    // Prune closed windows from request_.windows while keeping order
-    const auto &all = context_.services.hypr->windows();
-    std::erase_if(request_.windows, [&](const std::string &addr) {
-        return std::ranges::find(all, addr, &HyprWindow::address) == all.end();
-    });
-    if (request_.windows.empty()) {
-        close();
-        return;
-    }
-    // Keep only captures of still-open windows
-    std::erase_if(captures_, [&](const auto &entry) {
-        return std::ranges::find(all, entry.first, &HyprWindow::stableId) == all.end();
-    });
-    rebuild(false);
-    if (open_) pumpCaptures();
-}
-
+// The way in starts with the first frame on the screen, see ui::Overlay::enterWhenSeen()
 void WindowPreviewPopup::enterWhenSeen() {
     if (!open_ || !host_ || !pendingEnter_) return;
     if ((!host_->surface().isMapped() || host_->surface().stats().presents == framesBefore_) && enterLooks_++ < kEnterLooks) {
-        enterTimer_.start(std::chrono::milliseconds(4));
+        enterTimer_.start(4ms);
         return;
     }
+    enter();
+}
+
+void WindowPreviewPopup::enter() {
+    enterTimer_.stop();
     pendingEnter_ = false;
-    if (!host_->surface().isMapped()) return;
     ui::easeOut(kRise, [this] {
-        if (holder_) holder_->setAlpha(1);
-        if (content_) content_->setTransform(ipr::Transform3D::identity);
+        holder_->setAlpha(1);
+        holder_->setTransform(ipr::Transform3D::identity);
     });
 }
 
-void WindowPreviewPopup::rebuild(bool animateIn) {
-    const auto *hypr = context_.services.hypr;
-    if (!hypr) {
-        closeNow();
-        return;
-    }
-    const auto info = ui::outputInfo(context_.app, request_.output);
-    if (!ui::isKnown(info)) {
-        closeNow();
-        return;
-    }
-    scale_ = std::max(1., info.scale);
-    const SizeD outputSize = ui::sizeOf(info);
-    const bool rail = request_.edge == BarEdge::Left || request_.edge == BarEdge::Right;
+// ---- Content ----
 
-    // Collect live windows in requested order
-    std::vector<const HyprWindow *> list;
-    list.reserve(request_.windows.size());
-    for (const auto &addr : request_.windows) {
-        if (const auto *w = hypr->window(addr)) list.push_back(w);
+void WindowPreviewPopup::turnTo(const std::string &appKey, bool animated) {
+    if (page_ && page_->appKey == appKey) return;
+    if (page_) {
+        page_->box->setUserInteractionEnabled(false);
+        for (const auto &card : page_->cards) card->unlight();
+        if (animated) {
+            fade(*page_->box, 0, kPageOut);
+            leaving_.push_back(std::move(page_));
+            leaveTimer_.start(kLeaving);
+        } else {
+            page_->box->removeFromSuperview();
+        }
+        page_.reset();
     }
-    if (list.empty()) {
-        close();
-        return;
-    }
-
-    const size_t n = list.size();
-    double width = 0, height = 0, contentWidth = 0, contentHeight = 0;
-    if (rail) {
-        cardWidth_ = kCardWidth;
-        width = cardWidth_ + 2 * kPad;
-        contentWidth = width;
-        contentHeight = 2 * kPad + double(n) * kCardHeight + double(n - 1) * kCardGap;
-        height = std::min(contentHeight, std::max(kCardHeight + 2 * kPad, outputSize.height - 2 * kEndMargin));
+    const auto back = std::ranges::find(leaving_, appKey, &Page::appKey);
+    if (back != leaving_.end()) { // it has not even left
+        page_ = std::move(*back);
+        leaving_.erase(back);
+        page_->box->setUserInteractionEnabled(true);
     } else {
-        const double maxW = std::max(kMinCardWidth + 2 * kPad, outputSize.width - 2 * kEndMargin);
-        const double idealW = 2 * kPad + double(n) * kCardWidth + double(n - 1) * kCardGap;
-        if (idealW <= maxW) {
-            cardWidth_ = kCardWidth;
-            width = idealW;
-            contentWidth = idealW;
-        } else {
-            const double shrunk = std::floor((maxW - 2 * kPad - double(n - 1) * kCardGap) / double(n));
-            cardWidth_ = std::clamp(shrunk, kMinCardWidth, kCardWidth);
-            contentWidth = 2 * kPad + double(n) * cardWidth_ + double(n - 1) * kCardGap;
-            width = std::min(contentWidth, maxW);
-        }
-        height = kCardHeight + 2 * kPad;
-        contentHeight = height;
+        page_ = std::make_shared<Page>(appKey);
+        View::performWithoutAnimation([&] { page_->box->setAlpha(animated ? 0 : 1); });
+        content_->addSubview(page_->box);
     }
-    width = std::ceil(width);
-    height = std::ceil(height);
-    surfaceSize_ = {width, height};
-
-    const PointD origin = popupOrigin(request_.edge, request_.anchor, {width, height}, outputSize);
-    wayland::LayerConfig config;
-    config.nameSpace = "os-bar-preview";
-    config.output = request_.output;
-    config.layer = wayland::Layer::Top;
-    config.anchors = wayland::AnchorTop | wayland::AnchorLeft;
-    config.size = {int32_t(width), int32_t(height)};
-    config.exclusiveZone = -1;
-    config.margins = {int32_t(std::lround(origin.y)), 0, 0, int32_t(std::lround(origin.x))};
-    config.keyboard = wayland::KeyboardInteractivity::None;
-
-    ensureHost(config);
-
-    // Keep existing cards for unchanged addresses so thumbnails never flash on refresh
-    std::vector<std::shared_ptr<Card>> oldCards = std::move(cards_);
-    cards_.clear();
-    const auto *activeWin = hypr->activeWindow();
-    const std::string activeAddr = activeWin ? activeWin->address : "";
-    const int focusedWs = hypr->focusedWorkspace();
-    const auto &monitors = hypr->monitors();
-
-    for (const auto *win : list) {
-        std::shared_ptr<Card> card;
-        if (const auto it = std::ranges::find(oldCards, win->address, &Card::address); it != oldCards.end()) {
-            card = std::move(*it);
-            oldCards.erase(it);
-        } else {
-            card = std::make_shared<Card>(win->address);
-            const std::weak_ptr<Card> weakCard = card;
-            const std::string addr = win->address;
-            card->tile->onHover = [this, weakCard](bool inside) {
-                if (!open_) return;
-                if (const auto c = weakCard.lock()) c->setCardHover(inside);
-            };
-            card->tile->setAction([this, addr, weakCard](const auto &) {
-                const auto c = weakCard.lock();
-                const auto btn = c ? c->tile->mouseButton : ui::Button::Left;
-                later_.run([this, addr, btn, weakCard] {
-                    if (!open_ || weakCard.expired()) return;
-                    if (btn == ui::Button::Middle) {
-                        if (request_.onCloseWindow) request_.onCloseWindow(addr);
-                    } else if (btn == ui::Button::Left) {
-                        auto focus = request_.onFocus;
-                        close([focus = std::move(focus), addr] {
-                            if (focus) focus(addr);
-                        });
-                    }
-                });
-            });
-            card->closeBtn->onHover = [this, weakCard](bool inside) {
-                if (!open_) return;
-                if (const auto c = weakCard.lock()) c->setCloseHover(inside);
-            };
-            card->closeBtn->setAction([this, addr, weakCard](const auto &) {
-                later_.run([this, addr, weakCard] {
-                    if (!open_ || weakCard.expired()) return;
-                    if (request_.onCloseWindow) request_.onCloseWindow(addr);
-                });
-            });
-        }
-        card->updateWindow(context_, *win, monitorFor(monitors, win->monitor), win->address == activeAddr, n > 1, focusedWs);
-        cards_.push_back(std::move(card));
+    if (animated) fade(*page_->box, 1, kPageIn);
+    while (leaving_.size() > kPagesLeaving) {
+        leaving_.front()->box->removeFromSuperview();
+        leaving_.erase(leaving_.begin());
     }
+}
 
-    View::performWithoutAnimation([&] {
-        root_->setFrame({0, 0, width, height});
-        holder_->setFrame({0, 0, width, height});
-        card_->setFrame({0, 0, width, height});
-        if (!content_) {
-            content_ = std::make_shared<View>();
-            ui::lay(*card_, content_);
+void WindowPreviewPopup::fill(const std::vector<const HyprWindow *> &windows, bool animated) {
+    const auto *hypr = context_.services.hypr;
+    const auto *active = hypr->activeWindow();
+    const bool fresh = page_->size.width <= 0;
+    auto before = std::exchange(page_->cards, {});
+    for (const auto *window : windows) {
+        // Hyprland gives the address of a closed window to a new one before long
+        const auto found = std::ranges::find_if(before, [&](const auto &card) {
+            return card && card->address == window->address && card->stableId == window->stableId;
+        });
+        const bool isNew = found == before.end();
+        auto card = isNew ? makeCard(*window) : std::move(*found);
+        card->update(context_, *window, window == active, windows.size() > 1, hypr->focusedWorkspace(), animated && !isNew);
+        if (const auto it = captures_.find(card->stableId); it != captures_.end()) card->setImage(it->second.image, animated && !isNew);
+        if (isNew) {
+            const RectD at = previewCard(layout_, request_.edge, page_->cards.size());
+            View::performWithoutAnimation([&] {
+                card->layout(at);
+                if (animated && !fresh) card->box->setAlpha(0);
+            });
+            page_->scroll->addSubview(card->box);
+            if (animated && !fresh) fade(*card->box, 1, kPageIn);
         }
-        content_->setFrame({0, 0, width, height});
-        const bool scrollable = (contentWidth > width + .5) || (contentHeight > height + .5);
-        if (scrollable) {
-            ui::setRadius(*content_, kRadius);
-            content_->setClipsToBounds(true);
+        page_->cards.push_back(std::move(card));
+    }
+    for (const auto &card : before) {
+        if (!card) continue;
+        shrankAt_ = Clock::now();
+        card->box->setUserInteractionEnabled(false);
+        if (animated) {
+            fade(*card->box, 0, kPageOut);
+            gone_.push_back(card->box);
+            leaveTimer_.start(kLeaving);
         } else {
-            content_->setClipsToBounds(false);
+            card->box->removeFromSuperview();
         }
-        if (!scroll_) {
-            scroll_ = std::make_shared<ScrollView>();
-            scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
-            scroll_->setBounces(false);
-            scroll_->setDelaysContentTouches(false);
-            scroll_->setShowsHorizontalScrollIndicator(false);
-            scroll_->setShowsVerticalScrollIndicator(false);
-            scroll_->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
-            content_->addSubview(scroll_);
-        }
-        for (const auto &gone : oldCards) {
-            if (gone && gone->box) gone->box->removeFromSuperview();
-        }
-        scroll_->setFrame({0, 0, width, height});
-        scroll_->setContentSize({contentWidth, contentHeight});
-        scroll_->setScrollEnabled(scrollable);
-        scroll_->topEdgeEffect().setHidden(!scrollable);
-        for (const auto &card : cards_) {
-            if (card->box->superview() != scroll_) scroll_->addSubview(card->box);
-        }
-        layoutCards();
-        if (animateIn) {
-            holder_->setAlpha(.02);
-            content_->setTransform(towards(request_.edge, kTravel));
-        } else {
-            holder_->setAlpha(1);
-            content_->setTransform(ipr::Transform3D::identity);
-        }
+    }
+}
+
+// Glass, pages and cards on one curve: what is in the middle of the glass stays there all the way
+void WindowPreviewPopup::arrange(bool animated) {
+    const SizeD size{layout_.glass.width, layout_.glass.height};
+    if (page_->size.width <= 0) {
+        page_->size = size;
+        View::performWithoutAnimation([&] {
+            const auto now = content_->bounds().size; // it starts in the glass as that is right now
+            page_->center(animated ? SizeD{now.width, now.height} : size);
+            put(*page_->scroll, {0, 0, size.width, size.height});
+        });
+    }
+    page_->size = size;
+    page_->scroll->setContentSize({layout_.content.width, layout_.content.height});
+    page_->scroll->setScrollEnabled(layout_.scrolls);
+    page_->scroll->topEdgeEffect().setHidden(!layout_.scrolls);
+    if (!animated) {
+        View::performWithoutAnimation([this] { // it may have a transform, which a frame cannot be set with
+            const auto &at = layout_.surface;
+            holder_->setBounds({0, 0, at.width, at.height});
+            holder_->setCenter({at.width / 2, at.height / 2});
+        });
+    }
+    slide(animated, [&] {
+        put(*glass_, layout_.glass);
+        put(*content_, {0, 0, size.width, size.height});
+        for (const auto &page : leaving_) page->center(size);
+        page_->center(size);
+        put(*page_->scroll, {0, 0, size.width, size.height});
+        for (size_t i = 0; i < page_->cards.size(); ++i) page_->cards[i]->layout(previewCard(layout_, request_.edge, i));
     });
+}
 
-    for (auto &card : cards_) {
-        snapshot(*card);
+void WindowPreviewPopup::dropLeaving() {
+    leaveTimer_.stop();
+    for (const auto &page : std::exchange(leaving_, {})) page->box->removeFromSuperview();
+    for (const auto &box : std::exchange(gone_, {})) box->removeFromSuperview();
+}
+
+std::shared_ptr<WindowPreviewPopup::Card> WindowPreviewPopup::makeCard(const HyprWindow &window) {
+    auto card = std::make_shared<Card>(window);
+    const std::weak_ptr<Card> weak = card;
+    card->tile->onHover = [weak](bool inside) {
+        if (const auto it = weak.lock()) it->setCardHover(inside);
+    };
+    card->closeBtn->onHover = [weak](bool inside) {
+        if (const auto it = weak.lock()) it->setCloseHover(inside);
+    };
+    card->tile->setAction([this, weak](const auto &) {
+        later_.run([this, weak] {
+            const auto it = weak.lock();
+            if (!it || !open_) return;
+            const auto button = it->tile->mouseButton;
+            if (button == ui::Button::Middle) return askToClose(it);
+            if (button != ui::Button::Left || it->asked || Clock::now() < shrankAt_ + kSettling) return;
+            close([focus = request_.onFocus, address = it->address] {
+                if (focus) focus(address);
+            });
+        });
+    });
+    card->closeBtn->setAction([this, weak](const auto &) {
+        later_.run([this, weak] {
+            if (const auto it = weak.lock(); it && open_ && it->closeBtn->mouseButton != ui::Button::Right) askToClose(it);
+        });
+    });
+    return card;
+}
+
+// Once for each window, and not for the one that has just come under a pointer that clicks twice
+void WindowPreviewPopup::askToClose(const std::shared_ptr<Card> &card) {
+    const auto now = Clock::now();
+    if (card->asked || now < shrankAt_ + kSettling || std::ranges::find(page_->cards, card) == page_->cards.end()) return;
+    card->asked = now;
+    fade(*card->box, .45, kPageOut);
+    if (!askedTimer_.isActive()) askedTimer_.start(kAsked);
+    if (const auto ask = request_.onCloseWindow) ask(card->address);
+}
+
+void WindowPreviewPopup::forgetAsked() {
+    if (!page_) return;
+    std::optional<Clock::time_point> next;
+    const auto now = Clock::now();
+    for (const auto &card : page_->cards) {
+        if (!card->asked) continue;
+        if (now >= *card->asked + kAsked - 5ms) {
+            card->asked.reset();
+            fade(*card->box, 1, kPageIn);
+        } else if (!next || *card->asked < *next) {
+            next = card->asked;
+        }
+    }
+    if (next) askedTimer_.start(std::max<Clock::duration>(*next + kAsked - now, 1ms));
+}
+
+void WindowPreviewPopup::updateInput() {
+    if (!host_) return;
+    std::vector<wayland::Rect> region;
+    // The glass may shrink away from under a pointer that is on its way to the next card. Only if that goes elsewhere it leaves.
+    const auto input = left_.value_or(layout_.input);
+    // On its way out it lets clicks through. Not with the pointer on it, which would then be over the window behind, and
+    // with it the focus.
+    if (open_ || pointerInside_) region.push_back({input.x, input.y, input.width, input.height});
+    host_->surface().setInputRegion(std::move(region));
+}
+
+// ---- Pictures ----
+
+// `again` for an app the pointer came back to: what is known of it shows at once, and is replaced if it is old
+void WindowPreviewPopup::wantCaptures(const std::vector<const HyprWindow *> &windows, bool again) {
+    const auto &all = context_.services.hypr->windows();
+    const auto now = Clock::now();
+    std::erase_if(captures_, [&](const auto &entry) { return std::ranges::find(all, entry.first, &HyprWindow::stableId) == all.end(); });
+    wanted_.clear();
+    for (const auto *window : windows) {
+        if (!window->stableId.empty()) wanted_.push_back(window->stableId);
+    }
+    if (again) {
+        queue_.clear();
+        failures_.clear();
+    }
+    for (const auto &id : wanted_) {
+        const auto known = captures_.find(id);
+        if (known != captures_.end() && !(again && now > known->second.taken + kFresh)) continue;
+        if (!inFlight_.contains(id) && failures_[id] < kCaptureTries && std::ranges::find(queue_, id) == queue_.end()) queue_.push_back(id);
+    }
+    while (captures_.size() > kCapturesKept) {
+        auto oldest = captures_.end();
+        for (auto it = captures_.begin(); it != captures_.end(); ++it) {
+            if (std::ranges::find(wanted_, it->first) != wanted_.end()) continue;
+            if (oldest == captures_.end() || it->second.taken < oldest->second.taken) oldest = it;
+        }
+        if (oldest == captures_.end()) break;
+        captures_.erase(oldest);
     }
 }
 
-void WindowPreviewPopup::layoutCards() {
-    const bool rail = request_.edge == BarEdge::Left || request_.edge == BarEdge::Right;
-    double cursor = kPad;
-    for (const auto &card : cards_) {
-        const RectD box = rail ? RectD{kPad, cursor, cardWidth_, kCardHeight}
-                               : RectD{cursor, kPad, cardWidth_, kCardHeight};
-        card->layout(box);
-        cursor += (rail ? kCardHeight : cardWidth_) + kCardGap;
+void WindowPreviewPopup::lookAhead(const std::vector<std::string> &windows, const std::string &output) {
+    if (!context_.services.hypr) return;
+    if (!open_) {
+        looking_ = true;
+        scale_ = std::max(1., ui::outputInfo(context_.app, output).scale);
+    }
+    for (const auto &address : windows) {
+        const auto *window = context_.services.hypr->window(address);
+        if (!window || window->stableId.empty() || inFlight_.size() >= kCapturesAhead) continue;
+        if (!captures_.contains(window->stableId) && !inFlight_.contains(window->stableId)) capture(window->stableId);
     }
 }
 
-void WindowPreviewPopup::snapshot(Card &card) {
-    const auto &id = card.stableId;
-    if (!context_.services.screencopy || id.empty()) return;
-    if (const auto it = captures_.find(id); it != captures_.end()) {
-        card.setImage(it->second, false);
-    } else if (!inFlight_.contains(id) && failures_[id] < kCaptureTries && std::ranges::find(queue_, id) == queue_.end()) {
-        queue_.push_back(id);
-    }
+void WindowPreviewPopup::forget() {
+    if (!std::exchange(looking_, false)) return;
+    ++life_;
+    inFlight_.clear();
+    if (!hideTimer_.isActive()) captures_.clear();
+}
+
+void WindowPreviewPopup::capture(const std::string &stableId) {
+    auto *screencopy = context_.services.screencopy;
+    if (!screencopy) return;
+    const auto pixels = [this](double points) { return int(std::ceil(points * scale_)); };
+    inFlight_.insert(stableId);
+    screencopy->capture(os_services::CaptureTarget::ofWindow(stableId),
+                        later_.guard([this, life = life_, stableId](const os_services::ImagePtr &image, const std::string &) { captured(life, stableId, image); }),
+                        pixels(kPreviewCardWidth - 2 * kCardPad), pixels(kThumbHeight));
 }
 
 void WindowPreviewPopup::pumpCaptures() {
-    if (!open_ || !context_.services.screencopy) return;
-    const int maxW = int(std::ceil((cardWidth_ - 2 * kCardPad) * scale_));
-    const int maxH = int(std::ceil((kCardHeight - kHeader - kCardPad) * scale_));
-    const uint64_t session = session_;
-    while (open_ && inFlight_.size() < kCapturesAtOnce && !queue_.empty()) {
+    if (!open_) return;
+    // One of another app may take long to fail, and must not hold these up
+    const auto busy = [this] { return size_t(std::ranges::count_if(wanted_, [this](const auto &id) { return inFlight_.contains(id); })); };
+    while (!queue_.empty() && busy() < kCapturesAtOnce) {
         const auto id = std::move(queue_.front());
         queue_.erase(queue_.begin());
-        if (std::ranges::find(cards_, id, &Card::stableId) == cards_.end()) continue;
-        inFlight_.insert(id);
-        context_.services.screencopy->capture(
-            os_services::CaptureTarget::ofWindow(id),
-            later_.guard([this, session, id](const os_services::ImagePtr &pixels, const std::string &) {
-                captured(session, id, pixels);
-            }),
-            maxW, maxH
-        );
+        if (std::ranges::find(wanted_, id) != wanted_.end()) capture(id);
     }
 }
 
-void WindowPreviewPopup::captured(uint64_t session, const std::string &stableId, const os_services::ImagePtr &pixels) {
+void WindowPreviewPopup::captured(uint64_t life, const std::string &stableId, const os_services::ImagePtr &pixels) {
+    if (life != life_) return;
     inFlight_.erase(stableId);
-    if (!open_ || session != session_) return;
-    if (auto image = ui::toImage(pixels, scale_)) {
-        if (const auto it = std::ranges::find(cards_, stableId, &Card::stableId); it != cards_.end()) {
-            (*it)->setImage(image, true);
+    if (const auto image = ui::toImage(pixels, scale_)) {
+        captures_[stableId] = {image, Clock::now()};
+        if (page_) {
+            const auto it = std::ranges::find(page_->cards, stableId, &Card::stableId);
+            if (it != page_->cards.end()) (*it)->setImage(image, !pendingEnter_);
         }
-        captures_[stableId] = std::move(image);
-    } else {
-        ++failures_[stableId];
+    } else if (std::ranges::find(wanted_, stableId) != wanted_.end() && ++failures_[stableId] < kCaptureTries) {
+        queue_.push_back(stableId);
     }
     pumpCaptures();
 }
 
+// ---- Closing ----
+
 void WindowPreviewPopup::close(std::function<void()> after) {
     if (!open_) {
+        forget();
         if (after) after();
         return;
     }
     open_ = false;
-    ++session_;
-    pendingEnter_ = false;
+    ++life_;
     enterTimer_.stop();
+    askedTimer_.stop();
     queue_.clear();
     inFlight_.clear();
     after_ = std::move(after);
-    if (host_ && host_->isShown() && host_->surface().isMapped()) {
-        const double dur = after_ ? .08 : kFall;
-        ui::easeOut(dur, [this] {
-            if (holder_) holder_->setAlpha(0);
-        });
-        hideTimer_.start(std::chrono::milliseconds(int(dur * 1000) + 20));
-    } else {
-        finishHide();
-    }
+    if (!host_) return finishHide();
+    const double seconds = after_ ? kFallForFocus : kFall;
+    ui::easeOut(seconds, [this] {
+        holder_->setAlpha(0);
+        holder_->setTransform(towards(request_.edge, kTravel));
+    });
+    updateInput();
+    // Also where no frame has been seen yet: the next app under the pointer may take the surface over as it is
+    hideTimer_.start(std::chrono::milliseconds(int(seconds * 1000) + 20));
 }
 
 void WindowPreviewPopup::closeNow() {
-    open_ = false;
-    ++session_;
-    pendingEnter_ = false;
+    open_ = looking_ = false;
+    ++life_;
     after_ = nullptr;
-    enterTimer_.stop();
-    hideTimer_.stop();
     afterTimer_.stop();
-    queue_.clear();
-    inFlight_.clear();
     finishHide();
 }
 
@@ -641,51 +743,44 @@ void WindowPreviewPopup::finishHide() {
     if (open_) return;
     hideTimer_.stop();
     enterTimer_.stop();
-    const bool wasInside = std::exchange(pointerInside_, false);
+    pendingEnter_ = false;
+    const auto tell = std::exchange(pointerInside_, false) ? request_.onPointerInside : nullptr;
     clearContent();
     retireHost();
-    if (wasInside && request_.onPointerInside) {
-        auto cb = request_.onPointerInside;
-        cb(false);
-    }
+    if (tell) tell(false);
     notifyClosed();
-    if (after_) {
-        afterTimer_.start(std::chrono::milliseconds(20));
-    }
+    if (after_) afterTimer_.start(20ms); // Hyprland first gives the focus to what is under the pointer
 }
 
 void WindowPreviewPopup::clearContent() {
-    cards_.clear();
-    captures_.clear();
+    dropLeaving();
+    askedTimer_.stop();
+    if (page_) page_->box->removeFromSuperview();
+    page_.reset();
+    if (!looking_) {
+        captures_.clear();
+        inFlight_.clear();
+    }
+    wanted_.clear();
     queue_.clear();
-    inFlight_.clear();
     failures_.clear();
-    if (scroll_) {
-        scroll_->removeFromSuperview();
-        scroll_.reset();
-    }
-    if (content_) {
-        content_->removeFromSuperview();
-        content_.reset();
-    }
+    left_.reset();
+    shrankAt_ = {};
 }
 
+// Off the screen at once, but destroyed only after the current event, which the host may still be handing out
 void WindowPreviewPopup::retireHost() {
     if (!host_) return;
-    retiredFrames_ += host_->surface().stats().presents;
     host_->setClosedHandler({});
     host_->hide();
-    if (const auto window = host_->contentWindow()) {
-        const auto controller = window->rootViewController();
-        window->setRootViewController(nullptr);
-        if (controller) controller->setView(nullptr);
-    }
-    if (root_) {
-        root_->removeFromSuperview();
-        root_.reset();
-    }
+    retiredFrames_ += host_->surface().stats().presents;
+    const auto controller = host_->contentWindow()->rootViewController();
+    host_->contentWindow()->setRootViewController(nullptr);
+    if (controller) controller->setView(nullptr);
+    root_.reset();
     holder_.reset();
-    card_.reset();
+    glass_.reset();
+    content_.reset();
     retired_.push_back(std::move(host_));
     later_.run([this] {
         retired_.clear();
@@ -696,7 +791,7 @@ void WindowPreviewPopup::retireHost() {
 void WindowPreviewPopup::notifyClosed() {
     request_.appKey.clear();
     request_.windows.clear();
-    if (auto closed = std::exchange(request_.onClosed, {})) closed();
+    if (const auto closed = std::exchange(request_.onClosed, {})) closed();
 }
 
 } // namespace os_shell::bar

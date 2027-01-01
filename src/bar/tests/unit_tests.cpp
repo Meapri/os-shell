@@ -294,6 +294,68 @@ TEST(tiles_share_the_room) {
     }
 }
 
+TEST(preview_stays_in_one_surface) {
+    for (const auto edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
+        const bool rail = edge == BarEdge::Left || edge == BarEdge::Right;
+        const auto bar = barGeometry(edge, false, kScreen);
+        const auto icon = [&](double at) {
+            const double x = bar.surfaceOrigin.x + bar.bar.x, y = bar.surfaceOrigin.y + bar.bar.y;
+            return rail ? RectD{x, at, bar.bar.width, 36} : RectD{at, y, 36, bar.bar.height};
+        };
+        std::optional<RectD> surface;
+        for (const double at : {10., 300., 620., 750., 1230.}) {
+            if (rail && at > 760) continue;
+            for (size_t count = 1; count <= 14; ++count) {
+                const auto anchor = icon(at);
+                const auto layout = previewLayout(edge, anchor, count, kScreen);
+                // The same for every app and any number of windows, or the surface would be configured anew
+                if (!surface) surface = layout.surface;
+                CHECK(layout.surface == *surface);
+                const auto &glass = layout.glass;
+                CHECK(glass.x >= 0 && glass.y >= 0);
+                CHECK(glass.right() <= layout.surface.width && glass.bottom() <= layout.surface.height);
+                const double from = rail ? glass.y : glass.x, to = rail ? glass.bottom() : glass.right();
+                CHECK(from >= kEndMargin && to <= (rail ? kScreen.height : kScreen.width) - kEndMargin);
+                // The input has the glass and the whole gap to the bar, and nothing beside them
+                const auto &input = layout.input;
+                CHECK(rail ? input.y == glass.y && input.height == glass.height : input.x == glass.x && input.width == glass.width);
+                CHECK(rail ? input.width == glass.width + kGap : input.height == glass.height + kGap);
+                const double touches = edge == BarEdge::Bottom ? layout.surface.y + input.bottom() - anchor.y
+                                       : edge == BarEdge::Top  ? layout.surface.y + input.y - anchor.bottom()
+                                       : edge == BarEdge::Left ? layout.surface.x + input.x - anchor.right()
+                                                               : layout.surface.x + input.right() - anchor.x;
+                CHECK(touches == 0);
+                CHECK(layout.cardWidth >= kPreviewNarrowest && layout.cardWidth <= kPreviewCardWidth);
+                const auto last = previewCard(layout, edge, count - 1);
+                CHECK(last.right() + kPreviewPad <= layout.content.width && last.bottom() + kPreviewPad <= layout.content.height);
+                CHECK(layout.scrolls == (layout.content.width > glass.width + .5 || layout.content.height > glass.height + .5));
+            }
+        }
+    }
+    CHECK(!previewLayout(BarEdge::Bottom, {620, 752, 36, 40}, 8, kScreen).scrolls); // narrower first
+    CHECK(previewLayout(BarEdge::Bottom, {620, 752, 36, 40}, 9, kScreen).scrolls);
+}
+
+TEST(a_pointer_on_its_way_to_the_preview) {
+    const RectD wide{226, 588, 838, 156}; // four windows, above the icon at 639
+    const auto bottom = [&](PointD from, PointD to) { return headsFor(BarEdge::Bottom, from, to, wide); };
+    CHECK(bottom({639, 772}, {639, 765}));  // straight up
+    CHECK(bottom({639, 772}, {665, 760}));  // to the outer cards
+    CHECK(bottom({639, 772}, {613, 760}));
+    CHECK(!bottom({639, 772}, {665, 772})); // along the bar
+    CHECK(!bottom({639, 772}, {665, 769})); // the same by a less steady hand
+    CHECK(!bottom({639, 772}, {641, 780})); // away
+    CHECK(!bottom({639, 772}, {639, 772})); // nowhere
+    CHECK(!bottom({1150, 772}, {1170, 760})); // up, but past it
+    CHECK(!bottom({639, 560}, {639, 540}));   // on the far side already
+    // The same on the other edges
+    CHECK(headsFor(BarEdge::Top, {639, 28}, {665, 40}, {226, 56, 838, 156}));
+    CHECK(!headsFor(BarEdge::Top, {639, 28}, {639, 20}, {226, 56, 838, 156}));
+    CHECK(headsFor(BarEdge::Left, {28, 400}, {40, 420}, {56, 100, 214, 606}));
+    CHECK(headsFor(BarEdge::Right, {1252, 400}, {1240, 420}, {1010, 100, 214, 606}));
+    CHECK(!headsFor(BarEdge::Right, {1252, 400}, {1252, 420}, {1010, 100, 214, 606}));
+}
+
 TEST(menu_tree) {
     MenuItem root;
     root.children = {separator(), item(1, "Open"), separator(), separator(), item(2, "Hidden"), item(3, "Sync"), item(4, "More"), separator()};

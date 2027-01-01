@@ -378,6 +378,64 @@ PointD menuOrigin(PointD at, SizeD size, SizeD output) {
     return {along(at.x, size.width, output.width), along(at.y, size.height, output.height)};
 }
 
+// ---- Window preview ----
+
+PreviewLayout previewLayout(BarEdge edge, const RectD &anchor, size_t cards, SizeD output) {
+    const bool rail = edge == BarEdge::Left || edge == BarEdge::Right;
+    const double count = double(std::max<size_t>(cards, 1));
+    const double room = (rail ? output.height : output.width) - 2 * kEndMargin;
+    PreviewLayout out;
+    const auto along = [count](double each) { return 2 * kPreviewPad + count * each + (count - 1) * kPreviewCardGap; };
+    SizeD size;
+    if (rail) {
+        out.cardWidth = kPreviewCardWidth;
+        out.content = {kPreviewCardWidth + 2 * kPreviewPad, along(kPreviewCardHeight)};
+        size = {out.content.width, std::min(out.content.height, std::max(room, kPreviewCardHeight + 2 * kPreviewPad))};
+    } else {
+        // Narrower cards before any of them has to scroll
+        const double share = std::floor((room - 2 * kPreviewPad - (count - 1) * kPreviewCardGap) / count);
+        out.cardWidth = std::clamp(share, kPreviewNarrowest, kPreviewCardWidth);
+        out.content = {along(out.cardWidth), kPreviewCardHeight + 2 * kPreviewPad};
+        size = {std::min(out.content.width, std::max(room, kPreviewNarrowest + 2 * kPreviewPad)), out.content.height};
+    }
+    out.scrolls = out.content.width > size.width + .5 || out.content.height > size.height + .5;
+    const PointD at = popupOrigin(edge, anchor, size, output);
+    if (rail) {
+        const bool left = edge == BarEdge::Left;
+        out.surface = {left ? at.x - kGap : at.x, 0, size.width + kGap, output.height};
+        out.glass = {left ? double(kGap) : 0, at.y, size.width, size.height};
+        out.input = {0, at.y, out.surface.width, size.height};
+    } else {
+        const bool top = edge == BarEdge::Top;
+        out.surface = {0, top ? at.y - kGap : at.y, output.width, size.height + kGap};
+        out.glass = {at.x, top ? double(kGap) : 0, size.width, size.height};
+        out.input = {at.x, 0, size.width, out.surface.height};
+    }
+    return out;
+}
+
+RectD previewCard(const PreviewLayout &layout, BarEdge edge, size_t index) {
+    const bool rail = edge == BarEdge::Left || edge == BarEdge::Right;
+    const double at = kPreviewPad + double(index) * ((rail ? kPreviewCardHeight : layout.cardWidth) + kPreviewCardGap);
+    return {rail ? kPreviewPad : at, rail ? at : kPreviewPad, layout.cardWidth, kPreviewCardHeight};
+}
+
+bool headsFor(BarEdge edge, PointD from, PointD to, const RectD &target) {
+    // As if the bar were at the bottom: `deep` counts away from it
+    const bool rail = edge == BarEdge::Left || edge == BarEdge::Right;
+    const double way = edge == BarEdge::Bottom || edge == BarEdge::Right ? -1 : 1;
+    const double deep = way * (rail ? to.x - from.x : to.y - from.y), along = rail ? to.y - from.y : to.x - from.x;
+    constexpr double kShallowest = .2; // what a hand that follows the bar strays from it
+    if (deep <= 0 || deep < kShallowest * std::abs(along)) return false;
+    const double here = rail ? to.x : to.y, side = rail ? to.y : to.x;
+    const double a = way * ((rail ? target.x : target.y) - here), b = way * ((rail ? target.right() : target.bottom()) - here);
+    const double near = std::max(0., std::min(a, b)), far = std::max(a, b);
+    if (far <= 0) return false; // past it
+    const double enters = side + along / deep * near, leaves = side + along / deep * far;
+    const double start = rail ? target.y : target.x, end = rail ? target.bottom() : target.right();
+    return std::max(enters, leaves) >= start && std::min(enters, leaves) <= end;
+}
+
 // ---- Spatial ring ----
 
 namespace {

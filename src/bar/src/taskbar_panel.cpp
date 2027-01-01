@@ -9,6 +9,7 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cmath>
@@ -42,6 +43,9 @@ constexpr double kIcon = 24, kFullBleed = .88, kTrayIcon = 16;
 constexpr double kRaise = 2, kDot = 10 / 3.; // an app makes way for the dot below it
 constexpr double kTipHeight = 28, kTipPad = 12, kTipWidth = 300;
 constexpr double kSlideIn = .23, kSlideOut = .18;
+constexpr auto kTipWait = 340ms, kTipNext = 65ms, kTipWarm = 420ms; // the first one, the next ones, and how long they are next
+constexpr auto kLookAhead = 200ms; // into the first wait: a preview then has its pictures from the start
+constexpr auto kPreviewLeave = 140ms, kPreviewAim = 300ms; // the pointer went away from it, or is on its way to it
 constexpr auto kMenuPatience = 4s; // for the menu of an app: one that comes later takes the keyboard out of the blue
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
@@ -236,7 +240,8 @@ struct TaskbarPanel::Impl {
         : context(shell), output(std::move(wantedOutput)), later(shell.app.loop()), menu(shell), preview(shell),
           clockTimer(shell.app.loop(), [this] { refreshClock(); }), graceTimer(shell.app.loop(), [this] { evaluate(); }),
           hideTimer(shell.app.loop(), [this] { finishHide(); }), tipTimer(shell.app.loop(), [this] { updateTip(); }),
-          previewHideTimer(shell.app.loop(), [this] { if (!preview.isPointerInside()) preview.close(); }),
+          aheadTimer(shell.app.loop(), [this] { lookAhead(); }),
+          previewHideTimer(shell.app.loop(), [this] { if (!preview.isPointerInside()) hidePreview(); }),
           menuTimer(shell.app.loop(), [this] { forgetMenu(); }), clockJump(shell.app.loop(), [this] { if (shown) refreshClock(); }) {
         const auto info = outputInfo();
         output = info.name;
@@ -295,6 +300,7 @@ struct TaskbarPanel::Impl {
     std::shared_ptr<VisualEffectView> tip = ui::glass(kTipHeight / 2);
     Text tipWord = ui::label("", 12, FontWeight::Medium, ui::color::ink());
     std::weak_ptr<Item> hovered, menuAnchor;
+    std::weak_ptr<Item> quiet; // was pressed: no preview over what that did, until the pointer has left it
     std::chrono::steady_clock::time_point warmUntil{};
 
     enum Dirty : uint32_t {
@@ -307,11 +313,17 @@ struct TaskbarPanel::Impl {
     std::unique_ptr<LinuxHost> host, sensor;
     MenuPopup menu;
     WindowPreviewPopup preview;
+    struct Step {
+        std::chrono::steady_clock::time_point time;
+        PointD at;
+    };
+    std::array<Step, 8> trail{}; // where the pointer last was on the output, the latest first
+    bool aiming = false;         // at the preview, over an icon that is only on the way
     std::string wantedMenu; // of a tray icon, while its app is asked for it
     std::string trayMenu;   // whose menu was the last to open, if it was an icon's
     MenuRefresh menuRefresh;
     uint64_t menuTurn = 0;
-    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer, previewHideTimer, menuTimer,
+    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer, aheadTimer, previewHideTimer, menuTimer,
         refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
     ClockJump clockJump;
     ui::Connections connections;
@@ -343,6 +355,7 @@ struct TaskbarPanel::Impl {
             const auto key = weak.lock();
             if (!key) return;
             if (down) {
+                quiet = key;
                 hideTip();
                 hidePreview();
             }
@@ -380,8 +393,10 @@ struct TaskbarPanel::Impl {
         root->onBackgroundTap = [this](Click, PointD) {
             if (!openPanels.empty()) later.run([this] { act(context.actions.closeAllPopups); });
         };
+        root->onPointerMove = [this](PointD at) { pointerMoved(at); };
         root->onPointerInside = [this](bool inside) {
             pointerInside = inside;
+            if (!inside) quiet.reset();
             if (inside) {
                 if (!clockTimer.isActive()) refreshClock();
             } else if (prefs.autoHide) {
@@ -639,6 +654,8 @@ struct TaskbarPanel::Impl {
             return;
         }
         outputSize = next;
+        hideTip();
+        hidePreview(true); // its place and its scale are the old screen's
         geometry = barGeometry(geometry.edge, prefs.autoHide, outputSize);
         applyGeometry();
         dirtyMask |= rescaled ? DirtyAll : DirtyLayout | DirtyTray;
@@ -829,7 +846,7 @@ struct TaskbarPanel::Impl {
             hidePreview();
         } else {
             if (!tipHolder->isHidden()) updateTip();
-            if (preview.isOpen() && (changes & (DirtyHypr | DirtyApps))) syncPreview();
+            if (layout || (changes & (DirtyHypr | DirtyApps))) syncPreview();
         }
     }
 
@@ -1231,27 +1248,21 @@ struct TaskbarPanel::Impl {
         else preview.close();
     }
 
+    // Its app has changed, or has another place. Whoever is about to close it still does.
     void syncPreview() {
         if (!preview.isOpen()) return;
         const auto it = std::ranges::find_if(apps, [this](const App &app) { return app.group.key == preview.appKey(); });
-        if (it == apps.end() || !it->group.running() || it->item->button->isHidden()) {
-            hidePreview();
-            return;
-        }
-        showPreviewFor(*it);
+        it == apps.end() ? hidePreview() : showPreviewFor(*it);
+    }
+
+    bool tipsAllowed() const {
+        return !down && shown && !gatheredIn && openPanels.empty() && !menu.isOpen() && wantedMenu.empty() && !pressed();
     }
 
     void showPreviewFor(const App &app) {
-        if (!shown || !openPanels.empty() || menu.isOpen() || !wantedMenu.empty() || !app.group.running() ||
-            app.item->button->isHidden() || app.item->button->isTracking()) {
-            hidePreview();
-            return;
-        }
-        hideTip();
-        previewHideTimer.stop();
+        if (!tipsAllowed() || !app.group.running() || app.item->button->isHidden()) return hidePreview();
         WindowPreviewPopup::Request request;
         request.appKey = app.group.key;
-        request.appId = app.group.appId;
         request.output = output;
         request.edge = geometry.edge;
         request.anchor = anchorOf(app.item);
@@ -1261,10 +1272,9 @@ struct TaskbarPanel::Impl {
             if (inside) {
                 previewHideTimer.stop();
                 tipTimer.stop();
-            } else {
-                const auto cur = hovered.lock();
-                const auto *curApp = appFor(cur);
-                if (!curApp || !curApp->group.running()) previewHideTimer.start(180ms);
+                aiming = false;
+            } else if (preview.isOpen() && !hovered.lock()) {
+                previewHideTimer.start(kPreviewLeave);
             }
             later.run([this] { evaluate(); });
         };
@@ -1276,12 +1286,39 @@ struct TaskbarPanel::Impl {
         };
         request.onClosed = [this] {
             if (down) return;
-            warmUntil = std::chrono::steady_clock::now() + 420ms;
+            warmUntil = std::chrono::steady_clock::now() + kTipWarm;
             if (prefs.autoHide && !pointerInside) extendGrace(kLeaveGrace);
             later.run([this] { evaluate(); });
         };
         preview.show(std::move(request));
         evaluate();
+    }
+
+    void pointerMoved(PointD at) {
+        const auto now = std::chrono::steady_clock::now();
+        std::shift_right(trail.begin(), trail.end(), 1);
+        trail.front() = {now, {geometry.surfaceOrigin.x + at.x, geometry.surfaceOrigin.y + at.y}};
+        if (const auto key = quiet.lock(); key && hovered.lock() != key) quiet.reset();
+        if (!aiming || !preview.isOpen()) return;
+        // As long as it goes on towards the preview the icon below it waits. Once it turns to the icon that has its turn.
+        aiming = aimsAtPreview();
+        if (tipTimer.isActive()) tipTimer.start(aiming ? kPreviewAim : kTipNext);
+    }
+
+    // From the last tenth of a second, in which a hand is not as unsteady as from one event to the next
+    bool aimsAtPreview() const {
+        if (!preview.isOpen()) return false;
+        const auto &to = trail.front();
+        const Step *from = &to;
+        for (const auto &step : trail) {
+            if (to.time - step.time > 100ms) break;
+            from = &step;
+        }
+        return headsFor(geometry.edge, from->at, to.at, preview.frame());
+    }
+
+    void lookAhead() {
+        if (const auto *app = appFor(hovered.lock()); app && app->group.running() && tipsAllowed()) preview.lookAhead(app->group.windows, output);
     }
 
     void hover(const Key &key, bool inside) {
@@ -1290,7 +1327,7 @@ struct TaskbarPanel::Impl {
             if (hovered.lock() != key) return;
             hovered.reset();
             hideTip();
-            if (preview.isOpen() && !preview.isPointerInside()) previewHideTimer.start(260ms);
+            if (preview.isOpen() && !preview.isPointerInside()) previewHideTimer.start(aimsAtPreview() ? kPreviewAim : kPreviewLeave);
             paint(key);
             // Let a neighbor take the wash over before it goes
             later.run([this, owner = key->strip] {
@@ -1306,22 +1343,32 @@ struct TaskbarPanel::Impl {
         if (old && old != key) {
             if (old->strip && old->strip != key->strip) old->strip->wash.clear();
             paint(old);
+            preview.forget();
         }
         if (key->strip) key->strip->wash.aim(key->seat, key->radius);
         paint(key);
-        if (openPanels.empty() && !menu.isOpen() && wantedMenu.empty()) {
-            const auto *app = appFor(key);
-            const bool isRunningApp = app && app->group.running();
-            if (preview.isOpen() && !isRunningApp) hidePreview();
-            const bool warm = preview.isOpen() || std::chrono::steady_clock::now() < warmUntil;
-            tipTimer.start(warm ? 65ms : 340ms);
-        }
+        if (const auto pressedKey = quiet.lock(); pressedKey != key) quiet.reset();
+        if (!tipsAllowed()) return;
+        const auto *app = appFor(key);
+        const bool running = app && app->group.running();
+        if (running && quiet.lock()) return;
+        aiming = preview.isOpen() && !(app && app->group.key == preview.appKey()) && aimsAtPreview();
+        const bool warm = preview.isOpen() || std::chrono::steady_clock::now() < warmUntil;
+        if (warm) lookAhead();
+        else aheadTimer.start(kLookAhead);
+        // One that is on its way out turns round at once. One that is open stays until the next has its turn, so that an icon
+        // without windows which the pointer only passes over does not make it flicker.
+        if (running && preview.isFadingOut() && app->group.key == preview.appKey()) tipTimer.start(1ms);
+        else tipTimer.start(aiming ? kPreviewAim : warm ? kTipNext : kTipWait);
     }
 
     void hideTip() {
         tipTimer.stop();
+        aheadTimer.stop();
+        preview.forget();
+        aiming = false;
         if (!tipHolder->isHidden()) {
-            warmUntil = std::chrono::steady_clock::now() + 420ms;
+            warmUntil = std::chrono::steady_clock::now() + kTipWarm;
             tipHolder->setHidden(true);
         }
     }
@@ -1341,13 +1388,13 @@ struct TaskbarPanel::Impl {
     }
 
     void updateTip() {
+        aiming = false;
         const auto key = hovered.lock();
-        if (!key || !shown || !openPanels.empty() || menu.isOpen() || !wantedMenu.empty() ||
-            key->button->isHidden() || key->button->isTracking()) {
-            return hideTip();
-        }
+        if (!key || !tipsAllowed() || key->button->isHidden()) return hideTip();
         if (const auto *app = appFor(key); app && app->group.running()) {
-            showPreviewFor(*app);
+            previewHideTimer.stop();
+            if (quiet.lock() != key) showPreviewFor(*app);
+            hideTip();
             return;
         }
         hidePreview();
@@ -1692,7 +1739,7 @@ struct TaskbarPanel::Impl {
         if (std::exchange(down, true)) return;
         connections.clear();
         reserve();
-        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
+        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &aheadTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
         hidePreview(true);
         menu.closeNow();
         shown = false;
@@ -1756,6 +1803,7 @@ void TaskbarPanel::openTrayMenu(const std::string &key) {
 }
 void TaskbarPanel::closeMenus() {
     impl_->forgetMenu();
+    impl_->hideTip(); // or one that is due would still bring a preview
     impl_->hidePreview();
     impl_->menu.close();
 }

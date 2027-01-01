@@ -213,6 +213,30 @@ PointD popupOrigin(BarEdge edge, const RectD &anchor, SizeD size, SizeD output);
 // Where a menu of `size` goes that was asked for at a point: below and right of it, or to the side with room
 PointD menuOrigin(PointD at, SizeD size, SizeD output);
 
+// ---- Window preview ----
+
+// Glass around cards around thumbnails, each corner concentric with the one around it: 16, 11 and 7
+inline constexpr double kPreviewRadius = 16, kPreviewPad = 5, kPreviewCardGap = 4;
+inline constexpr double kPreviewCardWidth = 204, kPreviewCardHeight = 146, kPreviewNarrowest = 152;
+
+// The preview's layer surface spans the bar's side of the output and is as deep as one row (or column) of cards with the
+// gap to the bar. It depends on nothing else, so the glass goes from app to app, and grows and shrinks, within it: no
+// configure, no new swapchain.
+struct PreviewLayout {
+    RectD surface;      // on the output
+    RectD glass;        // in the surface
+    RectD input;        // in the surface: the glass and the gap between it and the bar, which the pointer has to cross
+    double cardWidth = 0;
+    SizeD content;      // of all cards with the padding around them; larger than the glass when they scroll
+    bool scrolls = false;
+};
+PreviewLayout previewLayout(BarEdge edge, const RectD &anchor, size_t cards, SizeD output);
+RectD previewCard(const PreviewLayout &layout, BarEdge edge, size_t index); // in the content
+
+// Whether a pointer that went from `from` to `to` is on its way to `target`, which lies on the inner side of the bar.
+// It crosses other icons then, and they must not take the preview away from under it. Along the bar does not count.
+bool headsFor(BarEdge edge, PointD from, PointD to, const RectD &target);
+
 // ---- Spatial ring ----
 
 enum class RingAction { SnapLeft, SnapRight, Maximize, ToggleFloating, Park, AskAgent, Close, Cancel };
