@@ -5,7 +5,7 @@ dbl() { inject move $1 $2 move $(($1 + 1)) $2 click sleep 80 click; sleep .8; }
 state() { hyprctl -j clients | jq -r --arg c "$1" 'map(select(.class==$c))[0]|(.at+.size+[.fullscreen,.workspace.name])|map(tostring)|join(" ")'; }
 space() { state $1 | cut -d' ' -f6; }
 front() { hyprctl dispatch "hl.dsp.focus({window=\"address:$(address $1)\"})" > /dev/null; hyprctl dispatch "hl.dsp.window.alter_zorder({mode=\"top\",window=\"address:$(address $1)\"})" > /dev/null; sleep .3; }
-icon() { inject move $(( 640 + (2 * $1 - $2 - 1) * 22 )) 768 click; sleep ${3:-.8}; } # N-TH OF TOTAL icons in the bottom bar
+icon() { inject move $(( 640 + (2 * $1 - $2 - 1) * 18 )) 772 click; sleep ${3:-.8}; } # N-TH OF TOTAL icons in the bottom bar
 titlebars() { hyprctl decorations address:$(address $1) | grep -c Titlebar; }
 mapped() { grep -c window-buttons.so /proc/$HPID/maps; }
 opened() { local c; for c; do TRIES=150 until_ "[ -n \"\$(address $c)\" ]"; done; sleep 1.2; }

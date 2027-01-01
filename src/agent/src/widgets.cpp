@@ -1,4 +1,6 @@
 #include "widgets.hpp"
+#include "os_shell/compact.hpp"
+#include "os_shell/ink.hpp"
 
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
 #include "UiUi/Views/ScrollView/ScrollEdgeEffect.h"
@@ -27,7 +29,7 @@ Color tone(Tone dark, Tone light) {
 constexpr float kShadow = .14f;
 constexpr double kShadowRadius = 3, kShadowDrop = 1;
 
-double signSize(double height) { return height >= kComposer ? 17 : 15; }
+double signSize(double height) { return height >= kComposer ? 14 : 13; }
 } // namespace
 
 namespace ink {
@@ -48,7 +50,7 @@ Font mono(double size, bool bold) {
 }
 
 LabelPtr makeLabel(Font face, Color color, std::string text) {
-    auto label = std::make_shared<Label>();
+    auto label = std::make_shared<InkLabel>();
     label->setFont(std::move(face));
     label->setTextColor(std::move(color));
     label->setText(std::move(text));
@@ -64,7 +66,7 @@ std::shared_ptr<const Image> symbol(std::string_view name, double size, ImageSym
 }
 
 IconPtr makeIcon(std::string_view name, double size) {
-    auto icon = std::make_shared<ImageView>(name.empty() ? nullptr : symbol(name, size));
+    auto icon = std::make_shared<InkImageView>(name.empty() ? nullptr : symbol(name, size));
     icon->setTintColor(ink::primary());
     icon->setUserInteractionEnabled(false);
     return icon;
@@ -89,14 +91,14 @@ ButtonPtr makeButton(Style style, std::string title, std::string_view icon, doub
     ButtonConfiguration look;
     look.style = style;
     look.cornerRadius = height / 2;
-    look.contentInsets = title.empty() || style == Style::Plain ? ButtonInsets{0, 0, 0, 0} : ButtonInsets{0, 14, 0, 14};
-    look.titleFont = font(14, FontWeight::Semibold);
+    look.contentInsets = title.empty() || style == Style::Plain ? ButtonInsets{0, 0, 0, 0} : ButtonInsets{0, 12, 0, 12};
+    look.titleFont = font(12.5, FontWeight::Semibold);
     if (!icon.empty()) look.image = symbol(icon, signSize(height), ImageSymbolWeight::Semibold);
     if (!title.empty()) look.title = std::move(title);
     look.foregroundColor = style == Style::Filled ? ink::paper() : ink::primary();
     if (style == Style::Gray) look.backgroundColor = ink::fill();
     if (style == Style::Filled) look.backgroundColor = ink::solid();
-    auto button = std::make_shared<Button>();
+    auto button = std::make_shared<InkedControl<Button>>();
     button->setConfiguration(look);
     if (style == Style::Gray) {
         button->layer()->setCornerRadius(height / 2);
@@ -121,11 +123,12 @@ void setIcon(const ButtonPtr &button, std::string_view icon, double height) {
 
 std::shared_ptr<LinuxTextField> makeField() {
     auto field = std::make_shared<LinuxTextField>();
-    field->setFont(font(15));
+    InkWatch::on(*field);
+    field->setFont(font(13));
     field->setTextColor(ink::primary());
     field->setPlaceholderColor(ink::primary()); // on the fill, as on a chosen row
     field->setTintColor(ink::primary());
-    field->setContentInsets({0, 18, 0, 16});
+    field->setContentInsets({0, 14, 0, 14});
     field->setBackgroundColor(ink::fill());
     field->layer()->setCornerRadius(kComposer / 2);
     lift(*field);
@@ -145,8 +148,9 @@ void setBusy(const SpinnerPtr &spinner, bool running) {
 }
 
 std::shared_ptr<Switch> makeSwitch(std::function<void(bool)> changed) {
-    auto view = std::make_shared<Switch>();
+    auto view = std::make_shared<CompactSwitch>();
     view->setOnTintColor(ink::part());
+    layRail(*view, CompactSwitch::kHeight);
     view->addAction([weak = std::weak_ptr<Switch>(view), changed = std::move(changed)](const auto &) {
         if (const auto self = weak.lock()) changed(self->isOn());
     }, ControlEvent::ValueChanged);
@@ -177,11 +181,14 @@ void Segments::setTitles(const std::vector<std::string> &titles) {
 // The control writes its titles in the system's label color, black or white in full, each time one is chosen.
 // The view each of them is in, some levels down, takes that to the ink of the panel.
 void Segments::soften() {
-    const double alpha = traitCollection().userInterfaceStyle == UserInterfaceStyle::Dark ? 1 : kInk;
-    const auto visit = [alpha](const auto &self, const View &view) -> void {
+    const bool white = isWhiteInk(ink::primary(), traitCollection());
+    const double alpha = white ? 1 : kInk;
+    const auto visit = [white, alpha](const auto &self, const View &view) -> void {
         for (const auto &child : view.allSubviews()) {
-            if (child->layer()->name() == "SegmentView") child->setAlpha(alpha);
-            else self(self, *child);
+            if (child->layer()->name() == "SegmentView") {
+                child->setAlpha(alpha);
+                setInkShadow(*child, white);
+            } else self(self, *child);
         }
     };
     visit(visit, *this);

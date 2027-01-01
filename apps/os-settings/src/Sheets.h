@@ -1,4 +1,4 @@
-// The two sheets over the window: the infrared camera's, and the wheel for an exact brightness.
+// The sheets over the window: the infrared camera's, the wheel for an exact brightness, and a question before a deletion.
 #pragma once
 #include "Controls.h"
 #include "Model.h"
@@ -16,7 +16,8 @@ class Sheet : public uiui::ViewController {
 
     protected:
     void viewDidLoad() override;
-    // The ground and the line with the title and the way out. Returns what to set the rest on.
+    // The ground, alone or with the line of the title and the way out. Returns what to set the rest on.
+    Node ground(bool dark);
     Node header(const std::string &title, const std::string &closeName, Action close, bool dark);
     Form form_;
 
@@ -26,7 +27,7 @@ class Sheet : public uiui::ViewController {
 
 class LumenIdStudio final : public Sheet {
     public:
-    static constexpr ipr::Size kSize{520, 508};
+    static constexpr ipr::Size kSize{460, 444};
     LumenIdStudio(Model &model, Action retry, Action close);
     void refresh();
     // Lets go of the last picture
@@ -47,7 +48,7 @@ class LumenIdStudio final : public Sheet {
 
 class BrightnessSheet final : public Sheet {
     public:
-    static constexpr ipr::Size kSize{368, 56 + 216 + 24 + 44 + 24};
+    static constexpr ipr::Size kSize{320, 48 + 180 + 20 + 34 + 20};
     BrightnessSheet(Model &model, Action close);
     ~BrightnessSheet() override;
 
@@ -57,5 +58,18 @@ class BrightnessSheet final : public Sheet {
     Model &model_;
     Action close_;
     std::shared_ptr<Percent> percent_;
+};
+
+// The SDK's alert has buttons for a thumb; this has the other sheets' measures.
+class QuestionSheet final : public Sheet {
+    public:
+    QuestionSheet(Model &model, std::string question, std::string verb, Action apply, Action close);
+    ipr::Size size() const;
+
+    private:
+    void viewWillLayoutSubviews() override;
+    Model &model_;
+    std::string question_, verb_;
+    Action apply_, close_;
 };
 } // namespace settings

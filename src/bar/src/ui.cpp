@@ -1,5 +1,6 @@
 #include "ui.hpp"
 #include "os_shell/glass.hpp"
+#include "os_shell/ink.hpp"
 
 #include "UiUi/Animation/Spring.h"
 #include "UiUi/Application/Application.h"
@@ -182,7 +183,7 @@ double snapUp(double value) {
 std::shared_ptr<Label> label(
     const std::string &text, double points, FontWeight weight, const Color &color, TextAlignment alignment
 ) {
-    auto view = std::make_shared<Label>();
+    auto view = std::make_shared<InkLabel>();
     view->setText(text);
     view->setFont(Font::systemFont(points, weight));
     view->setTextColor(color);
@@ -254,14 +255,14 @@ std::shared_ptr<Badge> Badge::create() {
     view->setUserInteractionEnabled(false);
     view->setHidden(true);
     view->addSubview(view->plate_ = plate(kHeight / 2, color::ink(), true));
-    view->addSubview(view->label_ = label("", 11, FontWeight::Semibold, color::inverse()));
+    view->addSubview(view->label_ = label("", 10, FontWeight::Semibold, color::inverse()));
     return view;
 }
 
 void Badge::show(const std::string &text, PointD center) {
     setText(*label_, text);
     setHidden(text.empty());
-    const double width = std::max(kHeight, textWidth(*label_) + 8);
+    const double width = std::max(kHeight, textWidth(*label_) + 7);
     View::performWithoutAnimation([&] {
         place(*this, {snap(center.x - width / 2), snap(center.y - kHeight / 2), width, kHeight});
         place(*plate_, {0, 0, width, kHeight});
@@ -296,6 +297,7 @@ void IconView::setImage(std::shared_ptr<const Image> image) {
     symbol_.clear();
     if (image_->image() != image) {
         image_->setImage(std::move(image));
+        shadeInk(*image_);
         setNeedsLayout();
     }
 }

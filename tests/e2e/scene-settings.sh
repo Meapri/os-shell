@@ -8,7 +8,7 @@ until_ '[ -n "$(address page)" ]'; put page 0 0 1280 800; sleep .5; before=$(gla
 do_ toggleSettings; yes_ "it opens" '[ -n "$(address os-settings)" ]'; sleep 2.5; shot $NAME
 is "it asks the compositor for no glass" "$(glassed active_surfaces)" "$before"
 read -r x y w h <<< "$(box os-settings)"; echo "        window $x,$y ${w}x$h"
-corner=$(python3 -I /tmp/e2e/contrast.py $O/$NAME.png $INK $(( (x + 247) * 3 / 2 )) $(( (y + 22) * 3 / 2 )) 160 54); expect "its title: $corner:1" "$(echo "$corner >= 4.5" | bc)"
+corner=$(python3 -I /tmp/e2e/contrast.py $O/$NAME.png $INK $(( (x + 222) * 3 / 2 )) $(( (y + 14) * 3 / 2 )) 72 42); expect "its title: $corner:1" "$(echo "$corner >= 4.5" | bc)"
 pid=$(pgrep -x os-settings); sw() { awk '/ctxt_switches/ {n += $2} END {print n + 0}' /proc/$pid/task/*/status; }
 settle; a="$(sw) $(awk '{print $14+$15}' /proc/$pid/stat) $(glassed frames)"; sleep 5; is "at rest for 5 s: wakeups, ticks and frames of glass" "$(sw) $(awk '{print $14+$15}' /proc/$pid/stat) $(glassed frames)" "$a"
 is "no error" "$(glassed gl_errors)" 0; do_ toggleSettings; yes_ "it closes" '[ -z "$(address os-settings)" ]'

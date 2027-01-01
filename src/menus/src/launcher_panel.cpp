@@ -35,13 +35,13 @@ using uiui::View;
 using menus::Entry;
 using Kind = Entry::Kind;
 
-constexpr int kWidth = 620, kHeight = 580;
-constexpr double kPad = 28, kEnd = kWidth - kPad;
-constexpr double kField = 44, kResults = kPad + kField + 12, kFoot = 16;
-constexpr double kRow = 52, kAnswer = 88, kNotice = 32;
-constexpr double kPillInset = 20;
-constexpr double kIcon = 32, kIconMiddle = 52, kText = 80, kRowEnd = kEnd - 8; // the icons below the magnifying glass
-constexpr double kCopyWidth = 64;
+constexpr int kWidth = 528, kHeight = 490;
+constexpr double kPad = 24, kEnd = kWidth - kPad;
+constexpr double kField = 34, kResults = kPad + kField + 10, kFoot = 14;
+constexpr double kRow = 38, kAnswer = 68, kNotice = 28;
+constexpr double kPillInset = 16;
+constexpr double kIcon = 24, kIconMiddle = 45, kText = 66, kRowEnd = kEnd - 8; // the icons below the magnifying glass
+constexpr double kCopyWidth = 54;
 
 const char *verb(Kind kind) {
     switch (kind) {
@@ -111,7 +111,7 @@ public:
         const bool answer = entry.kind == Kind::Calculation, agent = entry.kind == Kind::Agent;
         const bool detailed = !agent && !entry.detail.empty() && entry.detail != entry.title;
         showsVerb_ = showsVerb && !answer && !agent;
-        const double middle = answer ? 54 : kRow / 2;
+        const double middle = answer ? 42 : kRow / 2;
         icon_->setFrame({kIconMiddle - kIcon / 2, middle - kIcon / 2, kIcon, kIcon});
         symbol_->setFrame(menus::frameOf(*icon_));
         symbol_->setHidden(bool(icon));
@@ -119,23 +119,23 @@ public:
         icon_->setImage(std::move(icon));
         symbol_->show(answer ? "equal" : agent ? "message" : entry.kind == Kind::Window ? "macwindow" : "square.grid.2x2");
         copy_->setHidden(!answer);
-        copy_->setFrame({kRowEnd - kCopyWidth, middle - 16, kCopyWidth, 32});
+        copy_->setFrame({kRowEnd - kCopyWidth, middle - 14, kCopyWidth, 28});
         detail_->setHidden(!detailed);
-        const double room = (answer ? kRowEnd - kCopyWidth - 16 : showsVerb_ ? kRowEnd - 48 : kRowEnd) - kText;
+        const double room = (answer ? kRowEnd - kCopyWidth - 16 : showsVerb_ ? kRowEnd - 40 : kRowEnd) - kText;
         if (answer) {
             detail_->setText("계산 결과");
-            detail_->setFrame({kText, 10, room, 18});
+            detail_->setFrame({kText, 8, room, 15});
             title_->setText(answerText(entry.id));
-            title_->setFont(uiui::Font::systemFont(34, FontWeight::Semibold));
+            title_->setFont(uiui::Font::systemFont(27, FontWeight::Semibold));
             if (const double width = menus::textWidth(*title_); width > room)
-                title_->setFont(uiui::Font::systemFont(std::max(20.0, std::floor(34 * room / width)), FontWeight::Semibold));
-            title_->setFrame({kText, 32, room, 44});
+                title_->setFont(uiui::Font::systemFont(std::max(17.0, std::floor(27 * room / width)), FontWeight::Semibold));
+            title_->setFrame({kText, 24, room, 36});
         } else {
-            title_->setFont(uiui::Font::systemFont(15, FontWeight::Medium));
+            title_->setFont(uiui::Font::systemFont(12.5, FontWeight::Medium));
             title_->setText(agent ? "에이전트에 질문하기" : entry.title);
-            title_->setFrame({kText, detailed ? 6. : 16., room, 20});
+            title_->setFrame({kText, detailed ? 3. : 11., room, 17});
             detail_->setText(entry.detail);
-            detail_->setFrame({kText, 27, room, 18});
+            detail_->setFrame({kText, 20, room, 15});
         }
         style();
     }
@@ -173,9 +173,9 @@ private:
     bool showsVerb_ = false;
     std::shared_ptr<uiui::ImageView> icon_ = std::make_shared<uiui::ImageView>();
     std::shared_ptr<menus::SymbolView> symbol_ = menus::SymbolView::create();
-    std::shared_ptr<uiui::Label> title_ = menus::makeLabel(15, FontWeight::Medium),
-                                 detail_ = menus::makeLabel(13, FontWeight::Medium, menus::tone::sub()),
-                                 verb_ = menus::makeLabel(13, FontWeight::Medium, menus::tone::sub(), uiui::TextAlignment::Right);
+    std::shared_ptr<uiui::Label> title_ = menus::makeLabel(12.5, FontWeight::Medium),
+                                 detail_ = menus::makeLabel(11, FontWeight::Medium, menus::tone::sub()),
+                                 verb_ = menus::makeLabel(11, FontWeight::Medium, menus::tone::sub(), uiui::TextAlignment::Right);
     std::shared_ptr<PanelButton> copy_ = PanelButton::create({.title = "복사", .symbol = {}});
 };
 
@@ -275,19 +275,19 @@ struct LauncherPanel::Impl {
         root.addSubview(glass_.sheet);
         auto &body = *glass_.body;
         field_ = put(body, menus::makeField("앱, 창 또는 계산식"), {kPad, kPad, kEnd - kPad, kField});
-        field_->setContentInsets({0, 16, 0, 48});
+        field_->setContentInsets({0, 14, 0, 38});
         field_->setOnChange([this](auto &) { if (visible()) refresh(); });
         field_->setOnSubmit([this](auto &) { activate(selected_); });
         field_->setOnCancel([this](auto &) { close(); });
 
-        clear_ = put(body, PanelButton::round("xmark", 32, 12, [this] {
+        clear_ = put(body, PanelButton::round("xmark", 26, 11, [this] {
             field_->setText({});
             field_->becomeFirstResponder();
             surface_->host().textInputStateDidChange();
             refresh();
-        }, PanelButton::Look::Plain), {kEnd - 38, kPad + 6, 32, 32});
+        }, PanelButton::Look::Plain), {kEnd - 30, kPad + 4, 26, 26});
 
-        notice_ = put(body, menus::makeLabel(13, FontWeight::Medium, menus::tone::sub()), {kPad + 16, kResults, kEnd - kPad - 32, kNotice - 8});
+        notice_ = put(body, menus::makeLabel(11.5, FontWeight::Medium, menus::tone::sub()), {kPad + 14, kResults, kEnd - kPad - 28, kNotice - 8});
 
         results_ = std::make_shared<Results>(context_);
         results_->activate = [this](size_t index) { activate(index); };

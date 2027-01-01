@@ -18,6 +18,7 @@ endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/OsShellSdk.cmake")
 
 add_library(os_shell_core STATIC
+    src/cover_image.cpp
     src/edge_bubbles_panel.cpp
     src/ipc_server.cpp
     src/osd_panel.cpp

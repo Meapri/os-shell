@@ -2,7 +2,9 @@
 
 #include "audio_outputs.hpp"
 #include "kit.hpp"
+#include "os_shell/compact.hpp"
 #include "os_shell/glass.hpp"
+#include "os_shell/ink.hpp"
 #include "model.hpp"
 #include "panel_surface.hpp"
 
@@ -49,10 +51,10 @@ using std::make_shared;
 using std::shared_ptr;
 
 constexpr double kWidth = menus::kControlWidth, kPad = menus::kControlPad, kEnd = kWidth - kPad;
-constexpr double kMark = kPad + 12, kName = kPad + 38; // the middle of the symbols, and where names begin
-constexpr double kRow = 52, kSwitchWidth = 63, kSwitchHeight = 28;
-constexpr double kPageTop = 70;                        // below the header of a page
-constexpr double kMedia = 48;
+constexpr double kMark = kPad + 10, kName = kPad + 30; // the middle of the symbols, and where names begin
+constexpr double kRow = 38, kSwitchWidth = CompactSwitch::kWidth;
+constexpr double kPageTop = 52;                        // below the header of a page
+constexpr double kMedia = 40;
 constexpr double kIn = .16, kOut = .11, kTravel = 6;
 constexpr auto kSpinnerDelay = 160ms; // work that is done sooner does not get a spinner
 
@@ -70,7 +72,7 @@ public:
         row->pill_->setUserInteractionEnabled(false);
         row->pill_->setBackgroundColor(tone::fill());
         row->pill_->setHidden(true);
-        menus::setCorner(*row->pill_, 18);
+        menus::setCorner(*row->pill_, 13);
         menus::lift(*row->pill_);
         row->setPointerInteractionEnabled(true);
         row->run(std::move(action));
@@ -103,7 +105,7 @@ public:
 protected:
     void layoutSubviews() override {
         Button::layoutSubviews();
-        pill_->setFrame({12, 1, bounds().size.width - 24, bounds().size.height - 2});
+        pill_->setFrame({6, 1, bounds().size.width - 12, bounds().size.height - 2});
     }
 
 private:
@@ -113,8 +115,9 @@ private:
 };
 
 shared_ptr<Switch> makeSwitch(View &parent, double height, std::function<void(bool)> changed) {
-    auto view = put(parent, make_shared<Switch>(), {kEnd - kSwitchWidth, (height - kSwitchHeight) / 2, kSwitchWidth, kSwitchHeight});
+    auto view = put(parent, make_shared<CompactSwitch>(), CompactSwitch::frame(kEnd, height / 2));
     view->setOnTintColor(tone::part());
+    layRail(*view, CompactSwitch::kHeight);
     view->addAction([run = std::move(changed)](const auto &sender) { run(std::static_pointer_cast<Switch>(sender)->isOn()); },
                     ControlEvent::ValueChanged);
     return view;
@@ -122,7 +125,7 @@ shared_ptr<Switch> makeSwitch(View &parent, double height, std::function<void(bo
 
 // UiUi's slider with its own lens. A press on the bare track goes there as well, which its public interface leaves
 // out for a mouse, and a hand that rested before it let go does not throw the value.
-class LevelSlider final : public Slider {
+class LevelSlider final : public CompactSlider {
 public:
     void prepare() {
         const auto self = std::static_pointer_cast<LevelSlider>(shared_from_this());
@@ -204,7 +207,7 @@ public:
         for (const auto &label : {above_, title_, detail_, value_}) line_->addSubview(label);
         title_->setNumberOfLines(2);
         detail_->setNumberOfLines(0);
-        check_ = put(*line_, SymbolView::create("checkmark", 15, ImageSymbolWeight::Semibold), {});
+        check_ = put(*line_, SymbolView::create("checkmark", 13, ImageSymbolWeight::Semibold), {});
         spinner_ = put(*line_, make_shared<ActivityIndicatorView>(), {});
         spinner_->setHidesWhenStopped(true);
         spinner_->setColor(tone::ink());
@@ -220,16 +223,16 @@ public:
         configuration_ = std::dynamic_pointer_cast<const EntryConfiguration>(next);
         if (!configuration_) return;
         const Entry &entry = configuration_->entry;
-        const bool notice = entry.kind == Entry::Kind::Notice, message = entry.kind == Entry::Kind::Message;
+        const bool notice = entry.kind == Entry::Kind::Notice;
         line_->run(entry.choose);
         mark_->show(entry.symbol);
         mark_->setHidden(entry.symbol.empty() || entry.picture);
         picture_->setImage(entry.picture);
         picture_->setHidden(!entry.picture);
         above_->setText(notice ? entry.value : "");
-        title_->setFont(Font::systemFont(message ? 14 : 15, notice || entry.active || entry.change ? FontWeight::Semibold : FontWeight::Medium));
+        title_->setFont(Font::systemFont(12.5, notice || entry.active || entry.change ? FontWeight::Semibold : FontWeight::Medium));
         title_->setText(entry.title);
-        detail_->setFont(Font::systemFont(notice ? 14 : 13, FontWeight::Medium));
+        detail_->setFont(Font::systemFont(notice ? 12 : 11, FontWeight::Medium));
         detail_->setText(entry.detail);
         value_->setText(notice || entry.busy || entry.active ? "" : entry.value);
         check_->setHidden(!entry.active || entry.busy || notice);
@@ -244,7 +247,7 @@ public:
             if (toggle_->isOn() != entry.on) toggle_->setOn(entry.on, window() != nullptr);
         }
         if (entry.remove && !remove_)
-            remove_ = put(*line_, PanelButton::round("xmark", 28, 11, {}, PanelButton::Look::Plain), {});
+            remove_ = put(*line_, PanelButton::round("xmark", 24, 10, {}, PanelButton::Look::Plain), {});
         if (remove_) {
             remove_->setHidden(!entry.remove);
             remove_->setAction(entry.remove);
@@ -268,15 +271,15 @@ private:
         const Entry &entry = configuration_->entry;
         const bool notice = entry.kind == Entry::Kind::Notice;
         const double x = entry.symbol.empty() && !entry.picture ? kPad : kName;
-        const double end = notice ? kEnd - 36 : entry.change ? kEnd - kSwitchWidth - 12 : entry.active || entry.busy ? kEnd - 28
-                           : entry.value.empty() ? kEnd : kEnd - 52;
+        const double end = notice ? kEnd - 30 : entry.change ? kEnd - kSwitchWidth - 10 : entry.active || entry.busy ? kEnd - 26
+                           : entry.value.empty() ? kEnd : kEnd - 46;
         const auto heightOf = [](const Label &label, double width) {
             return label.text().empty() ? 0 : std::ceil(label.sizeThatFits({width, 1000}).height);
         };
         const double above = heightOf(*above_, end - x), title = heightOf(*title_, end - x),
                      detail = heightOf(*detail_, (notice ? kEnd : end) - x);
-        const double gaps = (above > 0 ? 2 : 0) + (detail > 0 ? 2 : 0), text = above + title + detail + gaps;
-        const double height = std::max(kRow, text + (notice ? 20 : 12));
+        const double gaps = (above > 0 ? 2 : 0) + (detail > 0 ? 1 : 0), text = above + title + detail + gaps;
+        const double height = std::max(kRow, text + (notice ? 16 : 8));
         if (!apply) return height;
         double y = std::floor((height - text) / 2);
         const double middle = notice ? y + above + 2 : height / 2;
@@ -284,15 +287,15 @@ private:
         above_->setFrame({x, y, end - x, above});
         y += above + (above > 0 ? 2 : 0);
         title_->setFrame({x, y, end - x, title});
-        y += title + (detail > 0 ? 2 : 0);
+        y += title + (detail > 0 ? 1 : 0);
         detail_->setFrame({x, y, (notice ? kEnd : end) - x, detail});
-        mark_->setFrame({kMark - 12, middle - 12, 24, 24});
-        picture_->setFrame({kMark - 12, middle - 12, 24, 24});
-        value_->setFrame({kEnd - 48, 0, 48, height});
+        mark_->setFrame({kMark - 10, middle - 10, 20, 20});
+        picture_->setFrame({kMark - 10, middle - 10, 20, 20});
+        value_->setFrame({kEnd - 42, 0, 42, height});
         check_->setFrame({kEnd - 20, height / 2 - 10, 20, 20});
         spinner_->setFrame({kEnd - 20, height / 2 - 10, 20, 20});
-        if (toggle_) toggle_->setFrame({kEnd - kSwitchWidth, (height - kSwitchHeight) / 2, kSwitchWidth, kSwitchHeight});
-        if (remove_) remove_->setFrame({kEnd - 25, 5, 28, 28});
+        if (toggle_) toggle_->setFrame(CompactSwitch::frame(kEnd, height / 2));
+        if (remove_) remove_->setFrame({kEnd - 21, 4, 24, 24});
         return height;
     }
 
@@ -301,9 +304,9 @@ private:
     shared_ptr<PanelButton> remove_;
     shared_ptr<SymbolView> mark_, check_;
     shared_ptr<ImageView> picture_;
-    shared_ptr<Label> above_ = menus::makeLabel(13, FontWeight::Medium, tone::sub()), title_ = menus::makeLabel(15, FontWeight::Medium),
-                      detail_ = menus::makeLabel(13, FontWeight::Medium, tone::sub()),
-                      value_ = menus::makeLabel(13, FontWeight::Medium, tone::sub(), TextAlignment::Right);
+    shared_ptr<Label> above_ = menus::makeLabel(11, FontWeight::Medium, tone::sub()), title_ = menus::makeLabel(12.5, FontWeight::Medium),
+                      detail_ = menus::makeLabel(11, FontWeight::Medium, tone::sub()),
+                      value_ = menus::makeLabel(11, FontWeight::Medium, tone::sub(), TextAlignment::Right);
     shared_ptr<ActivityIndicatorView> spinner_;
     shared_ptr<Switch> toggle_;
 };
@@ -322,8 +325,8 @@ struct Detail {
 
     void build(const shared_ptr<Detail> &self, const std::string &name, Run back) {
         auto &root = *controller->view();
-        put(root, PanelButton::round("chevron.backward", 34, 14, std::move(back)), {kPad, 24, 34, 34});
-        auto title = put(root, menus::makeLabel(17, FontWeight::Semibold), {kPad + 46, 30, 160, 22});
+        put(root, PanelButton::round("chevron.backward", 28, 12, std::move(back)), {kPad, kPad, 28, 28});
+        auto title = put(root, menus::makeLabel(14, FontWeight::Semibold), {kPad + 38, kPad + 4, 150, 20});
         title->setText(name);
 
         const std::weak_ptr<Detail> weak = self;
@@ -337,7 +340,7 @@ struct Detail {
         list->setDelaysContentTouches(false);
         list->setAlwaysBounceVertical(false);
         list->setShowsHorizontalScrollIndicator(false);
-        list->setContentInset({0, 0, 16, 0});
+        list->setContentInset({0, 0, 12, 0});
         list->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
         list->topEdgeEffect().setHidden(true);
         CollectionView::CellRegistration<CollectionViewListCell, std::string> cells(
@@ -352,7 +355,7 @@ struct Detail {
             return view.dequeueConfiguredReusableCell(cells, path, id);
         });
 
-        spinner = put(root, make_shared<ActivityIndicatorView>(), {kEnd - 27, 31, 20, 20});
+        spinner = put(root, make_shared<ActivityIndicatorView>(), {kEnd - 24, kPad + 4, 20, 20});
         spinner->setHidesWhenStopped(true);
         spinner->setColor(tone::ink());
         spinner->stopAnimating();
@@ -631,29 +634,30 @@ struct ControlCenterPanel::Impl {
         scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
         scroll_->topEdgeEffect().setHidden(true);
 
-        percent_ = put(*scroll_, menus::makeLabel(28, FontWeight::Semibold), {});
-        time_ = put(*scroll_, menus::makeLabel(14, FontWeight::Medium), {});
-        settings_ = put(*scroll_, PanelButton::round("gearshape.fill", 34, 15, [this] { settings(); }), {});
-        session_ = put(*scroll_, PanelButton::round("power", 34, 15, [this] { session(); }), {});
+        percent_ = put(*scroll_, menus::makeLabel(22, FontWeight::Semibold), {});
+        time_ = put(*scroll_, menus::makeLabel(12, FontWeight::Medium), {});
+        settings_ = put(*scroll_, PanelButton::round("gearshape.fill", 28, 13, [this] { settings(); }), {});
+        session_ = put(*scroll_, PanelButton::round("power", 28, 13, [this] { session(); }), {});
         charge_ = put(*scroll_, menus::makeProgress(), {});
 
         for (const auto &[index, page] : {std::pair(WifiLine, Page::Wifi), std::pair(BluetoothLine, Page::Bluetooth), std::pair(QuietLine, Page::Inbox)}) {
             auto &row = addLine(index, kRow, [this, page] { show(page); });
             auto &view = links_[index];
-            view.mark = put(row, SymbolView::create(), {kMark - 12, kRow / 2 - 12, 24, 24});
-            view.title = put(row, menus::makeLabel(15, FontWeight::Semibold), {kName, 6, 180, 20});
-            view.detail = put(row, menus::makeLabel(13, FontWeight::Medium, tone::sub()), {kName, 26, 180, 18});
+            view.mark = put(row, SymbolView::create(), {kMark - 10, kRow / 2 - 10, 20, 20});
+            view.title = put(row, menus::makeLabel(12.5, FontWeight::Semibold), {kName, 3, 200, 17});
+            view.detail = put(row, menus::makeLabel(11, FontWeight::Medium, tone::sub()), {kName, 20, 200, 15});
             view.toggle = makeSwitch(row, kRow, [this, page](bool enabled) { setService(page, enabled); });
             lines_[index].space = [this, index, page] { if (links_[index].toggle->isEnabled()) setService(page, !links_[index].toggle->isOn()); };
         }
 
         // A sign at either end of a slider. Those that do something are buttons.
         const auto level = [this](LineIndex index, float least, std::function<void(double)> change) -> Row & {
-            auto &row = addLine(index, 40);
+            auto &row = addLine(index, 32);
             auto &slider = sliders_[index - BrightnessLine];
-            slider = put(row, make_shared<LevelSlider>(), {kPad + 30, 0, kEnd - kPad - 64, 40});
+            slider = put(row, make_shared<LevelSlider>(), {kPad + 26, 0, kEnd - kPad - 52, 32});
             slider->setMinimumValue(least);
             slider->setMinimumTrackTintColor(tone::part());
+            slider->setMaximumTrackTintColor(rail(Color::withWhite(0, .1f)));
             slider->prepare();
             slider->addAction([change](const auto &sender) { change(std::static_pointer_cast<LevelSlider>(sender)->settledValue()); },
                               ControlEvent::ValueChanged);
@@ -664,22 +668,22 @@ struct ControlCenterPanel::Impl {
             return row;
         };
         const auto sign = [](View &row, std::string_view name, double middle, Run action) {
-            return put(row, PanelButton::round(name, 34, 17, std::move(action), PanelButton::Look::Plain), {middle - 17, 3, 34, 34});
+            return put(row, PanelButton::round(name, 28, 14, std::move(action), PanelButton::Look::Plain), {middle - 14, 2, 28, 28});
         };
         auto &light = level(BrightnessLine, .05f, [this](double value) { if (system()) system()->setBrightness(value); });
-        put(light, SymbolView::create("sun.min.fill", 17, ImageSymbolWeight::Semibold), {kPad - 3, 8, 24, 24});
+        put(light, SymbolView::create("sun.min.fill", 14, ImageSymbolWeight::Semibold), {kPad - 2, 6, 20, 20});
         const auto turn = [this] { if (system()) system()->setLightMode(!context_.isLight()); };
-        theme_ = sign(light, "sun.max.fill", kEnd - 11, turn);
+        theme_ = sign(light, "sun.max.fill", kEnd - 8, turn);
         lines_[BrightnessLine].space = turn;
         auto &sound = level(VolumeLine, 0, [this](double value) { if (system()) system()->setVolume(value); });
         const auto mute = [this] { if (system()) system()->toggleMute(); };
-        mute_ = sign(sound, "speaker.fill", kPad + 9, mute);
-        outputsButton_ = sign(sound, "speaker.wave.3.fill", kEnd - 11, [this] { show(Page::Audio); });
+        mute_ = sign(sound, "speaker.fill", kPad + 8, mute);
+        outputsButton_ = sign(sound, "speaker.wave.3.fill", kEnd - 8, [this] { show(Page::Audio); });
         lines_[VolumeLine].space = mute;
         lines_[VolumeLine].enter = [this] { show(Page::Audio); };
 
-        auto &speed = addLine(ProfileLine, 46);
-        segments_ = put(speed, menus::PanelSegments::create(), {kPad, 6, kEnd - kPad, 34});
+        auto &speed = addLine(ProfileLine, 40);
+        segments_ = put(speed, menus::PanelSegments::create(), {kPad, 6, kEnd - kPad, 28});
         segments_->addAction([this](const auto &) {
             if (const auto selected = segments_->selectedSegmentIndex(); selected) setProfile(*selected);
         }, ControlEvent::ValueChanged);
@@ -692,21 +696,21 @@ struct ControlCenterPanel::Impl {
         note_ = put(player, make_shared<View>(), {kPad, 4, kMedia, kMedia});
         note_->setBackgroundColor(tone::fill());
         note_->setUserInteractionEnabled(false);
-        menus::setCorner(*note_, 10);
-        put(*note_, SymbolView::create("music.note", 20), note_->bounds());
+        menus::setCorner(*note_, 8);
+        put(*note_, SymbolView::create("music.note", 17), note_->bounds());
         cover_ = put(player, make_shared<ImageView>(), {kPad, 4, kMedia, kMedia});
         cover_->setUserInteractionEnabled(false);
         cover_->setClipsToBounds(true);
-        menus::setCorner(*cover_, 10);
+        menus::setCorner(*cover_, 8);
         cover_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
-        song_ = put(player, menus::makeLabel(15, FontWeight::Semibold), {kPad + 60, 8, 142, 20});
-        artist_ = put(player, menus::makeLabel(13, FontWeight::Medium, tone::sub()), {kPad + 60, 29, 142, 18});
+        song_ = put(player, menus::makeLabel(12.5, FontWeight::Semibold), {kPad + 50, 7, 142, 17});
+        artist_ = put(player, menus::makeLabel(11, FontWeight::Medium, tone::sub()), {kPad + 50, 25, 142, 15});
         const auto button = [&](const char *name, double x, Run action) {
-            return put(player, PanelButton::round(name, 36, 18, std::move(action), PanelButton::Look::Plain), {x, 10, 36, 36});
+            return put(player, PanelButton::round(name, 30, 15, std::move(action), PanelButton::Look::Plain), {x, 9, 30, 30});
         };
-        previous_ = button("backward.fill", kEnd - 102, [this] { if (media()) media()->previous(); });
-        play_ = button("play.fill", kEnd - 66, [this] { if (media()) media()->playPause(); });
-        next_ = button("forward.fill", kEnd - 30, [this] { if (media()) media()->next(); });
+        previous_ = button("backward.fill", kEnd - 86, [this] { if (media()) media()->previous(); });
+        play_ = button("play.fill", kEnd - 56, [this] { if (media()) media()->playPause(); });
+        next_ = button("forward.fill", kEnd - 26, [this] { if (media()) media()->next(); });
         lines_[MediaLine].space = [this] { if (media()) media()->playPause(); };
         position_ = put(*scroll_, menus::makeProgress(), {});
     }
@@ -732,10 +736,10 @@ struct ControlCenterPanel::Impl {
             scroll_->setFrame({0, 0, kWidth, height});
             scroll_->setContentSize({kWidth, at.height});
             const double number = menus::textWidth(*percent_);
-            percent_->setFrame({kPad, at.header - 3, number, 36});
-            time_->setFrame({kPad + number + 10, at.header + 6, kEnd - 84 - kPad - number - 10, 20});
-            settings_->setFrame({kEnd - 76, at.header, 34, 34});
-            session_->setFrame({kEnd - 34, at.header, 34, 34});
+            percent_->setFrame({kPad, at.header - 1, number, 28});
+            time_->setFrame({kPad + number + 8, at.header + 5, kEnd - 72 - kPad - number - 8, 18});
+            settings_->setFrame({kEnd - 64, at.header, 28, 28});
+            session_->setFrame({kEnd - 28, at.header, 28, 28});
             charge_->setHidden(!battery_);
             charge_->setFrame({kPad, at.charge, kEnd - kPad, 6});
             const double tops[] = {at.wifi, at.bluetooth, at.quiet, at.brightness, at.volume, at.profiles - 6, at.media - 4};
@@ -999,11 +1003,11 @@ struct ControlCenterPanel::Impl {
         root.setFrame(home_->view()->bounds());
         detail_->build(detail_, names[size_t(page)], [this] { back(); });
         if (page == Page::Inbox) {
-            detail_->clear = PanelButton::create({.title = "모두 지우기", .symbol = {}, .height = 34}, [this] { if (notifications()) notifications()->clear(); });
+            detail_->clear = PanelButton::create({.title = "모두 지우기", .symbol = {}}, [this] { if (notifications()) notifications()->clear(); });
             const double width = detail_->clear->fittingWidth();
-            put(root, detail_->clear, {kEnd - width, 24, width, 34});
+            put(root, detail_->clear, {kEnd - width, kPad, width, 28});
         } else if (page == Page::Wifi || page == Page::Audio) {
-            detail_->refresh = put(root, PanelButton::round("arrow.clockwise", 34, 14, [this] { reload(true); }), {kEnd - 34, 24, 34, 34});
+            detail_->refresh = put(root, PanelButton::round("arrow.clockwise", 28, 12, [this] { reload(true); }), {kEnd - 28, kPad, 28, 28});
         }
         reload(true);
         nav_->pushViewController(detail_->controller, true, transition());
@@ -1160,7 +1164,7 @@ struct ControlCenterPanel::Impl {
                 entry.detail = std::string(menus::trimmed(note.body));
                 entry.value = (note.summary.empty() || note.appName.empty() ? "" : menus::oneLine(note.appName) + " · ") + menus::ago(note.receivedMs, now);
                 entry.symbol = "bell";
-                entry.picture = imageOf(os_services::NotificationService::icon(note, int(std::ceil(24 * scale)), icons_), scale);
+                entry.picture = imageOf(os_services::NotificationService::icon(note, int(std::ceil(20 * scale)), icons_), scale);
                 // Not from inside the line that goes away with it
                 entry.remove = [this, service, id = note.id] { surface_->post([service, id] { service->remove(id); }); };
                 if (!note.closed && note.hasDefaultAction) {

@@ -1,9 +1,9 @@
 echo "Quick Agent: every line of text as it is drawn, against what it stands on, from a black page behind the glass to a white one"
 . /tmp/e2e/contrast-lib.sh
 say agent quick 1; until_saw "quick visible=1 .*online=1" 8 "Quick Agent"; sleep .6
-sweep empty "title 780 594 180 26" "context 780 623 110 17" "chosen lane 804 543 32 20" "other lane 884 543 32 20" "placeholder 850 676 110 20" "send 1096 676 20 20" "plus 792 676 20 20"
+sweep empty "title 756 629 150 21" "context 756 652 100 16" "chosen lane 776 586 26 18" "other lane 842 586 26 18" "placeholder 812 696 96 18" "send 1034 696 18 18" "plus 764 696 18 18"
 inject move $PLUS click; inject move 20 21; sleep .6
-sweep options "heading 780 390 70 20" "source 812 430 60 20" "sign 780 430 20 20" "engine 780 613 30 20" "chosen engine 918 613 40 20" "other engine 994 613 40 20"
+sweep options "heading 756 462 60 18" "source 784 495 56 18" "sign 756 496 18 16" "engine 756 645 26 18" "chosen engine 880 645 40 18" "other engine 944 645 40 18"
 inject type '<Esc>'; say agent "quick 빌드가 왜 실패했어?"; inject type '<Enter>'; until_saw "quick .*activity=\[완료 · 도구 2회" 14 "an answer"; sleep .5
-sweep conversation "question 780 318 170 26" "context 780 347 110 17" "answer 780 382 200 18" "number 780 463 12 20" "code 818 438 130 20" "added line 818 463 130 20" "copy 806 539 24 20" "to the hub 880 539 90 20"
+sweep conversation "question 756 380 150 21" "context 756 403 100 16" "answer 756 434 180 16" "number 756 504 10 17" "code 786 483 100 17" "added line 786 504 100 17" "copy 775 568 24 18" "to the hub 840 568 76 18"
 say agent quit .5; saw agent "exit 0" "clean exit"

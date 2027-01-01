@@ -17,6 +17,6 @@ P
 sleep .4; . /tmp/e2e/common.sh
 say d "open start"; up start; shot task-$THEME 0; cards 1 "still one card"
 typed start fi; shot task-search 0; inject hold 14 20 hold 14 20; sleep .5
-inject move $((START_X + 200)) $((FLOOR - 143)) click; saw d "action openAgentHub \\[t1\\]" "a click opens it in the hub"; hidden start
+inject move $((START_X + 200)) $((FLOOR - 98)) click; saw d "action openAgentHub \\[t1\\]" "a click opens it in the hub"; hidden start
 touch /tmp/fake/done; sleep .5; say d "open start"; up start; shot task-done 0; sleep 11; still start "with what is done" 2
 bye

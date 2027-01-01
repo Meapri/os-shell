@@ -40,7 +40,7 @@ double ToolList::present(const os_services::AgentTask &task, double width) {
     const auto title = "도구 " + std::to_string(entries_.size()) + "회";
     if (look.title != title || rows_->isHidden() == open_) {
         look.title = title;
-        look.image = symbol(open_ ? "chevron.up" : "chevron.down", 11, ImageSymbolWeight::Semibold);
+        look.image = symbol(open_ ? "chevron.up" : "chevron.down", 10, ImageSymbolWeight::Semibold);
         look.imagePlacement = ButtonImagePlacement::Trailing;
         look.imagePadding = 6;
         toggle_->setConfiguration(look);
@@ -58,11 +58,11 @@ void ToolList::rebuild() {
     for (const auto &child : old) child->removeFromSuperview();
     double y = 0;
     for (const auto &entry : entries_) {
-        if (y > 0) y += 12;
-        place(rows_, makeLabel(font(14, FontWeight::Semibold), ink::primary(), entry.name), {0, y, width_, 18});
-        y += 18;
+        if (y > 0) y += 10;
+        place(rows_, makeLabel(font(12.5, FontWeight::Semibold), ink::primary(), entry.name), {0, y, width_, 17});
+        y += 17;
         if (entry.detail.empty()) continue;
-        auto detail = makeLabel(mono(13), ink::sub(), entry.detail);
+        auto detail = makeLabel(mono(11.5), ink::sub(), entry.detail);
         detail->setNumberOfLines(0);
         detail->setLineBreakMode(LineBreakMode::WordWrapping);
         const double height = heightOf(detail, width_);

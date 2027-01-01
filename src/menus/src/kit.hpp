@@ -38,7 +38,7 @@ const uiui::Color &clear();
 
 // From a panel to the bar, to the screen's edges and to the next piece of glass
 inline constexpr int kMargin = 8;
-inline constexpr double kPanelRadius = 32;
+inline constexpr double kPanelRadius = 26;
 
 // ---- Images ----
 
@@ -105,7 +105,7 @@ std::shared_ptr<uiui::Label> makeLabel(
 class SymbolView final : public uiui::ImageView {
 public:
     static std::shared_ptr<SymbolView> create(
-        std::string_view name = {}, double points = 19, uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium
+        std::string_view name = {}, double points = 16, uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium
     );
     void show(std::string_view name);
 
@@ -115,7 +115,7 @@ protected:
 private:
     void compose();
     std::string name_;
-    double points_ = 19;
+    double points_ = 16;
     uiui::ImageSymbolWeight weight_ = uiui::ImageSymbolWeight::Medium;
 };
 
@@ -126,10 +126,10 @@ public:
     struct Style {
         std::string title;
         std::string symbol;
-        double height = 32;
-        double points = 14, symbolPoints = 15;
+        double height = 28;
+        double points = 12.5, symbolPoints = 13;
         Look look = Look::Fill;
-        double inset = 14; // of a title
+        double inset = 12; // of a title
         bool leading = false; // the symbol and the title begin at the left
     };
     static std::shared_ptr<PanelButton> create(Style style, std::function<void()> action = {});
@@ -198,7 +198,7 @@ private:
 
 std::shared_ptr<uiui::ProgressView> makeProgress();
 
-// 44 tall and round
+// 34 tall and round
 std::shared_ptr<uiui::LinuxTextField> makeField(const std::string &placeholder);
 // Its magnifying glass, for a screen of that scale
 void setFieldSymbol(uiui::LinuxTextField &field, double scale);

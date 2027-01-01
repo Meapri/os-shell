@@ -89,7 +89,6 @@ Color ink(Color (*tone)(bool)) {
 // ---- Glass ----
 
 GlassCard::GlassCard() : VisualEffectView(uiui::GlassEffect::effectWithStyle(kGlassStyle)) {
-    blurAll(*this);
     uiui::TraitCollection plain;
     plain.vibrancy = uiui::UserInterfaceVibrancy::None;
     plain.userInterfaceRenderingMode = uiui::UserInterfaceRenderingMode::Standard;
@@ -118,7 +117,7 @@ void enableHover(uiui::LinuxHost &host) {
 
 std::shared_ptr<uiui::Label> makeLabel(double size, uiui::FontWeight weight, Color (*tone)(bool),
                                        uiui::TextAlignment alignment) {
-    auto label = std::make_shared<uiui::Label>();
+    auto label = std::make_shared<InkLabel>();
     label->setUserInteractionEnabled(false);
     label->setFont(uiui::Font::systemFont(size, weight));
     label->setTextColor(ink(tone));
@@ -133,7 +132,7 @@ std::shared_ptr<const uiui::Image> symbolImage(std::string_view name, double siz
 }
 
 std::shared_ptr<uiui::ImageView> makeSymbolView(Color (*tone)(bool)) {
-    auto view = std::make_shared<uiui::ImageView>();
+    auto view = std::make_shared<InkImageView>();
     view->setUserInteractionEnabled(false);
     view->setTintColor(ink(tone));
     return view;
@@ -145,6 +144,7 @@ void placeImage(uiui::ImageView &view, std::shared_ptr<const uiui::Image> image,
         image = image->applyingSymbolConfiguration(uiui::ImageSymbolConfiguration::withDisplayScale(scale));
     }
     view.setImage(image);
+    shadeInk(view);
     const auto size = image ? image->size() : ipr::Size{};
     const auto pixel = [scale](double x) { return std::round(x * scale) / scale; };
     view.setFrame({pixel(center.x - size.width / 2), pixel(center.y - size.height / 2), size.width, size.height});
@@ -159,7 +159,7 @@ std::shared_ptr<PillButton> PillButton::create(double radius) {
     config.cornerRadius = radius;
     config.foregroundColor = ink(tone::ink);
     config.backgroundColor = Color::clear();
-    config.titleFont = uiui::Font::systemFont(16, uiui::FontWeight::Semibold);
+    config.titleFont = uiui::Font::systemFont(13.5, uiui::FontWeight::Semibold);
     button->setConfiguration(std::move(config));
     button->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
     button->layer()->setShadowColor(ipr::Color{0, 0, 0, 1});
@@ -239,7 +239,7 @@ bool PillButton::beginTracking(const std::shared_ptr<uiui::Touch> &touch, const 
 }
 
 void PillButton::layoutSubviews() {
-    Button::layoutSubviews();
+    InkedControl::layoutSubviews();
     const auto pill = backgroundRectForBounds(bounds());
     const double radius = std::min({configuration()->cornerRadius, pill.size.width / 2, pill.size.height / 2});
     layer()->setShadowPath(radius > 0 ? std::optional(ipr::Path::roundedRectangle(pill, radius).data()) : std::nullopt);

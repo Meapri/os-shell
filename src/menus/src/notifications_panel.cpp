@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-// Every toast is one sheet of the compositor's Regular glass, 360 wide and 8 from the next: an icon of 40, a title, up
+// Every toast is one sheet of the compositor's Regular glass, 308 wide and 8 from the next: an icon of 28, a title, up
 // to three lines, and at the lower right what can be done.
 namespace os_shell {
 namespace {
@@ -32,14 +32,14 @@ using os_services::Notification;
 using os_services::NotificationService;
 namespace wl = uiui::wayland;
 
-constexpr double kWidth = 360, kRadius = 28, kGap = menus::kMargin, kMargin = menus::kMargin;
-constexpr double kInset = 18, kIcon = 40, kText = 70, kRight = kWidth - 20;
-constexpr double kPicture = 56, kAction = 30, kClose = 28;
+constexpr double kWidth = 308, kRadius = 22, kGap = menus::kMargin, kMargin = menus::kMargin;
+constexpr double kInset = 14, kIcon = 28, kText = 54, kRight = kWidth - 16;
+constexpr double kPicture = 48, kAction = 28, kClose = 24;
 constexpr size_t kShown = 3;
 // The surface reaches the screen's edge, and leaves room on the left for a card that is dragged away. Only the cards
 // take the pointer.
 constexpr double kLeft = 96, kTop = kMargin;
-constexpr wl::Size kSurface{int(kLeft + kWidth + kMargin), 744};
+constexpr wl::Size kSurface{int(kLeft + kWidth + kMargin), 752};
 
 constexpr double kEnter = .16, kLeave = .11, kRise = 8;
 
@@ -126,41 +126,41 @@ public:
 
         const bool pictured = addIcon(note, scale);
         const double picture = addPicture(note, scale);
-        const double width = kRight - kText - (picture > 0 ? kPicture + 12 : 0);
+        const double width = kRight - kText - (picture > 0 ? kPicture + 10 : 0);
 
         // Whose it is only when no icon says so
         std::string when = clockTime(note.receivedMs);
         if (note.urgency == Notification::Urgency::Critical) when = "긴급, " + when;
         if (!pictured && !app.empty() && title != app) when = app + ", " + when;
-        time_ = menus::makeLabel(13, FontWeight::Medium, menus::tone::sub(), TextAlignment::Right);
+        time_ = menus::makeLabel(11, FontWeight::Medium, menus::tone::sub(), TextAlignment::Right);
         time_->setText(when);
-        const double timeWidth = std::min(menus::textWidth(*time_), 150.);
-        put(*content_, time_, {kRight - timeWidth, 17, timeWidth, 18});
-        write(title, 15, FontWeight::Semibold, 1, 16, kRight - kText - timeWidth - 12);
+        const double timeWidth = std::min(menus::textWidth(*time_), 130.);
+        put(*content_, time_, {kRight - timeWidth, 13, timeWidth, 15});
+        write(title, 12.5, FontWeight::Semibold, 1, 12, kRight - kText - timeWidth - 10);
 
-        double y = 37;
-        if (!text.empty()) y += write(text, 14, FontWeight::Medium, 3, y, width);
+        double y = 30;
+        if (!text.empty()) y += write(text, 11.5, FontWeight::Medium, 3, y, width);
         y = std::max({y, picture, kInset + kIcon - 4});
         if (value_ >= 0) {
-            const auto bar = put(*content_, menus::makeProgress(), {kText, y + 14, kRight - kText - 52, 6});
+            const auto bar = put(*content_, menus::makeProgress(), {kText, y + 11, kRight - kText - 44, 6});
             bar->setProgress(float(std::clamp(value_, 0, 100)) / 100);
-            const auto percent = menus::makeLabel(13, FontWeight::Medium, menus::tone::sub(), TextAlignment::Right);
+            const auto percent = menus::makeLabel(11, FontWeight::Medium, menus::tone::sub(), TextAlignment::Right);
             percent->setText(std::to_string(value_) + "%");
-            put(*content_, percent, {kRight - 44, y + 8, 44, 18});
-            y += 26;
+            put(*content_, percent, {kRight - 38, y + 6.5, 38, 15});
+            y += 21;
         }
-        height_ = std::ceil(y) + 18;
+        height_ = std::ceil(y) + 14;
         if (!actions_.empty()) {
             actionY_ = std::ceil(y) + 6;
-            height_ = actionY_ + kAction + 12;
+            height_ = actionY_ + kAction + 10;
             showActions(0);
         }
         setBounds({0, 0, kWidth, height_});
         glass.setFrame({0, 0, kWidth, height_});
         content_->setFrame({0, 0, kWidth, height_});
         whole->setFrame(content_->bounds());
-        close_ = put(*content_, PanelButton::round("xmark", kClose, 11, [this] { service_.dismissToast(id_); }),
-                     {kWidth - 12 - kClose, 12, kClose, kClose});
+        close_ = put(*content_, PanelButton::round("xmark", kClose, 10, [this] { service_.dismissToast(id_); }),
+                     {kWidth - 9 - kClose, 8, kClose, kClose});
         reveal(false);
     }
 
@@ -188,7 +188,7 @@ private:
         const auto label = menus::makeLabel(points, weight);
         label->setNumberOfLines(lines);
         label->setText(text);
-        const double height = lines == 1 ? 20 : std::ceil(label->sizeThatFits({width, 1000}).height);
+        const double height = lines == 1 ? 17 : std::ceil(label->sizeThatFits({width, 1000}).height);
         put(*content_, label, {kText, y, width, height});
         return height;
     }
@@ -204,7 +204,7 @@ private:
         const auto image = art ? menus::imageFromRgba(*art, scale) : nullptr;
         const ipr::Rect frame{kInset, kInset, kIcon, kIcon};
         if (!image) {
-            put(*content_, menus::SymbolView::create("bell.fill", 24), frame);
+            put(*content_, menus::SymbolView::create("bell.fill", 19), frame);
             return false;
         }
         const auto icon = put(*content_, std::make_shared<ImageView>(image), frame);
@@ -225,11 +225,11 @@ private:
         const auto image = menus::imageFromRgba(seen, scale);
         if (!image) return 0;
         const double width = seen.width / scale, height = seen.height / scale;
-        const auto picture = put(*content_, std::make_shared<ImageView>(image), {kRight - width, 42, width, height});
+        const auto picture = put(*content_, std::make_shared<ImageView>(image), {kRight - width, 35, width, height});
         picture->setUserInteractionEnabled(false);
-        menus::setCorner(*picture, 10);
+        menus::setCorner(*picture, 8);
         picture->setClipsToBounds(true);
-        return 42 + height;
+        return 35 + height;
     }
 
     // The time gives its place to the close button.
@@ -250,7 +250,7 @@ private:
         buttons_.clear();
         const bool more = actions_.size() > 2;
         const size_t count = std::min(actions_.size() - first, size_t(2));
-        const double room = kRight - kText + 14 - (more ? kAction + 4 : 0) - double(count - 1) * 4;
+        const double room = kRight - kText + 12 - (more ? kAction + 4 : 0) - double(count - 1) * 4;
         double end = kRight;
         const auto add = [&](const std::shared_ptr<PanelButton> &button, double width) {
             put(*content_, button, {end - width, actionY_, width, kAction});
@@ -261,12 +261,12 @@ private:
             const auto &action = actions_[i];
             const auto button = PanelButton::create(
                 {.title = menus::oneLine(action.label.empty() ? action.key : action.label), .symbol = {}, .height = kAction,
-                 .look = i == first ? PanelButton::Look::Fill : PanelButton::Look::Plain, .inset = 18},
+                 .look = i == first ? PanelButton::Look::Fill : PanelButton::Look::Plain, .inset = 14},
                 [this, key = action.key] { service_.invokeAction(id_, key); });
-            add(button, std::clamp(button->fittingWidth(), 60., std::floor(room / double(count))));
+            add(button, std::clamp(button->fittingWidth(), 52., std::floor(room / double(count))));
         }
         if (more)
-            add(PanelButton::round("ellipsis", kAction, 15,
+            add(PanelButton::round("ellipsis", kAction, 13,
                                    [this, next = first + count] { showActions(next >= actions_.size() ? 0 : next); },
                                    PanelButton::Look::Plain), kAction);
     }

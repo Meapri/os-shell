@@ -12,8 +12,8 @@ using uiui::View;
 using uiui::wayland::Rect;
 
 // The tip: one line of the window's title. Its surface begins where the circles' ends, one gap away from them.
-constexpr int kTipWidth = 320, kTipHeight = 34, kTipPadding = 14;
-constexpr double kIconSize = 30;
+constexpr int kTipWidth = 300, kTipHeight = 28, kTipPadding = 12;
+constexpr double kIconSize = 24;
 constexpr auto kTipRest = 360ms, kTipBridge = 85ms;
 
 std::shared_ptr<uiui::ViewController> controllerFor(const std::shared_ptr<View> &view) {
@@ -71,7 +71,7 @@ EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
         auto root = std::make_shared<View>();
         tipCard_ = makeCompositorGlassCard(kTipHeight / 2);
         root->addSubview(tipCard_);
-        tipTitle_ = makeLabel(14, uiui::FontWeight::Medium);
+        tipTitle_ = makeLabel(12, uiui::FontWeight::Medium);
         tipCard_->content()->addSubview(tipTitle_);
         return controllerFor(root);
     });
@@ -252,7 +252,7 @@ void EdgeBubblesPanel::showTooltip() {
         tipTitle_->setText(title.empty() ? "보관한 창" : title);
     }
     const double width = std::min(std::ceil(tipTitle_->intrinsicContentSize().width) + kTipPadding * 2, double(kTipWidth));
-    tipTitle_->setFrame({kTipPadding, (kTipHeight - 20) / 2, width - kTipPadding * 2, 20});
+    tipTitle_->setFrame({kTipPadding, (kTipHeight - 16) / 2, width - kTipPadding * 2, 16});
     tipCard_->setFrame({onLeft() ? 0 : kTipWidth - width, bubble.glass->center().y - kTipHeight / 2, width, kTipHeight});
     if (tipHost_->isShown()) return;
     tipCard_->setAlpha(0);

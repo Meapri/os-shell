@@ -91,11 +91,11 @@ class Ring final : public View {
             addSubview(petal.card);
             const auto &color = petal.available ? ui::color::ink() : ui::color::faint();
             petal.pill->setFrame({ui::kInset, ui::kInset, kPetal - 2 * ui::kInset, kPetal - 2 * ui::kInset});
-            petal.glyph = ui::IconView::create(what.symbol, 20, ImageSymbolWeight::Semibold);
+            petal.glyph = ui::IconView::create(what.symbol, 17, ImageSymbolWeight::Semibold);
             petal.glyph->setTint(color);
-            petal.glyph->setFrame({(kPetal - 32) / 2, 13, 32, 26});
-            petal.word = ui::label(what.word, 13, FontWeight::Medium, color);
-            petal.word->setFrame({6, 40, kPetal - 12, 18});
+            petal.glyph->setFrame({(kPetal - 28) / 2, 11, 28, 22});
+            petal.word = ui::label(what.word, 11.5, FontWeight::Medium, color);
+            petal.word->setFrame({5, 34, kPetal - 10, 16});
             for (const auto &view : std::initializer_list<std::shared_ptr<View>>{petal.pill, petal.glyph, petal.word}) ui::lay(*petal.card, view);
             lines_[size_t(i)] = petal.available ? what.line : "열린 창이\n없어요";
             dress(i);
@@ -104,9 +104,9 @@ class Ring final : public View {
         hub_->setUserInteractionEnabled(false);
         ui::place(*hub_, {kRingRadius - kRingHub, kRingRadius - kRingHub, kHub, kHub});
         addSubview(hub_);
-        line_ = ui::label("취소", 13, FontWeight::Semibold, ui::color::ink());
+        line_ = ui::label("취소", 11.5, FontWeight::Semibold, ui::color::ink());
         line_->setNumberOfLines(2);
-        line_->setFrame({4, (kHub - 40) / 2, kHub - 8, 40});
+        line_->setFrame({4, (kHub - 34) / 2, kHub - 8, 34});
         ui::lay(*hub_, line_);
 
         for (int i = 0; i < kRingSectors; ++i) {
@@ -145,7 +145,7 @@ class Ring final : public View {
         const auto &petal = petals_[size_t(sector)];
         const bool lit = sector == selected_ && petal.available;
         petal.pill->setHidden(!lit);
-        petal.word->setFont(Font::systemFont(13, lit ? FontWeight::Semibold : FontWeight::Medium));
+        petal.word->setFont(Font::systemFont(11.5, lit ? FontWeight::Semibold : FontWeight::Medium));
     }
 
     std::array<Petal, kRingSectors> petals_;

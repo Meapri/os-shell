@@ -16,7 +16,7 @@ ctl volumeUp > /dev/null; sleep 2.6; is "a second round leaves nothing more" "$(
 is "nothing left in the plugin" "$(glassed active_surfaces)" 0
 rest "after the OSD"
 say "osd-hold 0"
-ctl volumeUp > /dev/null; sleep .8; shot wallpaper-osd-light; crop osd-light "490,674 300x76"
+ctl volumeUp > /dev/null; sleep .8; shot wallpaper-osd-light; crop osd-light "490,686 300x76"
 rest "with the OSD in view"
-theme dark; shot wallpaper-osd-dark; crop osd-dark "490,674 300x76"
+theme dark; shot wallpaper-osd-dark; crop osd-dark "490,686 300x76"
 rest "dark, with the OSD in view"

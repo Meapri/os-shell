@@ -1,5 +1,5 @@
-// The one glass of the shell, for the bar, the menus and every panel: Clear, so that the wallpaper keeps its colors,
-// with all that shows through it blurred, so that no text behind it can be read into the text on it.
+// The one glass of the shell, for the bar, the menus and every panel. lumen-glass draws it, and all of its profiles are the
+// same glass: crisp at the rim, too soft in the middle for the text behind it to be read into the text on it.
 #pragma once
 
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
@@ -10,15 +10,11 @@
 
 namespace os_shell {
 
-inline constexpr auto kGlassStyle = uiui::GlassEffectStyle::Clear;
-inline constexpr auto kGlassProfile = uiui::wayland::GlassProfile::Clear; // the same for lumen-glass
-
-// For the frames that UiUi draws itself: lumen-glass has this amount for Clear on its own
-inline void blurAll(uiui::VisualEffectView &glass) { glass.setGlassTintAmountOverride(1.0); }
+inline constexpr auto kGlassStyle = uiui::GlassEffectStyle::Regular;
+inline constexpr auto kGlassProfile = uiui::wayland::GlassProfile::Regular; // the same for lumen-glass
 
 inline std::shared_ptr<uiui::VisualEffectView> makeShellGlass(double radius) {
     auto view = std::make_shared<uiui::VisualEffectView>(uiui::GlassEffect::effectWithStyle(kGlassStyle));
-    blurAll(*view);
     view->setContinuousCornerRadius(radius);
     return view;
 }

@@ -10,7 +10,7 @@ using namespace uiui;
 
 namespace {
 // The pill reaches 12 points past the writing on it, which starts where the list's title does.
-constexpr double kPill = kBleed, kSign = kPill + 12, kText = kSign + 30;
+constexpr double kPill = kBleed, kSign = kPill + 12, kText = kSign + 27;
 
 const char *statusSymbol(const std::string &status) {
     return status == "error" ? "exclamationmark.circle.fill"
@@ -26,7 +26,7 @@ class TaskRail::Cell final : public CollectionViewListCell {
         detail_->setText(item.detail);
         const bool running = item.status == "running";
         state_->setHidden(running);
-        if (!running) state_->setImage(symbol(statusSymbol(item.status), 18));
+        if (!running) state_->setImage(symbol(statusSymbol(item.status), 15));
         setBusy(spinner_, running && live);
         setNeedsLayout();
     }
@@ -58,8 +58,8 @@ class TaskRail::Cell final : public CollectionViewListCell {
         pill_->setFrame({kPill, 2, width - 2 * kPill, kRow - 4});
         placeIcon(state_, {kSign, kRow / 2 - 10, 20, 20});
         spinner_->setFrame({kSign, kRow / 2 - 10, 20, 20});
-        title_->setFrame({kText, 9, width - kText - kSign, 20});
-        detail_->setFrame({kText, 30, width - kText - kSign, 17});
+        title_->setFrame({kText, 6, width - kText - kSign, 18});
+        detail_->setFrame({kText, 24, width - kText - kSign, 15});
     }
 
     private:
@@ -69,14 +69,14 @@ class TaskRail::Cell final : public CollectionViewListCell {
         const auto content = contentView();
         pill_ = place(content, std::make_shared<View>());
         pill_->setBackgroundColor(ink::fill());
-        pill_->layer()->setCornerRadius(16);
+        pill_->layer()->setCornerRadius(13);
         pill_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
         pill_->setUserInteractionEnabled(false);
         lift(*pill_);
         state_ = place(content, makeIcon());
         spinner_ = place(content, makeSpinner());
-        title_ = place(content, makeLabel(font(15)));
-        detail_ = place(content, makeLabel(font(13), ink::sub()));
+        title_ = place(content, makeLabel(font(12.5)));
+        detail_ = place(content, makeLabel(font(11), ink::sub()));
         paint();
     }
 

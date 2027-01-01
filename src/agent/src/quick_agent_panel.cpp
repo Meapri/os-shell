@@ -1,5 +1,6 @@
 #include "os_shell/agent/quick_agent_panel.hpp"
 
+#include "os_shell/compact.hpp"
 #include "panel_surface.hpp"
 #include "transcript_view.hpp"
 
@@ -14,13 +15,13 @@ using namespace uiui;
 using Style = ButtonConfiguration::Style;
 
 namespace {
-constexpr double kWidth = 404, kIn = kWidth - 2 * kPad;
-constexpr double kAnswered = 500, kTallest = 640; // with an answer on it, and at most
-constexpr double kPage = 70;                      // where what scrolls begins
-constexpr double kRow = 44;
-constexpr double kEngine = 76;
+constexpr double kWidth = 348, kIn = kWidth - 2 * kPad;
+constexpr double kAnswered = 430, kTallest = 550; // with an answer on it, and at most
+constexpr double kPage = 56;                      // where what scrolls begins
+constexpr double kRow = 36;
+constexpr double kEngine = 64;
 // From the middle of the screen: over the bar's agent button, next to where the Start menu ends.
-constexpr int kFromMiddle = 112;
+constexpr int kFromMiddle = 94;
 
 struct Source {
     const char *title;
@@ -75,7 +76,7 @@ struct QuickAgentPanel::Impl final : PanelSurface {
         lanes = place(sheet, Segments::create([this](size_t index) {
             deep = index == 1;
             refresh();
-        }), {kPad, kTop, 160, kControl});
+        }), {kPad, kTop, 132, kControl});
         lanes->setTitles({"빠르게", "깊게"});
         lanes->setSelectedSegmentIndex(0);
         blank = place(sheet, makeButton(Style::Gray, {}, "square.and.pencil", kControl, [this] { newQuestion(); }),
@@ -84,33 +85,33 @@ struct QuickAgentPanel::Impl final : PanelSurface {
 
         page = TranscriptView::create();
         sheet->addSubview(page->view());
-        question = place(page->header(), makeLabel(font(20, FontWeight::Semibold)));
+        question = place(page->header(), makeLabel(font(16, FontWeight::Semibold)));
         question->setNumberOfLines(3);
-        source = place(page->header(), makeLabel(font(13), ink::sub()));
-        copy = place(page->footer(), makeButton(Style::Gray, "복사", {}, kAction, [this] { copyAnswer(); }), {0, 0, 76, kAction});
+        source = place(page->header(), makeLabel(font(11.5), ink::sub()));
+        copy = place(page->footer(), makeButton(Style::Gray, "복사", {}, kAction, [this] { copyAnswer(); }), {0, 0, 62, kAction});
         openHub = place(page->footer(), makeButton(Style::Gray, "작업에서 열기", {}, kAction, [this] { goToHub(); }));
         page->footer()->addSubview(spinner);
         spinner->setFrame({0, (kAction - 20) / 2, 20, 20});
-        status = place(page->footer(), makeLabel(font(13), ink::sub()), {30, (kAction - 17) / 2, kIn - 124 - 38, 17});
+        status = place(page->footer(), makeLabel(font(11.5), ink::sub()), {28, (kAction - 16) / 2, kIn - 104 - 34, 16});
         buildOptions();
     }
 
     void buildOptions() {
-        options = place(sheet, std::make_shared<View>(), {kPad, kPage + 12, kIn, 0});
-        place(options, makeLabel(font(15, FontWeight::Semibold), ink::primary(), "함께 보내기"), {0, 0, kIn, 20});
-        double y = 28;
+        options = place(sheet, std::make_shared<View>(), {kPad, kPage + 10, kIn, 0});
+        place(options, makeLabel(font(12.5, FontWeight::Semibold), ink::primary(), "함께 보내기"), {0, 0, kIn, 18});
+        double y = kHeading;
         for (size_t i = 0; i < sources.size(); ++i, y += kRow) {
-            const auto icon = place(options, makeIcon(sources[i].icon, 16));
+            const auto icon = place(options, makeIcon(sources[i].icon, 14));
             placeIcon(icon, {0, y, 20, kRow});
-            const auto name = place(options, makeLabel(font(15), ink::primary(), sources[i].title),
-                                    {32, y + 12, kIn - 32 - 63 - 12, 20});
+            const auto name = place(options, makeLabel(font(12.5), ink::primary(), sources[i].title),
+                                    {28, y + (kRow - 18) / 2, kIn - 28 - CompactSwitch::kWidth - 12, 18});
             if (i == 0) windowName = name;
             switches[i] = place(options, makeSwitch([this, i](bool on) {
                 context.*sources[i].value = on;
                 refresh();
-            }), {kIn - 63, y + (kRow - 28) / 2, 63, 28});
+            }), CompactSwitch::frame(kIn, y + kRow / 2));
         }
-        engineTitle = place(options, makeLabel(font(15, FontWeight::Semibold), ink::primary(), "엔진"), {0, y + 19, 60, 20});
+        engineTitle = place(options, makeLabel(font(12.5, FontWeight::Semibold), ink::primary(), "엔진"), {0, y + 15, 50, 18});
         engines = place(options, Segments::create([this](size_t index) {
             if (index >= engineIds.size()) return;
             engine = engineIds[index];
@@ -118,7 +119,7 @@ struct QuickAgentPanel::Impl final : PanelSurface {
             refresh();
         }), {0, kOptions - kControl, 0, kControl});
     }
-    static constexpr double kOptions = 28 + kRow * sources.size() + 12 + kControl;
+    static constexpr double kHeading = 24, kOptions = kHeading + kRow * sources.size() + 10 + kControl;
 
     void choose(bool open) {
         choosing = open;
@@ -143,7 +144,7 @@ struct QuickAgentPanel::Impl final : PanelSurface {
             engineIds = std::move(ids);
             std::vector<std::string> names;
             for (const auto &id : engineIds) names.push_back(engineName(id));
-            const double wide = std::min(kIn - 60, kEngine * double(names.size()));
+            const double wide = std::min(kIn - 50, kEngine * double(names.size()));
             engines->setFrame({kIn - wide, kOptions - kControl, wide, kControl});
             engines->setTitles(names);
         }
@@ -221,10 +222,10 @@ struct QuickAgentPanel::Impl final : PanelSurface {
     double layoutHeader(const std::string &title, const std::string &about) {
         question->setText(title);
         source->setText(about);
-        const double height = std::max(26., heightOf(question, kIn));
+        const double height = std::max(21., heightOf(question, kIn));
         question->setFrame({0, 0, kIn, height});
-        source->setFrame({0, height + 3, kIn, 17});
-        return height + (about.empty() ? 0 : 20);
+        source->setFrame({0, height + 2, kIn, 16});
+        return height + (about.empty() ? 0 : 18);
     }
 
     double layoutFooter(const os_services::AgentTask *current) {
@@ -235,7 +236,7 @@ struct QuickAgentPanel::Impl final : PanelSurface {
         setTitle(copy, copied() ? "복사됨" : "복사");
         status->setHidden(!running);
         if (running) status->setText(progress(*current, wallClockMs()));
-        openHub->setFrame({running ? kIn - 124 : copies ? 84 : 0, 0, 124, kAction});
+        openHub->setFrame({running ? kIn - 104 : copies ? 70 : 0, 0, 104, kAction});
         setBusy(spinner, running && !choosing && visible());
         return current ? kAction : 0;
     }
@@ -277,22 +278,22 @@ struct QuickAgentPanel::Impl final : PanelSurface {
 
         const auto message = trouble(!choosing && !copy->isHidden());
         const double foot = kPad + kComposer;
-        const double extra = message.empty() ? 0 : 29;
+        const double extra = message.empty() ? 0 : 26;
         const auto fill = [&](double height) {
-            page->present(taskId, text, {kPad, kPage, kIn, height - kPage - extra - 12 - foot}, around);
+            page->present(taskId, text, {kPad, kPage, kIn, height - kPage - extra - 10 - foot}, around);
         };
         // What is needed is known once the text is measured.
         if (page->view()->bounds().size.width < 1) fill(maxHeight);
         double height = 0;
         for (int pass = 0; pass < 2; ++pass) {
-            height = kPage + (choosing ? 12 + kOptions + 12 : page->contentHeight()) + 12 + extra + foot;
+            height = kPage + (choosing ? 10 + kOptions + 10 : page->contentHeight()) + 10 + extra + foot;
             if (current) height = std::max(height, kAnswered);
             height = std::min(maxHeight, std::ceil(height));
             fill(height);
         }
-        options->setFrame({kPad, kPage + 12, kIn, kOptions});
+        options->setFrame({kPad, kPage + 10, kIn, kOptions});
         const double y = height - foot;
-        placeNotice(message, kPad, y - 12, kIn);
+        placeNotice(message, kPad, y - 10, kIn);
         add->setFrame({kPad, y, kComposer, kComposer});
         placeComposer(kPad + kComposer + kEdge, y, kIn - kComposer - kEdge);
         resizeSheet(height, changed);

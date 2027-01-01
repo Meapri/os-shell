@@ -12,9 +12,9 @@ namespace settings {
 using namespace uiui;
 
 namespace {
-// The page starts under one line, 66 high. Its name stands where the headings of the cards stand.
+// The page starts under one line, 54 high. Its name stands where the headings of the cards stand.
 // Window buttons match the exact Adwaita / GTK4 / Dolphin / titlebar.hpp metrics (24pt circle, 37pt pitch, 12pt margin, 38pt header).
-constexpr double kSide = 212, kTop = 66, kTitle = kSide + 32;
+constexpr double kSide = 192, kTop = 54, kTitle = kSide + 32;
 constexpr double kWinButton = 24, kWinPitch = 37, kWinMargin = 12, kWinY = 7;
 
 // The empty part of the top moves the window.
@@ -141,20 +141,20 @@ void SettingsView::layoutHeader() {
         button->setContent("", type::label, t.ink, windowGlyph(glyphs[i], scale));
         button->setFills(rest, hover, press);
     }
-    name_->setFrame({24, 24, kSide - 48, type::side.line});
+    name_->setFrame({24, 17, kSide - 48, type::side.line});
     name_->setTextAlignment(left ? TextAlignment::Right : TextAlignment::Left);
     name_->setTextColor(t.ink);
 
     const double block = kWinMargin + kWinButton + 2 * kWinPitch + 12;
     const double end = left ? width - 24 : width - block;
     const std::string title = infoOf(current_).title, summary = page_->summary();
-    const double w = textWidth(title, type::title), x = kTitle + w + 14;
+    const double w = textWidth(title, type::title), x = kTitle + w + 12;
     title_->setText(title);
     title_->setTextColor(t.ink);
-    title_->setFrame({kTitle, 20, w, type::title.line});
+    title_->setFrame({kTitle, 14, w, type::title.line});
     summary_->setText(summary);
     summary_->setTextColor(t.sub);
-    summary_->setFrame({x, 29, std::max(0., end - x), type::label.line});
+    summary_->setFrame({x, 21, std::max(0., end - x), type::label.line});
     drag_->setFrame({kSide, 0, std::max(0., end - kSide), kTop});
 }
 
@@ -189,7 +189,7 @@ void SettingsView::refresh() {
     if (host_) host_->setAppearance(model_.dark() ? UserInterfaceStyle::Dark : UserInterfaceStyle::Light);
     if (isViewLoaded()) view()->setNeedsLayout();
     page_->refresh();
-    if (question_) paintQuestion();
+    if (question_ && question_->isViewLoaded()) question_->view()->setNeedsLayout();
     if (studio_ && studio_->isViewLoaded()) studio_->view()->setNeedsLayout();
     if (brightness_ && brightness_->isViewLoaded()) brightness_->view()->setNeedsLayout();
 }
@@ -228,37 +228,11 @@ void SettingsView::updateScan() {
 
 void SettingsView::ask(std::string question, std::string verb, Action apply) {
     if (question_ || presentedViewController()) return;
-    // The SDK sets a message under a title in a fainter ink, and a destructive verb in red. A message of its own and a
-    // plain verb are both set in full ink.
-    question_ = AlertController::create("", std::move(question));
-    const auto weak = std::weak_ptr(self());
-    const auto done = [weak](Action then) {
-        return [weak, then](AlertAction &) {
-            if (auto owner = weak.lock()) owner->question_.reset();
-            if (then) then();
-        };
-    };
-    question_->addAction(AlertAction::create("취소", AlertAction::Style::Cancel, done({})));
-    question_->addAction(AlertAction::create(std::move(verb), AlertAction::Style::Default, done(std::move(apply))));
-    paintQuestion();
-    present(question_);
-}
-
-// Opaque like the sheets. The SDK would set it on glass with a bright rim.
-void SettingsView::paintQuestion() {
-    const Theme t(model_.dark());
-    const std::function<void(const Node &)> look = [&](const Node &view) {
-        const auto &name = view->layer()->name();
-        if (name == "AlertGlassGroup") view->setAlpha(0);
-        if (name == "AlertView") {
-            view->setBackgroundColor(t.dark ? t.card : t.canvas);
-            round(view, 34);
-            paintLabels(view, t.ink);
-        }
-        if (name == "AlertActionBackground") view->setBackgroundColor(t.fill);
-        for (const auto &child : view->subviews()) look(child);
-    };
-    look(question_->view());
+    auto sheet = std::make_shared<QuestionSheet>(model_, std::move(question), std::move(verb), std::move(apply),
+                                                 [this] { closeOverlays(); });
+    question_ = sheet;
+    sheet->configure(sheet->size());
+    present(sheet);
 }
 
 void SettingsView::pickBrightness() {
@@ -283,19 +257,7 @@ void SettingsView::closeOverlays() {
 void SettingsView::printTargets() const {
     if (!host_) return;
     const auto &window = host_->contentWindow();
-    if (question_) {
-        // By the words on them, wherever the SDK has put them
-        Targets answers;
-        const std::function<void(const Node &)> look = [&](const Node &view) {
-            if (auto label = std::dynamic_pointer_cast<Label>(view))
-                for (const auto &action : question_->actions())
-                    if (label->text() == action->title()) answers.add("물음/" + action->title(), label);
-            for (const auto &child : view->subviews()) look(child);
-        };
-        look(question_->view());
-        answers.print(window);
-        return;
-    }
+    if (question_) return question_->printTargets(window);
     if (studio_ && model_.scan.open()) return studio_->printTargets(window);
     if (brightness_) return brightness_->printTargets(window);
     Targets own;

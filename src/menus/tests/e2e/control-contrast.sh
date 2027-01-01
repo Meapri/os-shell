@@ -5,16 +5,16 @@ for look in dark light; do
     hardest $look
     for i in 1 2 3; do notify-send -t 60000 -a "앱 $i" "알림 $i" "본문 $i"; done
     say d "open control"; up control; shot contrast-control-$look 0
-    enough "$look: the battery and its time" $P $((CONTROL_X + 220)) $((CONTROL_Y + 41))
-    enough "a round button" $P $(by 12 9 $(at settings))
+    enough "$look: the battery and its time" $P $((CONTROL_X + 200)) $((CONTROL_Y + 28))
+    enough "a round button" $P $(by 11 5 $(at settings))
     enough "a line and its state" $S $(by 60 0 $(at wifi))
     enough "power profiles" $P $(by 35 0 $(at profile))
     enough "the chosen one" $P $(by 35 0 $(at profile 1))
-    enough "the player" $S $((CONTROL_X + 200)) $((CONTROL_Y + 444))
+    enough "the player" $S $((CONTROL_X + 170)) $((CONTROL_Y + 340))
     /tmp/bin/uiui-inject move $(at bluetooth) sleep 40 move $(by 3 2 $(at bluetooth)) sleep 1200 &
     hover=$!; sleep .6; enough "a line under the pointer" $S $(by 60 0 $(at bluetooth)); wait $hover
     inject move $(at wifi) click move 300 300; sleep .8; shot contrast-control-page-$look 0
-    enough "a page's name" $P $((CONTROL_X + 200)) $((CONTROL_Y + 41))
+    enough "a page's name" $P $((CONTROL_X + 170)) $((CONTROL_Y + 28))
     enough "a network and its state" $S $(by 60 0 $(at item 1))
     inject move $(at back) click; sleep .6
     inject move $(at inbox) click move 300 300; sleep .8; shot contrast-control-notes-$look 0

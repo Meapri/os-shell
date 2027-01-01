@@ -1,12 +1,16 @@
 #include "os_shell/core/wallpaper_panel.hpp"
 
-#include "Scene/ImageContent.h"
+#include "os_services/paths.hpp"
+#include "os_shell/core/cover_image.hpp"
+#include "stripes.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <memory>
-#include <thread>
+#include <mutex>
 #include <vector>
 
 namespace os_shell::core {
@@ -67,14 +71,6 @@ std::array<float, 4> catmullRom(float t) {
             (.5f * t - .5f) * t * t};
 }
 
-// Runs work(from, to) over the rows. The helpers are gone when it returns.
-template <class Work> void inStripes(int rows, bool parallel, const Work &work) {
-    const int parts = parallel ? std::clamp(int(std::thread::hardware_concurrency()), 1, 4) : 1;
-    std::vector<std::jthread> helpers;
-    for (int part = 1; part < parts; ++part) helpers.emplace_back(work, rows * part / parts, rows * (part + 1) / parts);
-    work(0, rows / parts);
-}
-
 void renderSilkRect(std::span<uint8_t> bgra, int fullWidth, int fullHeight, int x0, int y0, int width, int height,
                     int stride, bool light, float shade = 0) {
     if (fullWidth <= 0 || fullHeight <= 0 || width <= 0 || height <= 0 || x0 < 0 || y0 < 0 || x0 + width > fullWidth ||
@@ -125,12 +121,14 @@ void renderSilkRect(std::span<uint8_t> bgra, int fullWidth, int fullHeight, int 
 }
 
 // Paints on demand: keeping 9 MB of pixels beside the ones on the GPU would be for nothing.
-class SilkSource final : public ipr::ImageSource {
+class WallpaperSource final : public ipr::ImageSource {
 public:
-    SilkSource(int width, int height, bool light) : width_(width), height_(height), light_(light) {}
+    WallpaperSource(int width, int height, bool light) : width_(width), height_(height), light_(light) {}
 
     ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
     bool isOpaque() const override { return true; }
+    // Painted, and the same in the light and the dark
+    bool isPicture() const { return isPicture_; }
 
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
         if (contentSize != pixelSize() || width < size_t(width_) || height < size_t(height_)) return false;
@@ -140,11 +138,12 @@ public:
         } else {
             pixels.assign(bytes, 0);
         }
-        renderSilkRect(pixels, width_, height_, 0, 0, width_, height_, int(width * 4), light_);
+        isPicture_ = renderWallpaper(pixels, width_, height_, int(width * 4), light_);
         return true;
     }
 
     bool rasterizeRegion(ipr::Rect region, std::vector<uint8_t> &pixels) const override {
+        if (!wallpaperFile().empty()) return ImageSource::rasterizeRegion(region, pixels);
         const int x0 = int(region.origin.x), y0 = int(region.origin.y);
         const int rw = int(region.size.width), rh = int(region.size.height);
         if (x0 < 0 || y0 < 0 || rw <= 0 || rh <= 0 || x0 + rw > width_ || y0 + rh > height_) return false;
@@ -156,12 +155,13 @@ public:
 private:
     int width_, height_;
     bool light_;
+    mutable std::atomic<bool> isPicture_ = false;
 };
 
-class SilkView final : public uiui::View {
+class WallpaperView final : public uiui::View {
 public:
-    static std::shared_ptr<SilkView> create() {
-        auto view = std::make_shared<SilkView>();
+    static std::shared_ptr<WallpaperView> create() {
+        auto view = std::make_shared<WallpaperView>();
         view->setUserInteractionEnabled(false);
         view->setClipsToBounds(true);
         view->addSubview(view->picture_);
@@ -176,11 +176,12 @@ protected:
         const bool light = traitCollection().userInterfaceStyle != uiui::UserInterfaceStyle::Dark;
         if (width <= 0 || height <= 0) return;
         picture_->setFrame({0, 0, bounds.size.width, bounds.size.height});
-        if (width == width_ && height == height_ && light == light_) return;
+        if (width == width_ && height == height_ && (light == light_ || source_->isPicture())) return;
         width_ = width;
         height_ = height;
         light_ = light;
-        picture_->setImage(uiui::Image::fromSource(std::make_shared<SilkSource>(width, height, light), scale));
+        source_ = std::make_shared<WallpaperSource>(width, height, light);
+        picture_->setImage(uiui::Image::fromSource(source_, scale));
     }
 
     void traitCollectionDidChange(const uiui::TraitCollection &previous) override {
@@ -190,6 +191,7 @@ protected:
 
 private:
     std::shared_ptr<uiui::ImageView> picture_ = std::make_shared<uiui::ImageView>();
+    std::shared_ptr<const WallpaperSource> source_;
     int width_ = 0, height_ = 0;
     bool light_ = true;
 };
@@ -198,6 +200,47 @@ private:
 
 void renderSilk(std::span<uint8_t> bgra, int width, int height, int stride, bool light, float shade) {
     renderSilkRect(bgra, width, height, 0, 0, width, height, stride, light, shade);
+}
+
+std::string wallpaperFile() {
+    const auto file = os_services::envOr("OS_SHELL_WALLPAPER", os_services::paths::configDir() + "/os-shell/wallpaper");
+    std::error_code error;
+    return file != "silk" && std::filesystem::is_regular_file(file, error) ? file : std::string();
+}
+
+std::shared_ptr<const uiui::Image> loadWallpaper() {
+    static std::mutex mutex;
+    static std::weak_ptr<const uiui::Image> shared;
+    static std::string from;
+    const auto file = wallpaperFile();
+    if (file.empty()) return nullptr;
+    const std::lock_guard lock(mutex);
+    auto image = file == from ? shared.lock() : nullptr;
+    if (!image) {
+        image = uiui::Image::fromFile(file);
+        shared = image;
+        from = file;
+    }
+    return image;
+}
+
+bool renderWallpaper(std::span<uint8_t> bgra, int width, int height, int stride, bool light, float shade) {
+    const auto image = loadWallpaper();
+    if (!image || !renderCover(*image->source(), bgra, width, height, stride)) {
+        renderSilk(bgra, width, height, stride, light, shade);
+        return false;
+    }
+    // Rounded once more, as where black lies over the finished picture
+    std::array<uint8_t, 256> shaded;
+    for (int value = 0; value < 256; ++value) shaded[size_t(value)] = uint8_t(float(value) * (1 - std::clamp(shade, 0.f, 1.f)) + .5f);
+    for (int y = 0; y < height; ++y) {
+        uint8_t *out = bgra.data() + size_t(y) * size_t(stride);
+        for (int x = 0; x < width; ++x, out += 4) {
+            for (int c = 0; c < 3; ++c) out[c] = shaded[out[c]];
+            out[3] = 255; // on black, where one can see through it
+        }
+    }
+    return true;
 }
 
 // ---- Panel ----
@@ -232,7 +275,7 @@ void WallpaperPanel::syncOutputs() {
                 context_.makeBackend(),
                 [] {
                     auto controller = std::make_shared<uiui::ViewController>();
-                    controller->setView(SilkView::create());
+                    controller->setView(WallpaperView::create());
                     return controller;
                 }
             );

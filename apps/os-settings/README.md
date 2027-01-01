@@ -40,14 +40,14 @@ The section Lumen ID lists the enrolled faces and opens the sheet (`LumenIdStudi
 
 Each section is one thing with one name. They stand in four groups (`kList` in `Options.h`): what is on the screen, what it is connected to, what it is worked with, and the machine. Up and Down follow that order; the numbers of `--section` do not. Tab goes through the controls of the page.
 
-The window opens at 880×600 and shrinks to 760×480. A sidebar of 212 runs its full height. Beside it stand one line with the name of the section, its state in a few words (`Page::summary`) and the window's buttons, and under that a list of cards that scrolls. The name and the headings of the cards share one left edge; the window's buttons end where the cards end, or stand in the sidebar when they are kept at the left.
+The window opens at 880×600 and shrinks to 760×480. A sidebar of 192 runs its full height. Beside it stand one line with the name of the section, its state in a few words (`Page::summary`) and the window's buttons, and under that a list of cards that scrolls. The name and the headings of the cards share one left edge; the window's buttons end where the cards end, or stand in the sidebar when they are kept at the left.
 
 | | |
 |---|---|
 | `Cards` | the page: headings, rows and notes on the SDK's own inset list. A row says what it is at its left and keeps a box at its right for the page's controls |
 | `SectionList` | the sidebar, on the SDK's sidebar list |
 | `Form` | puts the SDK's controls into those boxes and keeps each one across refreshes, so that a drag or an animation is never cut off |
-| `Sheet` | what opens over the window: `LumenIdStudio` and `BrightnessSheet` |
+| `Sheet` | what opens over the window: `LumenIdStudio`, `BrightnessSheet` and `QuestionSheet` |
 
 `Cards` fills the cells that changed itself. The SDK's `reconfigureItemsAtIndexPaths` crashes on a list with separators whose layout waits for an update, which every change of theme causes.
 
@@ -57,9 +57,9 @@ A sheet is configured after it has been made, never in its constructor: the SDK 
 
 Opaque, without glass, and grey: no color has a hue (`Theme` in `Style`). Standard is a light grey window with white cards and ink of 70 % black, Dark has three steps of near black and white ink. What is on or set is a 50 % grey under a white knob. Nothing has an outline; hairlines only divide the rows of a card and the sidebar from the page. The one ring is the keyboard's focus.
 
-All text keeps a contrast of at least 4.5:1 to what it lies on, also when it cannot be pressed. Text is 26 and 20 Bold for the names of the section and the window, 14 Semibold for headings, 15 for rows and 13 for what explains them.
+All text keeps a contrast of at least 4.5:1 to what it lies on, also when it cannot be pressed. Text is 21 and 17 Bold for the names of the section and the window, 12.5 Semibold for headings, 13 for rows and 11.5 for what explains them.
 
-Switches, sliders and segments are the SDK's, in these greys. Its own greys lean towards blue, so the parts that would show it are painted again (`paintPart` in `Controls`).
+Switches, sliders and segments are the SDK's, in these greys. Its own greys lean towards blue, so the parts that would show it are painted again (`paintPart` in `Controls`). Switches and sliders are drawn at two thirds of the SDK's size (`os_shell/compact.hpp`), which fits a pointer rather than a thumb.
 
 ## Tests
 

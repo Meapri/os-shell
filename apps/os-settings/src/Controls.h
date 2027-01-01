@@ -93,6 +93,8 @@ class Form {
 
     std::shared_ptr<Label> text(const Node &parent, ipr::Point at, double width, const std::string &value,
                                 const Type &type, Color color, TextAlignment alignment = TextAlignment::Left);
+    // How tall a paragraph of this width will be
+    static double heightOf(double width, const std::string &value, const Type &type);
     // As many lines as it takes. Returns the height.
     double paragraph(const Node &parent, ipr::Point at, double width, const std::string &value, const Type &type,
                      Color color);

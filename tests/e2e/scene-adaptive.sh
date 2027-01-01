@@ -1,4 +1,5 @@
-# Glass and ink follow what is behind them: THEME=dark puts everything over a white page, THEME=light over a black one.
+# White ink is the default in either theme, and black comes over something as bright as paper: THEME=dark puts everything over a
+# white page, THEME=light over a black one.
 if [ "$THEME" = dark ]; then PAGE=ffffff IS=light INK=dark NAME=dark-theme-over-white; else PAGE=000000 IS=dark INK=light NAME=light-theme-over-black; fi
 echo "The $THEME theme over a #$PAGE page"
 hyprctl eval 'hl.plugin.lumen_glass.configure({ enabled = true, budget_mib = 32, adaptive = true })' > /dev/null # also where the desktop has it off
@@ -24,19 +25,19 @@ quiet() { # LABEL   nothing at all in 5 s, but for the clock's tick: neither her
     is "$1, the plugin" "$b timers=$(glassed timers) gl_errors=$(glassed gl_errors)" "$a timers=0 gl_errors=0"
 }
 
-is "over the wallpaper the theme decides" "$(looks bar)" "$THEME"
-flips=$(glassed adaptive_flips); page; adapts bar
-expect "the bar's glass turned once" $(( $(glassed adaptive_flips) - flips == 1 ))
+yes_ "over the wallpaper the ink is white" '[ "$(looks bar)" = dark ]' "looks bar"
+settle; flips=$(glassed adaptive_flips); page; adapts bar
+is "the bar's glass turned once over white, and stays over black" $(( $(glassed adaptive_flips) - flips )) $([ $IS = light ] && echo 1 || echo 0)
 is "the desktop's theme is what it was" "$(st .theme)" "$THEME"
 
 do_ toggleStartMenu; adapts startMenu .9; look $NAME-bar-start
-reads "clock" 1782 1141 78 21; reads "battery" 1688 1151 40 20; reads "a pinned app" 532 659 58 22; reads "the user" 1198 1062 38 25
+reads "clock" 1800 1156 84 24; reads "a Space" 88 1148 16 20; reads "a pinned app" 363 839 60 22; reads "the heading" 330 708 78 25
 sleep 10.5; quiet "bar and start menu" # the caret of its field blinks for ten seconds
 do_ toggleStartMenu; sleep .4
 do_ toggleControlCenter; adapts controlCenter; do_ volumeUp; adapts osd .4; look $NAME-cc-osd
-reads "OSD, its title" 843 920 40 24; reads "OSD, its value" 1077 921 47 22; reads "control center, battery" 1483 625 48 22; reads "a fader" 1441 943 36 22
+reads "OSD, its value" 1075 1074 30 23; reads "control center, battery" 1458 663 74 34; reads "Wi-Fi" 1503 759 50 21
 echo " The page goes under the open panel, and the theme changes over it"
-kill $PAGE_PID; yes_ "both return to the theme" '[ "$(looks controlCenter) $(looks bar)" = "$THEME $THEME" ]' "looks controlCenter"
+kill $PAGE_PID; yes_ "both have white ink again" '[ "$(looks controlCenter) $(looks bar)" = "dark dark" ]' "looks controlCenter"
 page; adapts controlCenter; theme $IS; is "a theme that agrees" "$(looks controlCenter)" $IS; theme $THEME; is "and one that does not" "$(looks controlCenter)" $IS
 do_ toggleControlCenter; sleep .4
 
@@ -46,10 +47,10 @@ do_ toggleSessionMenu; adapts sessionMenu; look $NAME-session; do_ toggleSession
 do_ openOverview all; adapts overview .8; look $NAME-overview; do_ openOverview all; sleep .4
 do_ openSpatialRing 640 400; adapts spatialRing; look $NAME-ring; inject type '<Esc>'; sleep .4
 do_ setSnapPreview left; adapts snapPreview; look $NAME-snap; do_ setSnapPreview none
-AFTER=.5 inject move 590 772 press right release right; adapts barMenu; look $NAME-bar-menu; inject type '<Esc>'; sleep .4; inject move 640 300
+AFTER=.5 inject move 603 772 press right release right; adapts barMenu; look $NAME-bar-menu; inject type '<Esc>'; sleep .4; inject move 640 300
 notify-send -t 9000 "회의" "10분 뒤에 시작해요"; adapts notifications
-do_ toggleQuickAgent; sleep 1; look $NAME-quick-agent; reads "a toast's title" 1507 33 37 23; reads "Quick Agent, its name" 557 214 89 25; do_ toggleQuickAgent; sleep .4
-do_ toggleAgentHub; sleep 1; look $NAME-agent-hub; reads "Agent Hub, its title" 205 130 80 26; do_ toggleAgentHub; sleep .4
+do_ toggleQuickAgent; sleep 1; look $NAME-quick-agent; reads "a toast's title" 1524 33 38 21; reads "Quick Agent, its heading" 1132 943 210 30; do_ toggleQuickAgent; sleep .4
+do_ toggleAgentHub; sleep 1; look $NAME-agent-hub; reads "Agent Hub, its title" 269 250 47 26; do_ toggleAgentHub; sleep .4
 window work "작업 창"; put work 300 100 600 400; do_ parkActiveToBubble; adapts bubbles; look $NAME-bubbles; do_ popLastBubble; sleep .4
 echo "        least contrast of primary ink: $least:1"
 is "no error, nothing refused" "$(glassed gl_errors) $(glassed rejected) $(glassed plates) $(glassed fill_failures)" "0 0 0 0"

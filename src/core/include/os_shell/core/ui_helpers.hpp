@@ -7,6 +7,7 @@
 #include "UiUi/Views/ImageView/ImageView.h"
 #include "UiUi/Views/Label/Label.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
+#include "os_shell/ink.hpp"
 #include "os_shell/shell_context.hpp"
 
 #include <functional>
@@ -23,7 +24,7 @@ std::shared_ptr<const uiui::Image> rgbaImageToUiUi(const os_services::ImagePtr &
 
 // ---- Measures ----
 
-inline constexpr int kBarHeight = 48;
+inline constexpr int kBarHeight = 40;
 inline constexpr int kScreenMargin = 8; // from glass to the edge of the screen
 inline constexpr int kGlassGap = 8;     // from one piece of glass to the next
 inline constexpr double kPillInset = 4; // from the edge of glass to a pill on it
@@ -97,7 +98,7 @@ void placeImage(uiui::ImageView &view, std::shared_ptr<const uiui::Image> image,
 // ---- Buttons ----
 
 // uiui's button on glass. All of it takes clicks, of both mouse buttons; what is seen of it may be smaller.
-class PillButton final : public uiui::Button {
+class PillButton final : public InkedControl<uiui::Button> {
 public:
     enum class Fill { None, Faint, Pill };
 

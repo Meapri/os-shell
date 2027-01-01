@@ -31,11 +31,11 @@ uiui::Color solid();   // the one filled button of a panel
 uiui::Color paper();   // the sign on it
 } // namespace ink
 
-inline constexpr double kPad = 28;    // from the edge of the glass to what is on it
-inline constexpr double kTop = 24;    // and from its top to the first row of controls
-inline constexpr double kControl = 34;
-inline constexpr double kAction = 38;
-inline constexpr double kComposer = 44;
+inline constexpr double kPad = 22;    // from the edge of the glass to what is on it
+inline constexpr double kTop = 18;    // and from its top to the first row of controls
+inline constexpr double kControl = 28;
+inline constexpr double kAction = 30;
+inline constexpr double kComposer = 34;
 inline constexpr double kBleed = 8;   // what a clipping view leaves around its content for shadows
 
 using LabelPtr = std::shared_ptr<uiui::Label>;
@@ -54,7 +54,7 @@ double heightOf(const LabelPtr &label, double width);
 
 std::shared_ptr<const uiui::Image> symbol(std::string_view name, double size,
                                           uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium);
-IconPtr makeIcon(std::string_view name = {}, double size = 17);
+IconPtr makeIcon(std::string_view name = {}, double size = 15);
 // Puts a symbol of its own size in the middle of a box.
 void placeIcon(const IconPtr &icon, ipr::Rect box);
 

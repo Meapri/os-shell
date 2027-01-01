@@ -23,6 +23,7 @@ lock=${OS_LOCK:-$local_/bin/os-lock}; [ -x "$lock" ] && binds+=(--ro-bind "$lock
 [ -n "${VK_LAYERS:-}" ] && binds+=(--ro-bind "$VK_LAYERS" /tmp/layers --setenv VK_LAYER_PATH /tmp/layers)
 buttons=${WINDOW_BUTTONS:-$local_/lib/window-buttons.so}; [ -r "$buttons" ] && binds+=(--ro-bind "$buttons" "$local_/lib/window-buttons.so")
 xwayland=false; ! grep -q '^# xwayland$' "$here/$scene" || xwayland=true
+[ -f "${OS_SHELL_WALLPAPER:-}" ] && binds+=(--ro-bind "$(realpath "$OS_SHELL_WALLPAPER")" /tmp/wallpaper) && OS_SHELL_WALLPAPER=/tmp/wallpaper # else silk
 inner='
 mkdir -p ~/.local/state ~/.config/os-agent ~/.config/gtk-3.0
 cp -r /tmp/hypr ~/.config/hypr; chmod -R u+w ~/.config/hypr
@@ -62,7 +63,7 @@ exec timeout "${LIMIT:-170}" bwrap --ro-bind / / --dev /dev --dev-bind /dev/dri/
   --ro-bind "$shell" "$local_/bin/os-shell" --ro-bind "$ctl" "$local_/bin/os-shell-ctl" \
   --unshare-pid --unshare-ipc --unshare-net --die-with-parent --new-session --clearenv \
   --setenv PATH /tmp/fake/bin:/usr/bin:"$local_/bin" --setenv HOME "$HOME" --setenv USER "$USER" --setenv LANG ko_KR.UTF-8 --setenv TZ Asia/Seoul \
-  --setenv THEME "${THEME:-light}" --setenv AUTOHIDE "${AUTOHIDE:-false}" --setenv LANE "${LANE:-}" --setenv EDGE "${EDGE:-}" --setenv KEEP "${KEEP:-}" --setenv XWAYLAND "$xwayland" --setenv XDG_CURRENT_DESKTOP Hyprland \
+  --setenv OS_SHELL_WALLPAPER "${OS_SHELL_WALLPAPER:-silk}" --setenv THEME "${THEME:-light}" --setenv AUTOHIDE "${AUTOHIDE:-false}" --setenv LANE "${LANE:-}" --setenv EDGE "${EDGE:-}" --setenv KEEP "${KEEP:-}" --setenv XWAYLAND "$xwayland" --setenv XDG_CURRENT_DESKTOP Hyprland \
   --perms 0700 --dir /run/user/test --setenv XDG_RUNTIME_DIR /run/user/test \
   --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 "${binds[@]}" \
   --chdir "$HOME" dbus-run-session --config-file=/tmp/menus-e2e/bus.conf -- bash -c "$inner" bash "$scene"

@@ -19,9 +19,9 @@ using menus::PanelButton;
 using uiui::FontWeight;
 using uiui::View;
 
-constexpr int kWidth = 360, kHeight = 344;
-constexpr double kPad = 24, kInner = kWidth - 2 * kPad;
-constexpr double kFirst = 68, kButton = 44, kStep = kButton + 8;
+constexpr int kWidth = 300, kHeight = 288;
+constexpr double kPad = 20, kInner = kWidth - 2 * kPad;
+constexpr double kFirst = 56, kButton = 36, kStep = kButton + 8;
 
 using System = os_services::SystemControlService;
 struct Choice {
@@ -57,14 +57,14 @@ struct SessionMenuPanel::Impl {
         glass_ = menus::makeGlass();
         glass_.setFrame({0, 0, kWidth, kHeight});
         root.addSubview(glass_.sheet);
-        title_ = menus::put(*glass_.body, menus::makeLabel(20, FontWeight::Semibold), {kPad, 24, kInner, 28});
-        outcome_ = menus::put(*glass_.body, menus::makeLabel(14, FontWeight::Medium, menus::tone::sub()), {kPad, 60, kInner, 44});
+        title_ = menus::put(*glass_.body, menus::makeLabel(17, FontWeight::Semibold), {kPad, 20, kInner, 24});
+        outcome_ = menus::put(*glass_.body, menus::makeLabel(12, FontWeight::Medium, menus::tone::sub()), {kPad, 50, kInner, 38});
         outcome_->setNumberOfLines(2);
         for (size_t i = 0; i < buttons_.size(); ++i) {
             const bool cancel = i == kCancel;
             auto &button = buttons_[i];
             button = PanelButton::create({.title = cancel ? "취소" : choices[i].title, .symbol = cancel ? "xmark" : choices[i].symbol,
-                                          .height = kButton, .points = 15, .symbolPoints = 16, .leading = true},
+                                          .height = kButton, .points = 12.5, .symbolPoints = 14, .leading = true},
                                          [this, i] { i == kCancel ? disarm() : click(i); });
             button->setExclusiveTouch(true);
             menus::put(*glass_.body, button, {kPad, cancel ? 0 : topOf(i), kInner, kButton});

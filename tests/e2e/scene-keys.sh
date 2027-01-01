@@ -20,9 +20,9 @@ combo 15; is "Super+Tab" "$(open_)" overview; combo 53; is "Super+/" "$(open_)" 
 echo " Windows that move without Hyprland telling"
 /tmp/bin/uiui-inject hold 125 1500 & sleep .15; /tmp/bin/uiui-inject move 500 300 press left move 520 310 sleep 40 move 560 330 sleep 40 move 640 380 sleep 60 release left; wait $!; sleep .4
 expect "Super and the pointer move it ($(box work))" $(( $(box work | cut -d' ' -f1) != 300 ))
-combo 105; sleep .8; is "Super+Left snaps it above the bar" "$(outer work)" "0 0 640 744"; shot snapped
-combo 103; sleep .4; is "Super+Up: the quarter above" "$(outer work)" "0 0 640 372"; combo 106; sleep .4; is "Super+Right: across" "$(outer work)" "640 0 640 372"
-combo 108; sleep .4; is "Super+Down: the half again" "$(outer work)" "640 0 640 744"; combo 105; sleep .4; is "and Super+Left" "$(outer work)" "0 0 640 744"
+combo 105; sleep .8; is "Super+Left snaps it above the bar" "$(outer work)" "0 0 640 752"; shot snapped
+combo 103; sleep .4; is "Super+Up: the quarter above" "$(outer work)" "0 0 640 376"; combo 106; sleep .4; is "Super+Right: across" "$(outer work)" "640 0 640 376"
+combo 108; sleep .4; is "Super+Down: the half again" "$(outer work)" "640 0 640 752"; combo 105; sleep .4; is "and Super+Left" "$(outer work)" "0 0 640 752"
 /tmp/bin/uiui-inject move 500 300 press left sleep 40 release left; sleep .3
 rest "with a floating window in focus" 4
 clean

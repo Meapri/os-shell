@@ -9,18 +9,18 @@ using namespace uiui;
 using Kind = TextBlock::Kind;
 
 namespace {
-constexpr double kMaxWidth = 620;
-constexpr double kInset = 12;  // above and below everything
-constexpr double kAbove = 18;  // between the introduction and the answer
-constexpr double kBelow = 22;  // between the answer and its buttons
-constexpr double kBullet = 20; // of indentation
-constexpr double kCodeSize = 14, kCodeLine = 20;
+constexpr double kMaxWidth = 540;
+constexpr double kInset = 10;  // above and below everything
+constexpr double kAbove = 15;  // between the introduction and the answer
+constexpr double kBelow = 18;  // between the answer and its buttons
+constexpr double kBullet = 17; // of indentation
+constexpr double kCodeSize = 12, kCodeLine = 17;
 
 // Between two lines of the answer that follow each other directly.
 double gap(Kind before, Kind after) {
-    if (before == Kind::Code && after == Kind::Code) return 5;
-    if (before == Kind::Code || after == Kind::Code || after == Kind::Heading) return 20;
-    return before == Kind::Heading ? 8 : 4;
+    if (before == Kind::Code && after == Kind::Code) return 4;
+    if (before == Kind::Code || after == Kind::Code || after == Kind::Heading) return 17;
+    return before == Kind::Heading ? 7 : 4;
 }
 } // namespace
 
@@ -31,7 +31,7 @@ std::shared_ptr<TranscriptView> TranscriptView::create() {
     document->scroll_->setDelegate(document);
     document->header_ = place(document->scroll_, std::make_shared<View>());
     document->footer_ = place(document->scroll_, std::make_shared<View>());
-    document->ruler_ = makeLabel(font(15));
+    document->ruler_ = makeLabel(font(13));
     document->ruler_->setNumberOfLines(0);
     return document;
 }
@@ -39,7 +39,7 @@ std::shared_ptr<TranscriptView> TranscriptView::create() {
 void TranscriptView::measure(TextBlock block, const std::optional<CodeLine> &code) {
     if (block.kind == Kind::Space || block.kind == Kind::Rule) {
         // Two blank lines are no wider a pause than one.
-        state_.pause = 12;
+        state_.pause = 10;
         return;
     }
     const bool heading = block.kind == Kind::Heading;
@@ -62,12 +62,12 @@ void TranscriptView::measure(TextBlock block, const std::optional<CodeLine> &cod
         row.sign = code->sign;
         // Told apart by its face, and in a diff by its numbers. No box.
         const double digit = kCodeSize * .6;
-        if (state_.listing.digits) row.signX = std::max(20., digit * double(state_.listing.digits) + 4);
-        if (state_.listing.diff) row.inset = row.signX + 18;
+        if (state_.listing.digits) row.signX = std::max(17., digit * double(state_.listing.digits) + 4);
+        if (state_.listing.diff) row.inset = row.signX + 15;
         append(code->text, mono(kCodeSize, row.strong), LineBreakMode::CharWrapping);
     } else {
         if (block.kind == Kind::Bullet) row.inset = kBullet * (block.level + 1);
-        const double size = heading && block.level < 3 ? 17 : 15;
+        const double size = heading && block.level < 3 ? 14.5 : 13;
         for (auto &span : block.spans)
             append(std::move(span.text), span.code ? mono(size - 1, span.bold)
                                                    : font(size, heading || span.bold ? FontWeight::Semibold : FontWeight::Medium),
@@ -77,7 +77,7 @@ void TranscriptView::measure(TextBlock block, const std::optional<CodeLine> &cod
     state_.pause = 0;
     row.y = state_.bottom;
     ruler_->setAttributedText(row.text);
-    row.height = std::max(code ? kCodeLine : 18, heightOf(ruler_, width_ - row.inset));
+    row.height = std::max(code ? kCodeLine : 16, heightOf(ruler_, width_ - row.inset));
     state_.bottom += row.height;
     rows_.push_back(std::move(row));
 }
@@ -97,7 +97,7 @@ void TranscriptView::parse() {
         TextBlock block;
         if (!parseLine(line, state_.inFence, block)) {
             state_.listing = state_.inFence ? openListing(line) : Listing{};
-            state_.pause = 20;
+            state_.pause = 17;
         } else if (block.kind != Kind::Code) {
             measure(std::move(block), std::nullopt);
         } else if (const auto code = readCode(block.spans[0].text, state_.listing)) {
@@ -128,7 +128,7 @@ ViewPtr TranscriptView::materialize(const Row &row) const {
     const auto aside = [&](const std::string &text, double x, double width) {
         if (text.empty()) return;
         TextAttributes attributes;
-        attributes.font = code ? mono(kCodeSize, row.strong) : font(15);
+        attributes.font = code ? mono(kCodeSize, row.strong) : font(13);
         attributes.foregroundColor = code && !row.strong ? ink::sub() : ink::primary();
         ParagraphStyle style;
         if (code) style.minimumLineHeight = kCodeLine;
@@ -138,8 +138,8 @@ ViewPtr TranscriptView::materialize(const Row &row) const {
         place(group, label, {x, 0, width, heightOf(label, width)});
     };
     aside(row.marker, code ? 0 : row.inset - kBullet, code ? row.signX : kBullet);
-    aside(row.sign, row.signX, 14);
-    auto text = makeLabel(font(15));
+    aside(row.sign, row.signX, 12);
+    auto text = makeLabel(font(13));
     text->setNumberOfLines(0);
     text->setAttributedText(row.text);
     place(group, text, {row.inset, 0, width_ - row.inset, row.height});

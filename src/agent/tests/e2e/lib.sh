@@ -39,12 +39,12 @@ is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "wanted $2, got $3"; fi; 
 lumen() { # STAT   a number of the glass plugin's
     hyprctl eval "local f = io.open('/tmp/lumen', 'w'); f:write(tostring(hl.plugin.lumen_glass.stats().$1)); f:close()" > /dev/null; cut -d. -f1 /tmp/lumen
 }
-# Where things are at 1280x800 points. The Quick Agent's sheet is 752..1156 wide and the hub's 90..1190; both end at 736.
-row() { echo $(( 152 + $1 * 56 )); } # INDEX   the middle of a task in the hub, from the top; at x=200
-PLUS="802 686" FIELD="950 686" SEND="1106 686"                       # the Quick Agent's composer
-WINDOW="1097 440" CLIPBOARD="1097 528"                               # its switches, while + is open
-CLAUDE="938 623" CODEX="1014 623"                                    # and engines
-HUB_NEW="325 97" HUB_FIELD="900 686" HUB_SEND="1140 686"             # the hub's, with or without a space beside it
-lane() { echo "$([ $1 = deep ] && echo 900 || echo 820) $(( 736 - $2 + 41 ))"; } # fast|deep HEIGHT   the sheet's
-IDLE=224 CHOOSING=428 ANSWERED=500                                   # the sheet's heights
+# Where things are at 1280x800 points. The Quick Agent's sheet is 734..1082 wide and the hub's 160..1120; both end at 744.
+row() { echo $(( 223 + $1 * 46 )); } # INDEX   the middle of a task in the hub, from the top; at x=230
+PLUS="773 705" FIELD="920 705" SEND="1043 705"                       # the Quick Agent's composer
+WINDOW="1039 504" CLIPBOARD="1039 576"                               # its switches, while + is open
+CLAUDE="900 654" CODEX="964 654"                                    # and engines
+HUB_NEW="368 176" HUB_FIELD="900 705" HUB_SEND="1081 705"             # the hub's, with or without a space beside it
+lane() { echo "$([ $1 = deep ] && echo 855 || echo 789) $(( 744 - $2 + 32 ))"; } # fast|deep HEIGHT   the sheet's
+IDLE=181 CHOOSING=348 ANSWERED=430                                   # the sheet's heights
 glass_clean() { is "no GL errors" 0 "$(lumen gl_errors)"; is "nothing refused" 0 "$(lumen rejected)"; is "no plates" 0 "$(lumen plates)"; is "every fill worked" 0 "$(lumen fill_failures)"; }

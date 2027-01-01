@@ -26,11 +26,11 @@ using Picture = std::shared_ptr<const Image>;
 using Box = std::shared_ptr<View>;
 static_assert(kBarHeight == kRailWidth); // one measure for whatever is round
 constexpr size_t kPins = 8;
-constexpr double kPill = kBarHeight - 2 * kInset, kCell = kPill + 4, kNarrowest = 36; // what is chosen, and its share of the bar
-constexpr double kIcon = 30, kFullBleed = .88, kTrayIcon = 18;
-constexpr double kRaise = 2, kDot = 4; // an app makes way for the dot below it
-constexpr double kAppRadius = 14;      // of the pill under an app, whose picture has corners of its own
-constexpr double kTipHeight = 34, kTipPad = 16, kTipWidth = 320;
+constexpr double kPill = kBarHeight - 2 * kInset, kCell = kPill + 4, kNarrowest = 30; // what is chosen, and its share of the bar
+constexpr double kIcon = 24, kFullBleed = .88, kTrayIcon = 16;
+constexpr double kRaise = 2, kDot = 10 / 3.; // an app makes way for the dot below it
+constexpr double kAppRadius = 11;      // of the pill under an app, whose picture has corners of its own
+constexpr double kTipHeight = 28, kTipPad = 12, kTipWidth = 300;
 constexpr double kSlideIn = .23, kSlideOut = .18;
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
@@ -157,7 +157,7 @@ struct Item {
         if (!glyph) button->add(glyph = IconView::create());
         return glyph;
     }
-    void say(const std::string &text, double size = 14, FontWeight weight = FontWeight::Medium) {
+    void say(const std::string &text, double size = 12.5, FontWeight weight = FontWeight::Medium) {
         if (!word) button->add(word = ui::label("", size, weight, ui::color::ink()));
         ui::setText(*word, text);
     }
@@ -226,9 +226,9 @@ struct TaskbarPanel::Impl {
     Key start, overview, agent, more, trayMore, ime, status, clock, desktop;
     std::array<Key, os_services::kUserWorkspaces> spaces;
     std::shared_ptr<IconView> wifi = IconView::create(), speaker = IconView::create(), battery = IconView::create();
-    Text percent = ui::label("", 13, FontWeight::Semibold, ui::color::ink(), TextAlignment::Left);
-    Text day = ui::label("", 13, FontWeight::Medium, ui::color::ink());
-    Text hour = ui::label("", 15, FontWeight::Semibold, ui::color::ink());
+    Text percent = ui::label("", 11.5, FontWeight::Semibold, ui::color::ink(), TextAlignment::Left);
+    Text day = ui::label("", 11, FontWeight::Medium, ui::color::ink());
+    Text hour = ui::label("", 12.5, FontWeight::Semibold, ui::color::ink());
     std::shared_ptr<Badge> count = Badge::create(); // of the agents at work
     bool hasBattery = false, lowBattery = false;
     int agents = -1;
@@ -244,7 +244,7 @@ struct TaskbarPanel::Impl {
 
     Box tipHolder = std::make_shared<View>();
     std::shared_ptr<VisualEffectView> tip = ui::glass(kTipHeight / 2);
-    Text tipWord = ui::label("", 14, FontWeight::Medium, ui::color::ink());
+    Text tipWord = ui::label("", 12, FontWeight::Medium, ui::color::ink());
     std::weak_ptr<Item> hovered, menuAnchor;
     std::chrono::steady_clock::time_point warmUntil{};
 
@@ -388,13 +388,13 @@ struct TaskbarPanel::Impl {
     }
 
     void configure() {
-        overview->picture()->setSymbol("square.on.square", 19, ImageSymbolWeight::Semibold);
-        start->picture()->setSymbol("square.grid.2x2.fill", 20, ImageSymbolWeight::Semibold);
-        agent->picture()->setSymbol("sparkle", 20, ImageSymbolWeight::Semibold);
+        overview->picture()->setSymbol("square.on.square", 16, ImageSymbolWeight::Semibold);
+        start->picture()->setSymbol("square.grid.2x2.fill", 16.5, ImageSymbolWeight::Semibold);
+        agent->picture()->setSymbol("sparkle", 16.5, ImageSymbolWeight::Semibold);
         if (!count->superview()) agent->button->add(count);
-        more->picture()->setSymbol("ellipsis", 17, ImageSymbolWeight::Semibold);
+        more->picture()->setSymbol("ellipsis", 14.5, ImageSymbolWeight::Semibold);
         trayMore->picture()->setSymbol(geometry.edge == BarEdge::Top ? "chevron.down" : geometry.edge == BarEdge::Left ? "chevron.right" :
-                                       geometry.edge == BarEdge::Right ? "chevron.left" : "chevron.up", 13, ImageSymbolWeight::Semibold);
+                                       geometry.edge == BarEdge::Right ? "chevron.left" : "chevron.up", 11, ImageSymbolWeight::Semibold);
         agents = -1;
         refreshAgent();
     }
@@ -403,7 +403,7 @@ struct TaskbarPanel::Impl {
         const int now = context.services.agent ? context.services.agent->runningCount() : 0;
         if (std::exchange(agents, now) == now) return;
         agent->tip = now > 0 ? "에이전트 " + std::to_string(now) + "개 실행 중" : "에이전트";
-        count->show(now > 9 ? "9+" : now > 0 ? std::to_string(now) : "", {34, 14}); // where the star leaves room
+        count->show(now > 9 ? "9+" : now > 0 ? std::to_string(now) : "", {28.5, 12}); // where the star leaves room
     }
 
     void connect() {
@@ -752,16 +752,16 @@ struct TaskbarPanel::Impl {
         const auto net = service ? service->network() : os_services::NetworkState{};
         const auto audio = service ? service->audio() : os_services::AudioState{};
         const auto power = service ? service->battery() : os_services::BatteryState{};
-        ime->say(hangul ? "한" : "A", 14, FontWeight::Semibold);
+        ime->say(hangul ? "한" : "A", 12.5, FontWeight::Semibold);
         ime->tip = hangul ? "한글 입력 · 영문으로 전환" : "영문 입력 · 한글로 전환";
         const bool silent = audio.muted || audio.volume <= .001;
-        wifi->setSymbol(net.wifiEnabled ? "wifi" : "wifi.slash", 15, ImageSymbolWeight::Semibold);
+        wifi->setSymbol(net.wifiEnabled ? "wifi" : "wifi.slash", 12.5, ImageSymbolWeight::Semibold);
         speaker->setSymbol(silent ? "speaker.slash.fill" : audio.volume < .34 ? "speaker.wave.1.fill" :
-                           audio.volume < .67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill", 15, ImageSymbolWeight::Semibold);
+                           audio.volume < .67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill", 12.5, ImageSymbolWeight::Semibold);
         const bool low = power.available && !power.charging() && !power.onAcPower && power.percent <= 20;
         battery->setSymbol(power.charging() ? "battery.100.bolt" : power.percent > 87 ? "battery.100" :
                            power.percent > 62 ? "battery.75" : power.percent > 37 ? "battery.50" :
-                           power.percent > 10 ? "battery.25" : "battery.0", 17);
+                           power.percent > 10 ? "battery.25" : "battery.0", 14.5);
         battery->setHidden(!power.available);
         // The number is worth its room only when it asks for something. Otherwise the tip has it.
         percent->setHidden(!low || rail());
@@ -779,7 +779,7 @@ struct TaskbarPanel::Impl {
         workspace = hypr ? hypr->focusedWorkspace() : -1;
         for (size_t i = 0; i < spaces.size(); ++i) {
             const auto count = hypr ? hypr->userWorkspaces()[i].windows : 0;
-            const auto font = Font::systemFont(14, workspace == int(i) + 1 ? FontWeight::Medium : FontWeight::Regular);
+            const auto font = Font::systemFont(12.5, workspace == int(i) + 1 ? FontWeight::Medium : FontWeight::Regular);
             if (!(spaces[i]->word->font() == font)) spaces[i]->word->setFont(font);
             spaces[i]->tip = "공간 " + std::to_string(i + 1) + (count ? " · 창 " + std::to_string(count) + "개" : "");
         }
@@ -830,7 +830,7 @@ struct TaskbarPanel::Impl {
             }
             app.dot->setHidden(!app.group.running());
             app.dot->setFrame({ui::snap(size.width / 2 - kDot / 2), size.height - kInset - 1 - kDot, kDot, kDot});
-            app.alarm->show(app.group.urgent ? "!" : "", {size.width / 2 + 13, 12});
+            app.alarm->show(app.group.urgent ? "!" : "", {size.width / 2 + 10.5, 10});
         });
     }
 
@@ -868,7 +868,7 @@ struct TaskbarPanel::Impl {
             if (image != key->image || group.label != app.group.label || reload) {
                 key->image = image;
                 if (image) key->picture()->setImage(image);
-                else key->say(monogram(group.label), 18, FontWeight::Semibold);
+                else key->say(monogram(group.label), 15, FontWeight::Semibold);
                 if (key->glyph) key->glyph->setHidden(!image);
                 if (key->word) key->word->setHidden(bool(image));
             }
@@ -939,7 +939,7 @@ struct TaskbarPanel::Impl {
                 if (!samePicture(entry.source, source) || !entry.item->image) {
                     entry.source = source;
                     entry.item->image = source ? ui::toGlyph(source, double(std::max(source->width, source->height)) / kTrayIcon) : nullptr;
-                    if (!entry.item->image) entry.item->image = ui::symbol("square.grid.2x2", 15);
+                    if (!entry.item->image) entry.item->image = ui::symbol("square.grid.2x2", 13);
                     entry.item->picture()->setImage(entry.item->image);
                 }
                 entry.item->tip = !item->tooltipTitle.empty() ? item->tooltipTitle : !item->title.empty() ? item->title : item->id;
@@ -1002,36 +1002,36 @@ struct TaskbarPanel::Impl {
 
     double layoutSystem() {
         const bool side = rail();
-        const double symbols = (hasBattery ? 96 : 66) + (lowBattery && !side ? 36 : 0);
+        const double symbols = (hasBattery ? 80 : 56) + (lowBattery && !side ? 30 : 0);
         double at = kInset;
         const auto put = [&](const Key &key, double length) {
             place(key, at, length, length - 4);
             at += length;
         };
-        for (const auto &entry : tray) put(entry.item, 36);
+        for (const auto &entry : tray) put(entry.item, 30);
         trayMore->button->setHidden(trayHidden.empty());
-        if (!trayHidden.empty()) put(trayMore, 36);
-        put(ime, 40);
+        if (!trayHidden.empty()) put(trayMore, 30);
+        put(ime, 34);
         put(status, symbols);
-        put(clock, side ? 56 : 110);
+        put(clock, side ? 46 : 92);
         const double span = at + 2;
         const double origin = geometry.length() - span;
         group(system, origin, span);
         if (side) {
             const double wide = geometry.thickness;
-            wifi->setFrame({0, 6, wide, 24});
-            speaker->setFrame({0, 34, wide, 24});
-            battery->setFrame({0, 64, wide, 24});
-            day->setFrame({0, 9, wide, 17});
-            hour->setFrame({0, 26, wide, 19});
+            wifi->setFrame({0, 5, wide, 20});
+            speaker->setFrame({0, 28, wide, 20});
+            battery->setFrame({0, 53, wide, 20});
+            day->setFrame({0, 7, wide, 15});
+            hour->setFrame({0, 22, wide, 16});
         } else {
-            wifi->setFrame({6, 0, 24, kBarHeight});
-            speaker->setFrame({34, 0, 24, kBarHeight});
-            battery->setFrame({62, 0, 28, kBarHeight});
-            percent->setFrame({93, 0, 36, kBarHeight});
-            // 20 to the end of the glass
-            day->setFrame({0, kBarHeight / 2. - 18, 92, 17});
-            hour->setFrame({0, kBarHeight / 2. - 1, 92, 19});
+            wifi->setFrame({5, 0, 20, kBarHeight});
+            speaker->setFrame({28, 0, 20, kBarHeight});
+            battery->setFrame({51, 0, 24, kBarHeight});
+            percent->setFrame({77, 0, 30, kBarHeight});
+            // 18 to the end of the glass
+            day->setFrame({0, kBarHeight / 2. - 15, 76, 15});
+            hour->setFrame({0, kBarHeight / 2. - 1, 76, 16});
         }
         for (const auto &line : {day, hour}) line->setTextAlignment(side ? TextAlignment::Center : TextAlignment::Right);
         return origin;

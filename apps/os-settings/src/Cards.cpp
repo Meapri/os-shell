@@ -8,7 +8,9 @@ namespace settings {
 using namespace uiui;
 
 namespace {
-constexpr double kRow = 54, kIconColumn = 28, kIconGap = 10;
+// Of what stands on one line, on two, and in the sidebar
+constexpr double kRow = 40, kDetailedRow = 48, kSection = 36;
+constexpr double kIconLine = 20, kTwoLines = 31; // of what is in them: a sign's line, or the writing
 // The SDK sets an accessory 8 from the edge of its card. A box is that much wider than what the page puts in it, so that
 // both ends of a row keep 16.
 constexpr double kTail = 8;
@@ -33,7 +35,7 @@ void setIcon(ListContentConfiguration &content, const Picture &icon, double size
     content.imageProperties.preferredSymbolConfiguration =
         ImageSymbolConfiguration::withPointSize(size, ImageSymbolWeight::Medium);
     content.imageProperties.tintColor = tint;
-    content.imageProperties.reservedLayoutSize = {kIconColumn, 0};
+    content.imageProperties.reservedLayoutSize = {kIconColumn, kIconLine}; // as high whatever the sign
     content.imageToTextPadding = kIconGap;
 }
 } // namespace
@@ -133,7 +135,9 @@ void Cards::fill(Cell &cell, const Item &item) const {
     cell.setAutomaticallyUpdatesBackgroundConfiguration(false);
     cell.setBackgroundConfiguration(back);
 
-    auto content = card ? ListContentConfiguration::cell() : ListContentConfiguration::groupedHeader();
+    // The SDK's own row is never less than 52 high, a finger's. A heading may be as low as what is in it.
+    auto content = ListContentConfiguration::groupedHeader();
+    if (card) content.directionalLayoutMargins = ListContentConfiguration::cell().directionalLayoutMargins;
     if (!item.row.title.empty()) content.text = item.row.title;
     content.textProperties.color = item.kind == Kind::Note ? t.sub : t.ink;
     auto &margins = content.directionalLayoutMargins;
@@ -141,12 +145,12 @@ void Cards::fill(Cell &cell, const Item &item) const {
         content.textProperties.font = font(type::strong);
         content.textProperties.numberOfLines = 1;
         // A button at the end of a heading keeps clear of the card under it
-        margins.top = item.box ? 10 : 14;
-        margins.bottom = item.box ? 11 : 7;
+        margins.top = item.box ? 10 : 12;
+        margins.bottom = item.box ? 11 : 6;
     } else if (item.kind == Kind::Note) {
         content.textProperties.font = font(type::meta);
-        setIcon(content, item.row.icon, 13, t.ink);
-        content.imageProperties.reservedLayoutSize = {18, 0};
+        setIcon(content, item.row.icon, 12, t.ink);
+        content.imageProperties.reservedLayoutSize = {16, 0};
         content.imageToTextPadding = 6;
         margins.top = 0;
         margins.bottom = 4;
@@ -159,8 +163,8 @@ void Cards::fill(Cell &cell, const Item &item) const {
             content.secondaryTextProperties.color = t.sub;
             content.textToSecondaryTextVerticalPadding = 1;
         }
-        setIcon(content, item.row.icon, 15, t.ink);
-        margins.top = margins.bottom = std::max(4., (kRow - (item.row.detail.empty() ? 21 : 38)) / 2);
+        setIcon(content, item.row.icon, 13.5, t.ink);
+        margins.top = margins.bottom = item.row.detail.empty() ? (kRow - kIconLine) / 2 : (kDetailedRow - kTwoLines) / 2;
     }
     cell.setContentConfiguration(std::make_shared<ListContentConfiguration>(content));
 
@@ -197,7 +201,7 @@ void Cards::reveal(const Node &box) {
     if (!attributes) return;
     // The first row of a card brings its heading along
     auto frame = attributes->frame();
-    const double above = path->item == 1 ? 44 : 12;
+    const double above = path->item == 1 ? 38 : 12;
     frame.origin.y -= above;
     frame.size.height += above + 12;
     view_->scrollRectToVisible(frame, false);
@@ -209,7 +213,7 @@ std::optional<ipr::Point> Cards::locate(const Node &view, ipr::Point point, cons
         const auto path = pathOf(box);
         if (!path) {
             const auto frame = frameOf(*box);
-            point = {point.x + frame.origin.x, point.y + frame.origin.y};
+            point = {point.x * scaleOf(*box) + frame.origin.x, point.y * scaleOf(*box) + frame.origin.y};
             continue;
         }
         const auto attributes = view_->layoutAttributesForItemAtIndexPath(*path);
@@ -234,12 +238,13 @@ class SectionList::Cell final : public CollectionViewListCell {
             addGestureRecognizer(hover_);
         }
         const auto &info = infoOf(section);
-        auto content = ListContentConfiguration::sidebarCell();
+        auto content = ListContentConfiguration::sidebarHeader(); // which has no least height, as in Cards::fill
+        content.directionalLayoutMargins.top = content.directionalLayoutMargins.bottom = (kSection - kIconLine) / 2;
         content.text = info.title;
         content.textProperties.font = font(type::section);
         content.textProperties.color = theme_->ink;
         content.textProperties.adjustsFontSizeToFitWidth = false;
-        setIcon(content, symbol(info.symbol, 15), 15, theme_->ink);
+        setIcon(content, symbol(info.symbol, 13.5), 13.5, theme_->ink);
         setAutomaticallyUpdatesBackgroundConfiguration(false);
         setContentConfiguration(std::make_shared<ListContentConfiguration>(content));
         paint(configurationState());

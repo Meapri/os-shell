@@ -1,14 +1,14 @@
 # Minimize, maximize, close, drag: a window with our titlebar (kitty) and ones with their own (editor, settings).
 . /tmp/e2e/windows.sh; shell; kitty > $O/kitty.log 2>&1 & opened kitty
-B="154 90 972 602 0 1" FULL="0 38 1280 706"
+B="154 94 972 602 0 1" FULL="0 38 1280 714"
 s() { state kitty; }; bar() { btn kitty $1 $MIDDLE; }
 is "opens inside its rule's box, bar included" "$(s)" "$B"
 bar $MAX; is "maximize fills the work area" "$(s)" "$FULL 1 1"; bar $MAX; is "and back" "$(s)" "$B"
-dbl 500 71; is "double click maximizes" "$(s)" "$FULL 1 1"; dbl 500 19; is "and back again" "$(s)" "$B"
+dbl 500 75; is "double click maximizes" "$(s)" "$FULL 1 1"; dbl 500 19; is "and back again" "$(s)" "$B"
 bar $MIN; is "minimize" "$(space kitty)" special:bubble; icon 3 5; is "the bottom bar brings it back" "$(s)" "$B"
 bar $MAX; bar $MIN; is "minimize while maximized" "$(space kitty)" special:bubble; icon 3 5; is "comes back maximized" "$(s)" "$FULL 1 1"; bar $MAX
-inject move 400 71 press left move 410 80 move 430 100 move 450 120 sleep 50 move 460 130 release left; sleep .6; is "drag keeps the size" "$(s | cut -d' ' -f3-)" "972 602 0 1"
-inject move 460 130 press left move 470 120 move 500 60 move 560 10 sleep 60 move 600 3 sleep 120 release left; sleep .9; is "drag to the top maximizes" "$(s)" "$FULL 0 1"
+inject move 400 75 press left move 410 84 move 430 104 move 450 124 sleep 50 move 460 134 release left; sleep .6; is "drag keeps the size" "$(s | cut -d' ' -f3-)" "972 602 0 1"
+inject move 460 105 press left move 470 100 move 500 60 move 560 10 sleep 60 move 600 3 sleep 120 release left; sleep .9; is "drag to the top maximizes" "$(s)" "$FULL 0 1"
 bar $MAX; is "its size is back" "$(s | cut -d' ' -f3-)" "972 602 0 1"
 hyprctl dispatch 'hl.dsp.window.fullscreen({mode="fullscreen"})' > /dev/null; sleep .8; is "fullscreen has no bar" "$(s | cut -d' ' -f1-5)" "0 0 1280 800 2"; shot fullscreen
 hyprctl dispatch 'hl.dsp.window.fullscreen({mode="fullscreen"})' > /dev/null; sleep .8

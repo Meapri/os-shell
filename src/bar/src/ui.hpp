@@ -103,7 +103,7 @@ void lift(uiui::View &view); // its shadow, as faint as the glass's own
 // A few characters on a small plate of ink
 class Badge final : public uiui::View {
     public:
-    static constexpr double kHeight = 16;
+    static constexpr double kHeight = 14;
     static std::shared_ptr<Badge> create();
     void show(const std::string &text, PointD center); // hides it when there is none
 

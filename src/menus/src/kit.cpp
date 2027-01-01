@@ -2,6 +2,7 @@
 
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "os_shell/glass.hpp"
+#include "os_shell/ink.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -171,7 +172,7 @@ Glass makeGlass(double radius) {
 }
 
 std::shared_ptr<Label> makeLabel(double points, FontWeight weight, const Color &color, TextAlignment alignment) {
-    auto label = std::make_shared<Label>();
+    auto label = std::make_shared<InkLabel>();
     label->setFont(Font::systemFont(points, weight));
     label->setTextColor(color);
     label->setTextAlignment(alignment);
@@ -213,7 +214,10 @@ void SymbolView::show(std::string_view name) {
     compose();
 }
 
-void SymbolView::compose() { setImage(symbol(name_, points_, weight_, scaleOf(*this))); }
+void SymbolView::compose() {
+    setImage(symbol(name_, points_, weight_, scaleOf(*this)));
+    shadeInk(*this);
+}
 
 void SymbolView::traitCollectionDidChange(const TraitCollection &previous) {
     ImageView::traitCollectionDidChange(previous);
@@ -231,7 +235,7 @@ std::shared_ptr<PanelButton> PanelButton::create(Style style, std::function<void
         // Titles below one another begin in one line, whatever their symbols measure
         button->setContentHorizontalAlignment(ButtonHorizontalAlignment::Left);
         button->glyph_ = put(*button, SymbolView::create(button->style_.symbol, button->style_.symbolPoints, ImageSymbolWeight::Semibold),
-                             {button->style_.inset, button->style_.height / 2 - 12, 24, 24});
+                             {button->style_.inset, button->style_.height / 2 - 10, 20, 20});
         button->image_ = nullptr;
     }
     button->setPointerInteractionEnabled(true);
@@ -294,7 +298,7 @@ void PanelButton::update() {
     next.image = image_;
     next.imagePadding = titled ? 6 : 0;
     next.cornerRadius = style_.height / 2;
-    next.contentInsets = titled ? ButtonInsets{0, style_.inset + (glyph_ ? 36 : 0), 0, style_.inset} : ButtonInsets{};
+    next.contentInsets = titled ? ButtonInsets{0, style_.inset + (glyph_ ? 30 : 0), 0, style_.inset} : ButtonInsets{};
     next.titleFont = Font::systemFont(style_.points, FontWeight::Semibold);
     next.foregroundColor = solid ? tone::paper() : tone::ink();
     next.backgroundColor = solid ? tone::solid()
@@ -310,10 +314,12 @@ void PanelButton::layoutSubviews() {
     Button::layoutSubviews();
     // The button makes the background of its configuration here, above what was there before
     if (glyph_ && allSubviews().back() != glyph_) addSubview(glyph_);
+    shadeInkIn(*this);
 }
 
 void PanelButton::traitCollectionDidChange(const TraitCollection &previous) {
     Button::traitCollectionDidChange(previous);
+    shadeInkIn(*this);
     if (!glyph_ && previous.displayScale != traitCollection().displayScale)
         image_ = symbol(style_.symbol, style_.symbolPoints, ImageSymbolWeight::Semibold, scaleOf(*this));
     else return;
@@ -373,7 +379,10 @@ std::shared_ptr<PanelSegments> PanelSegments::create() { return std::make_shared
 // The control writes in the system's opaque label color. All of its titles are in one view.
 void PanelSegments::dress(View &view) {
     const auto &name = view.layer()->name();
-    if (name == "SegmentContentComposition") view.setAlpha(float(tone::ink().components(traitCollection()).alpha));
+    if (name == "SegmentContentComposition") {
+        view.setAlpha(float(tone::ink().components(traitCollection()).alpha));
+        setInkShadow(view, isWhiteInk(tone::ink(), traitCollection()));
+    }
     // Under the pointer a segment shows a lens of its own
     if (name == "SegmentSelectionIndicator") static_cast<LiquidLensView &>(view).setRestingBackgroundColor(tone::fill());
     for (const auto &child : view.allSubviews()) dress(*child);
@@ -406,27 +415,29 @@ void PanelSegments::pointerInteractionWillEnterRegion(
 std::shared_ptr<ProgressView> makeProgress() {
     auto view = std::make_shared<ProgressView>();
     view->setProgressTintColor(tone::part());
+    view->setTrackTintColor(rail(Color::systemFill()));
     view->setUserInteractionEnabled(false);
     return view;
 }
 
 std::shared_ptr<LinuxTextField> makeField(const std::string &placeholder) {
     auto field = std::make_shared<LinuxTextField>();
-    field->setFont(Font::systemFont(15, FontWeight::Medium));
+    InkWatch::on(*field);
+    field->setFont(Font::systemFont(13, FontWeight::Medium));
     field->setTextColor(tone::ink());
     field->setTintColor(tone::ink());
     field->setPlaceholder(placeholder);
     field->setPlaceholderColor(tone::sub());
-    field->setContentInsets({0, 16, 0, 16});
+    field->setContentInsets({0, 14, 0, 14});
     field->setBackgroundColor(tone::fill());
-    field->layer()->setCornerRadius(22);
+    field->layer()->setCornerRadius(17);
     lift(*field);
     return field;
 }
 
 void setFieldSymbol(LinuxTextField &field, double scale) {
     // A plain template would get the system's secondary color
-    if (const auto glass = symbol("magnifyingglass", 16, ImageSymbolWeight::Medium, scale))
+    if (const auto glass = symbol("magnifyingglass", 14, ImageSymbolWeight::Medium, scale))
         field.setLeadingImage(glass->withTintColor(tone::ink()));
 }
 

@@ -13,8 +13,8 @@ inject type '<BS>'; snap; saw agent "text=\[안녕\] preedit=\[ㅎ\]" "Backspace
 inject type 'k'; inject move $PLUS click; sleep .5; inject move $CODEX click; snap .5; saw agent "engine=codex .*text=\[안녕\] preedit=\[하\]" "Codex"
 inject move $CLAUDE click; snap .5; saw agent "engine=claude .*preedit=\[하\]" "Claude"
 inject move $CLIPBOARD click; snap .5; saw agent "clipboard=1 .*text=\[안녕\] preedit=\[하\]" "a context switch"
-inject move 1098 529 click; inject type 'tpdy'; sleep .4; snap; saw agent "clipboard=0 .*text=\[안녕하세\] preedit=\[요\]" "the whole word"
-inject move 640 720; sleep .3; shot quick-options
+inject move 1040 577 click; inject type 'tpdy'; sleep .4; snap; saw agent "clipboard=0 .*text=\[안녕하세\] preedit=\[요\]" "the whole word"
+inject move 640 730; sleep .3; shot quick-options
 
 echo "Asking"
 inject move $SEND click; snap .3; saw agent "text=\[\] preedit=\[\]" "the send button leaves nothing behind"
@@ -30,10 +30,10 @@ inject type 'dldjtj<Enter>'; until_saw "quick .*bytes=15 *$" 6 "a follow-up"
 expect "resumes the session" $(( $(grep -c "^resume=s-" $O/engine.log) > n ))
 inject type 'rlekfu<Enter>'; until_saw "quick .*activity=\[실행 중 · Bash" 5 "a task that keeps running"
 inject move $SEND click; until_saw "quick .*activity=\[취소" 4 "the send button stops it"; sleep .3; shot quick-stopped
-id=$(field task); inject move 926 441 click; sleep .6
+id=$(field task); inject move 878 483 click; sleep .6
 until_saw "hub visible=1 onscreen=1" 2 "작업에서 열기 opens the hub"; saw agent "quick visible=0 onscreen=0" "in place of the panel"; saw agent "hub .*task=\[$id\]" "at the same task"
 inject type '<Esc>'; sleep .4; snap; saw agent "hub visible=0 onscreen=0" "Escape closes it"
-say agent quick .8; inject type 'dkssud<Enter>'; until_saw "quick .*expanded=1.*activity=\[완료" 5 "another"; sleep .3; inject move 1111 277 click; snap .4; saw agent "expanded=0" "the new-question button starts over"
+say agent quick .8; inject type 'dkssud<Enter>'; until_saw "quick .*expanded=1.*activity=\[완료" 5 "another"; sleep .3; inject move 1046 346 click; snap .4; saw agent "expanded=0" "the new-question button starts over"
 
 echo "Without the daemon"
 kill $daemon; sleep .6; snap; saw agent "quick visible=1 onscreen=1 online=0" "offline"; shot quick-offline

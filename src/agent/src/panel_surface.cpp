@@ -94,8 +94,8 @@ bool PanelSurface::prepare(wayland::LayerConfig config, std::optional<int> left)
             if (task() && task()->running()) cancelTask();
             else if (!asking) submit();
         });
-        noticeIcon_ = makeIcon("info.circle", 14);
-        noticeText_ = makeLabel(font(13));
+        noticeIcon_ = makeIcon("info.circle", 12);
+        noticeText_ = makeLabel(font(11.5));
         for (const ViewPtr &part : {ViewPtr(field), ViewPtr(send), ViewPtr(noticeIcon_), ViewPtr(noticeText_)})
             sheet->addSubview(part);
         build();
@@ -129,9 +129,9 @@ double PanelSurface::placeNotice(const std::string &message, double x, double bo
     noticeText_->setHidden(message.empty());
     if (message.empty()) return 0;
     noticeText_->setText(message);
-    placeIcon(noticeIcon_, {x, bottom - 17, 17, 17});
-    noticeText_->setFrame({x + 24, bottom - 17, width - 24, 17});
-    return 17 + 12;
+    placeIcon(noticeIcon_, {x, bottom - 16, 16, 16});
+    noticeText_->setFrame({x + 21, bottom - 16, width - 21, 16});
+    return 16 + 10;
 }
 
 void PanelSurface::show() {

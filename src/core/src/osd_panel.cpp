@@ -13,9 +13,9 @@ using uiui::View;
 
 // Symbol, line and number on one axis
 constexpr double kMiddle = OsdPanel::kHeight / 2.0;
-constexpr double kSymbol = 19, kSymbolCenter = 30;
-constexpr double kLineStart = 52, kLineEnd = 210, kLineHeight = 40;
-constexpr double kSide = 22, kValue = 38, kWord = 96, kGap = 10;
+constexpr double kSymbol = 16, kSymbolCenter = 25;
+constexpr double kLineStart = 44, kLineEnd = 176, kLineHeight = 34;
+constexpr double kSide = 18, kValue = 32, kWord = 80, kGap = 8;
 constexpr auto kLeave = 110ms;
 
 uiui::AnimationOptions fade() { return {uiui::AnimationCurve::EaseOut, 1, false, false, false, true}; }
@@ -39,17 +39,18 @@ OsdPanel::OsdPanel(ShellContext &context)
 
         icon_ = makeSymbolView();
         content->addSubview(icon_);
-        title_ = makeLabel(14, FontWeight::Medium);
+        title_ = makeLabel(12.5, FontWeight::Medium);
         content->addSubview(title_);
 
         level_ = std::make_shared<uiui::Slider>();
         level_->setUserInteractionEnabled(false);
         level_->setSliderStyle(uiui::SliderStyle::Thumbless);
         level_->setMinimumTrackTintColor(ink(tone::part));
+        level_->setMaximumTrackTintColor(rail(uiui::Color::withWhite(0, .1f)));
         content->addSubview(level_);
 
-        readout_ = makeLabel(16, FontWeight::Semibold, tone::ink, uiui::TextAlignment::Right);
-        readout_->setFrame({kWidth - kSide - kValue, kMiddle - 11, kValue, 22});
+        readout_ = makeLabel(13.5, FontWeight::Semibold, tone::ink, uiui::TextAlignment::Right);
+        readout_->setFrame({kWidth - kSide - kValue, kMiddle - 9, kValue, 18});
         content->addSubview(readout_);
         auto controller = std::make_shared<uiui::ViewController>();
         controller->setView(root);
@@ -72,7 +73,7 @@ void OsdPanel::showOsd(const std::string &symbol, const std::string &label, doub
     // The symbol says what is changing. Only one that does not exist needs the word.
     title_->setText(image ? "" : label);
     const double word = image ? 0 : std::min(std::ceil(title_->intrinsicContentSize().width), kWord);
-    title_->setFrame({kSide, kMiddle - 10, word, 20});
+    title_->setFrame({kSide, kMiddle - 9, word, 18});
     const double start = image ? kLineStart : kSide + word + kGap;
     level_->setFrame({start, kMiddle - kLineHeight / 2, kLineEnd - start, kLineHeight});
     level_->setValue(float(level), isVisible());

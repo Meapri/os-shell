@@ -56,7 +56,7 @@ class Page final : public uiui::ViewController {
     // Asks a second time in the same place, for four seconds
     void confirm(std::string key, Action apply);
     // As wide as wanted, as long as the text beside it keeps `text`
-    double room(double wanted, double text) const { return std::min(wanted, inner_ - 38 - 8 - text); }
+    double room(double wanted, double text) const { return std::min(wanted, inner_ - kIconColumn - kIconGap - 8 - text); }
 
     Model &model_;
     Section section_;

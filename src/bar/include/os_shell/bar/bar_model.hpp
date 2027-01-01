@@ -34,8 +34,8 @@ struct PointD {
 enum class BarEdge { Bottom, Top, Left, Right };
 BarEdge parseEdge(std::string_view name); // anything unknown is the bottom
 
-inline constexpr int kBarHeight = 48;     // docked to the top or bottom
-inline constexpr int kRailWidth = 48;     // docked to a side
+inline constexpr int kBarHeight = 40;     // docked to the top or bottom
+inline constexpr int kRailWidth = 40;     // docked to a side
 inline constexpr int kEdgeMargin = 8;     // to the edge it is docked to
 inline constexpr int kEndMargin = 8;      // to the screen's other two edges
 inline constexpr int kGap = 8;            // between two pieces of glass
@@ -168,10 +168,10 @@ PointD menuOrigin(PointD at, SizeD size, SizeD output);
 
 enum class RingAction { SnapLeft, SnapRight, Maximize, ToggleFloating, Park, AskAgent, Close, Cancel };
 inline constexpr int kRingSectors = 8;
-inline constexpr double kRingRadius = 156;      // of what takes the pointer
-inline constexpr double kRingHub = 36;          // of the hub, which cancels: as large as the pieces around it
-inline constexpr double kRingItemRadius = 104.5; // of the circle the eight pieces of glass stand on
-inline constexpr double kRingItem = 72;         // across one of them: kGap to its neighbors
+inline constexpr double kRingRadius = 134;      // of what takes the pointer
+inline constexpr double kRingHub = 31;          // of the hub, which cancels: as large as the pieces around it
+inline constexpr double kRingItemRadius = 91.5; // of the circle the eight pieces of glass stand on
+inline constexpr double kRingItem = 62;         // across one of them: kGap to its neighbors
 inline constexpr double kRingScreenMargin = 8;
 
 // Clockwise from the top

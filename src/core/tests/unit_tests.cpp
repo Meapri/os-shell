@@ -2,6 +2,8 @@
 // are scripts, and the socket is in a scratch directory.
 #include "Scene/ImageContent.h"
 #include "check.hpp"
+#include "os_services/paths.hpp"
+#include "os_shell/core/cover_image.hpp"
 #include "os_shell/core/edge_bubbles_panel.hpp"
 #include "os_shell/core/ipc_server.hpp"
 #include "os_shell/core/osd_panel.hpp"
@@ -21,6 +23,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -542,6 +545,86 @@ TEST(silk) {
     CHECK(off <= 1);
 }
 
+// Pixels as they are
+class Drawing final : public ipr::ImageSource {
+public:
+    template <class Paint> Drawing(int width, int height, const Paint &paint) : width_(width), height_(height) {
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                for (const int value : std::array<int, 4>(paint(x, y))) pixels_.push_back(uint8_t(value));
+    }
+    ipr::Size pixelSize() const override { return {double(width_), double(height_)}; }
+    bool rasterize(size_t, size_t, ipr::Size, std::vector<uint8_t> &pixels) const override { return pixels = pixels_, true; }
+
+private:
+    int width_, height_;
+    std::vector<uint8_t> pixels_;
+};
+
+TEST(cover) {
+    const auto at = [](const std::vector<uint8_t> &pixels, int width, int x, int y) { return &pixels[size_t(y * width + x) * 4]; };
+    const Drawing gradient(200, 100, [](int x, int y) { return std::array{x, 2 * y, 40, 255}; });
+    std::vector<uint8_t> out(200 * 100 * 4);
+    CHECK(renderCover(gradient, out, 200, 100, 800));
+    std::vector<uint8_t> same;
+    gradient.rasterize(200, 100, {200, 100}, same);
+    CHECK(out == same); // its own size: untouched
+    // A square of it: all of its height, the middle of its width. Neither stretched nor off by a part of a pixel.
+    int off = 0;
+    CHECK(renderCover(gradient, out, 50, 50, 200));
+    for (int y = 4; y < 46; ++y)
+        for (int x = 0; x < 50; ++x) {
+            off = std::max(off, std::abs(at(out, 50, x, y)[0] - (50 + 2 * x + 1)));
+            off = std::max(off, std::abs(at(out, 50, x, y)[1] - (4 * y + 1)));
+        }
+    CHECK(off <= 1);
+    // Lines finer than a pixel come out as the grey they add up to
+    const Drawing lines(400, 400, [](int x, int) { return x % 2 ? std::array{255, 255, 255, 255} : std::array{0, 0, 0, 255}; });
+    CHECK(renderCover(lines, out, 50, 50, 200));
+    int least = 255, most = 0;
+    for (int i = 5; i < 45; ++i) least = std::min<int>(least, at(out, 50, i, 25)[0]), most = std::max<int>(most, at(out, 50, i, 25)[0]);
+    CHECK(least >= 126 && most <= 129);
+    // Colour never beyond its alpha, also where the curve swings over
+    const Drawing cut(40, 40, [](int x, int) { return x < 20 ? std::array{255, 255, 255, 255} : std::array{0, 0, 0, 0}; });
+    CHECK(renderCover(cut, out, 90, 90, 360));
+    bool valid = true;
+    for (size_t i = 0; i < 90 * 90 * 4; i += 4) valid = valid && out[i] <= out[i + 3];
+    CHECK(valid);
+    CHECK(!renderCover(gradient, std::span(out).first(100), 50, 50, 200));
+    CHECK(!renderCover(gradient, out, 0, 50, 200));
+}
+
+TEST(own_wallpaper) {
+    check::TempDir tmp;
+    const auto file = tmp.path + "/wallpaper";
+    const auto before = os_services::envOr("OS_SHELL_WALLPAPER", "");
+    constexpr int kWidth = 90, kHeight = 60;
+    std::vector<uint8_t> out(kWidth * kHeight * 4), silk(out.size());
+    renderSilk(silk, kWidth, kHeight, kWidth * 4, true);
+
+    ::setenv("OS_SHELL_WALLPAPER", file.c_str(), 1);
+    CHECK(wallpaperFile().empty());
+    CHECK(!renderWallpaper(out, kWidth, kHeight, kWidth * 4, true) && out == silk);
+    os_services::writeFileAtomic(file, "not a picture");
+    CHECK(!renderWallpaper(out, kWidth, kHeight, kWidth * 4, true) && out == silk);
+
+    // 1 x 1, #C86432
+    constexpr unsigned char kPng[] = {
+        0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x90, 0x77, 0x53, 0xDE,
+        0, 0, 0, 12, 'I', 'D', 'A', 'T', 0x78, 0x9C, 0x63, 0x38, 0x91, 0x62, 0x04, 0x00, 0x03, 0x56, 0x01, 0x5F, 0xE8, 0x17, 0x84, 0x52, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82};
+    os_services::writeFileAtomic(file, {reinterpret_cast<const char *>(kPng), sizeof kPng});
+    CHECK_EQ(wallpaperFile(), file);
+    for (const bool light : {true, false}) {
+        CHECK(renderWallpaper(out, kWidth, kHeight, kWidth * 4, light));
+        CHECK(out[0] == 50 && out[1] == 100 && out[2] == 200 && out[3] == 255 && std::equal(out.begin() + 4, out.end(), out.begin()));
+        CHECK(renderWallpaper(out, kWidth, kHeight, kWidth * 4, light, .2f)); // what black over it leaves
+        CHECK(out[0] == 40 && out[1] == 80 && out[2] == 160 && out[3] == 255);
+    }
+    ::setenv("OS_SHELL_WALLPAPER", "silk", 1);
+    CHECK(wallpaperFile().empty());
+    before.empty() ? ::unsetenv("OS_SHELL_WALLPAPER") : ::setenv("OS_SHELL_WALLPAPER", before.c_str(), 1);
+}
+
 TEST(tones) {
     const auto is = [](uiui::Color (*role)(bool), bool light, float white, float alpha) {
         uiui::TraitCollection traits;
@@ -563,18 +646,18 @@ TEST(tones) {
 }
 
 TEST(measures) {
-    CHECK_EQ(kBarHeight, 48);
+    CHECK_EQ(kBarHeight, 40);
     CHECK_EQ(kScreenMargin, 8);
     CHECK_EQ(kGlassGap, 8);
-    CHECK_EQ(OsdPanel::kWidth, 272);
-    CHECK_EQ(OsdPanel::kHeight, 48);
+    CHECK_EQ(OsdPanel::kWidth, 228);
+    CHECK_EQ(OsdPanel::kHeight, 40);
     os_services::BarPrefs bar;
-    CHECK_EQ(OsdPanel::bottomMargin(bar), 64);
+    CHECK_EQ(OsdPanel::bottomMargin(bar), 56);
     bar.edge = "top";
     CHECK_EQ(OsdPanel::bottomMargin(bar), 8);
-    CHECK_EQ(EdgeBubblesPanel::kBubble, 48);
+    CHECK_EQ(EdgeBubblesPanel::kBubble, 40);
     CHECK_EQ(EdgeBubblesPanel::kGap, 8);
-    CHECK_EQ(EdgeBubblesPanel::kWidth, 64); // a margin on both sides
+    CHECK_EQ(EdgeBubblesPanel::kWidth, 56); // a margin on both sides
     CHECK(EdgeBubblesPanel::kHeight >= EdgeBubblesPanel::kSlots * (EdgeBubblesPanel::kBubble + EdgeBubblesPanel::kGap));
 }
 
@@ -582,19 +665,56 @@ TEST(glass_card) {
     const auto card = makeCompositorGlassCard(24);
     const auto glass = std::dynamic_pointer_cast<uiui::GlassEffect>(card->effect());
     REQUIRE(glass);
-    CHECK(glass->style() == uiui::GlassEffectStyle::Clear);
-    CHECK_EQ(card->glassTintAmountOverride().value_or(0), 1.0);
+    CHECK(glass->style() == uiui::GlassEffectStyle::Regular);
     CHECK(!glass->tintColor()); // tinted glass would not be the compositor's
     CHECK_EQ(card->effectiveCornerRadius(), 24.0);
-    card->setFrame({0, 0, 272, 48});
+    card->setFrame({0, 0, 228, 40});
     card->layoutIfNeeded();
-    CHECK_EQ(card->content()->bounds().size.width, 272.0);
-    CHECK_EQ(card->content()->bounds().size.height, 48.0);
+    CHECK_EQ(card->content()->bounds().size.width, 228.0);
+    CHECK_EQ(card->content()->bounds().size.height, 40.0);
     const auto label = makeLabel(16, uiui::FontWeight::Semibold);
     card->content()->addSubview(label);
     CHECK(label->traitCollection().vibrancy == uiui::UserInterfaceVibrancy::None);
     CHECK(label->traitCollection().userInterfaceRenderingMode == uiui::UserInterfaceRenderingMode::Standard);
     CHECK_EQ(label->layer()->sublayers().size(), size_t(0)); // the letters alone, nothing around them
+}
+
+// White ink has a shadow, black ink has none, and either follows the glass while it turns
+TEST(ink_shadow) {
+    const auto card = makeCompositorGlassCard(24);
+    const auto label = makeLabel(16, uiui::FontWeight::Semibold);
+    const auto sign = makeSymbolView();
+    const auto picture = std::make_shared<InkImageView>();
+    const auto button = PillButton::create(12);
+    placeImage(*sign, symbolImage("speaker.wave.2.fill", 19), {30, 24});
+    placeImage(*picture, symbolImage("wifi", 19)->withRenderingMode(uiui::ImageRenderingMode::AlwaysOriginal), {60, 24});
+    button->setText("1");
+    button->setFrame({80, 0, 40, 30});
+    for (const auto &view : std::initializer_list<std::shared_ptr<uiui::View>>{label, sign, picture, button}) card->content()->addSubview(view);
+    for (const auto style : {uiui::UserInterfaceStyle::Light, uiui::UserInterfaceStyle::Dark, uiui::UserInterfaceStyle::Light}) {
+        card->setOverrideUserInterfaceStyle(style);
+        card->layoutIfNeeded();
+        const float wanted = style == uiui::UserInterfaceStyle::Dark ? kInkShadowOpacity : 0;
+        CHECK_EQ(label->layer()->shadowOpacity(), wanted);
+        CHECK_EQ(sign->layer()->shadowOpacity(), wanted);
+        CHECK_EQ(picture->layer()->shadowOpacity(), 0.f); // no ink
+        size_t titles = 0;
+        for (const auto &child : button->allSubviews()) {
+            if (!std::dynamic_pointer_cast<uiui::Label>(child)) continue;
+            ++titles;
+            CHECK_EQ(child->layer()->shadowOpacity(), wanted);
+        }
+        CHECK(titles > 0);
+        const auto track = rail(uiui::Color::clear()).components(label->traitCollection());
+        CHECK_EQ(track.alpha, style == uiui::UserInterfaceStyle::Dark ? .22f : 0.f);
+    }
+    card->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
+    CHECK_EQ(label->layer()->shadowRadius(), kInkShadowRadius);
+    CHECK(label->layer()->shadowOffset() == (ipr::Point{0, kInkShadowOffset}));
+    label->setTextColor(uiui::Color::withWhite(.07f)); // on a white plate
+    label->setNeedsLayout();
+    label->layoutIfNeeded();
+    CHECK_EQ(label->layer()->shadowOpacity(), 0.f);
 }
 
 TEST(symbols) {

@@ -1,4 +1,5 @@
 #include "Style.h"
+#include "os_shell/compact.hpp"
 #include "UiUiLinux/LinuxImages.h"
 #include <map>
 #include <string>
@@ -44,10 +45,15 @@ void round(const Node &view, double radius) {
     view->layer()->setCornerRadius(radius);
 }
 
+double scaleOf(const View &view) {
+    return dynamic_cast<const os_shell::CompactSlider *>(&view) ? os_shell::kCompact : 1;
+}
+
 ipr::Rect frameOf(const View &view) {
     const auto size = view.bounds().size;
     const auto center = view.center();
-    return {center.x - size.width / 2, center.y - size.height / 2, size.width, size.height};
+    const double w = size.width * scaleOf(view), h = size.height * scaleOf(view);
+    return {center.x - w / 2, center.y - h / 2, w, h};
 }
 
 Picture outline(ipr::Size size, double radius, double displayScale) {
@@ -110,12 +116,12 @@ Picture brackets() {
 
 Picture glasses() {
     static const Picture image = [] {
-        constexpr std::string_view svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        constexpr std::string_view svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 20 20">
 <g fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
 <path d="M1.8 10.4 4 5.2q.4-1 1.4-1M18.2 10.4 16 5.2q-.4-1-1.4-1M8.3 11.2q1.7-1.3 3.4 0"/>
 <rect x="1.7" y="9" width="6.8" height="5.8" rx="2.6"/><rect x="11.5" y="9" width="6.8" height="5.8" rx="2.6"/>
 </g></svg>)svg";
-        auto drawn = uiui::svgImage({reinterpret_cast<const uint8_t *>(svg.data()), svg.size()}, {20, 20}, 2);
+        auto drawn = uiui::svgImage({reinterpret_cast<const uint8_t *>(svg.data()), svg.size()}, {18, 18}, 2);
         return drawn ? drawn->withRenderingMode(uiui::ImageRenderingMode::AlwaysTemplate) : drawn;
     }();
     return image;

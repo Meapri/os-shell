@@ -274,8 +274,8 @@ using Rect = uiui::wayland::Rect;
 
 void controlLayouts() {
     const auto all = controlLayout({});
-    EQUAL(all.height, 514.0);
-    EQUAL(controlLayout({.media = false}).height, all.height - 94);
+    EQUAL(all.height, 392.0);
+    EQUAL(controlLayout({.media = false}).height, all.height - 76);
     // Every combination runs from top to bottom, and never past the sheet with everything
     for (unsigned bits = 0; bits < 64; ++bits) {
         const ControlParts parts{bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8), bool(bits & 16), bool(bits & 32)};
@@ -284,8 +284,8 @@ void controlLayouts() {
         CHECK(std::ranges::is_sorted(edges));
         CHECK(at.height <= all.height);
         // The last thing that is there is as far from the bottom as the first is from the top
-        const double last = parts.media ? at.position + 8 : parts.profiles ? at.profiles + 34
-                            : parts.volume ? at.volume + 32 : parts.brightness ? at.brightness + 32 : 0;
+        const double last = parts.media ? at.position + 6 : parts.profiles ? at.profiles + 28
+                            : parts.volume ? at.volume + 24 : parts.brightness ? at.brightness + 24 : 0;
         if (last > 0) EQUAL(at.height - last, kControlPad);
         else CHECK(at.height > at.quiet);
     }
@@ -293,8 +293,8 @@ void controlLayouts() {
 
 void startLayouts() {
     using enum StartSection;
-    EQUAL(startLeft(1280), 124); // the agent's panel begins at 752, a gap of 8 from there
-    EQUAL(startLeft(1000), 8);
+    EQUAL(startLeft(1280), 198); // the agent's panel begins at 734, a gap of 8 from there
+    EQUAL(startLeft(880), 8);
     // The approved sheet: twelve pins and two tasks
     const std::vector<StartGroup> groups{{Pinned, 12}, {Task, 2}};
     EQUAL(startHeight(groups, 900), kStartPageTop + 2 * kAppTileHeight + kStartSectionGap + kStartSectionTitle + 2 * kStartRow + kStartFoot);
@@ -398,7 +398,7 @@ void placement() {
         CHECK(on.x >= 8 && on.y >= 8 && on.x + on.width <= 1272 && on.y + on.height <= 792);
 
         // Toasts stay in their corner, and only leave it for a bar at the top or the right
-        const auto toasts = clearOfBar(panels::notifications({360, 380}), prefs);
+        const auto toasts = clearOfBar(panels::notifications({308, 380}), prefs);
         EQUAL(toasts.anchors, uint32_t(AnchorTop | AnchorRight));
         EQUAL(toasts.margins.top, c.autoHide && prefs.edge == "top" ? deep + 8 : 8);
         EQUAL(toasts.margins.right, c.autoHide && prefs.edge == "right" ? side + 8 : 8);
@@ -455,7 +455,7 @@ void lazyInitAndCaches(DesktopAppsService &apps) {
         launcher.close();
         control.close();
         session.close();
-        toasts.setRightInset(372);
+        toasts.setRightInset(320);
         toasts.setRightInset(0);
         toasts.setVisible(true);
 

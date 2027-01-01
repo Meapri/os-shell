@@ -26,9 +26,9 @@ using namespace uiui;
 using os_services::HyprWindow;
 using os_services::kUserWorkspaces;
 
-constexpr double kCardWidth = 1120, kCardHeight = 648, kCardRadius = 36, kAround = 64;
-constexpr double kPad = 32, kHeader = 48, kBelowHeader = 16;
-constexpr double kCaption = 32, kGutter = 24, kPicture = 12, kIcon = 18;
+constexpr double kCardWidth = 1024, kCardHeight = 592, kCardRadius = 30, kAround = 64;
+constexpr double kPad = 28, kHeader = 40, kBelowHeader = 14;
+constexpr double kCaption = 28, kGutter = 20, kPicture = 10, kIcon = 16;
 constexpr double kReach = 8; // of the pill beyond the window it lies under, and so of the scrolling area beyond the grid
 constexpr double kPreviewMaxWidth = 620, kPreviewMaxHeight = 476;
 
@@ -36,7 +36,7 @@ constexpr double kPreviewMaxWidth = 620, kPreviewMaxHeight = 476;
 std::shared_ptr<const Image> segmentPicture(const std::string &text, const TraitCollection &traits) {
     const auto shade = ui::color::ink().components(traits);
     const Color ink(shade.red, shade.green, shade.blue, shade.alpha);
-    const auto layout = StringLayout::create(AttributedString(text, {.font = Font::systemFont(14, FontWeight::Medium), .foregroundColor = ink, .paragraphStyle = {}}), traits);
+    const auto layout = StringLayout::create(AttributedString(text, {.font = Font::systemFont(12.5, FontWeight::Medium), .foregroundColor = ink, .paragraphStyle = {}}), traits);
     const auto image = layout ? layout->image({ui::snapUp(layout->size().width), ui::snapUp(layout->size().height)}, ui::displayScale()) : nullptr;
     return image ? image->withRenderingMode(ImageRenderingMode::AlwaysOriginal) : nullptr;
 }
@@ -151,8 +151,8 @@ struct Tile {
         ui::place(*emblem, {ui::snap((width - 64) / 2), ui::snap((height - 64) / 2), 64, 64});
         ui::place(*letter, {0, ui::snap((height - 32) / 2), width, 32});
 
-        // Name and place on one line, 20 high in the 32 below the picture
-        const double y = height + 10, from = app ? kIcon + 8 : 0;
+        // Name and place on one line, 18 high in the 28 below the picture
+        const double y = height + 9, from = app ? kIcon + 8 : 0;
         ui::place(*icon, {0, y + 1, kIcon, kIcon});
         ui::setText(*detail, state.empty() ? space : space.empty() ? state : space + " · " + state);
         const double least = std::min(120., ui::textWidth(*title)) + 12;
@@ -163,13 +163,13 @@ struct Tile {
             ui::setText(*detail, "");
         }
         const double note = ui::textWidth(*detail);
-        ui::place(*detail, {width - note, y, note, 20});
-        ui::place(*title, {from, y, std::max(1., width - from - (note > 0 ? note + 12 : 0)), 20});
+        ui::place(*detail, {width - note, y, note, 18});
+        ui::place(*title, {from, y, std::max(1., width - from - (note > 0 ? note + 12 : 0)), 18});
     }
 
     void choose(bool now) {
         chosen = now;
-        const auto font = Font::systemFont(14, now ? FontWeight::Semibold : FontWeight::Medium);
+        const auto font = Font::systemFont(12.5, now ? FontWeight::Semibold : FontWeight::Medium);
         if (!(title->font() == font)) {
             title->setFont(font);
         }
@@ -183,8 +183,8 @@ struct Tile {
     bool pictured = false, named = false, chosen = false;
     std::shared_ptr<Button> button = std::make_shared<Button>();
     std::shared_ptr<ImageView> picture = std::make_shared<ImageView>(), emblem = std::make_shared<ImageView>(), icon = std::make_shared<ImageView>();
-    std::shared_ptr<Label> title = ui::label("", 14, FontWeight::Medium, ui::color::ink(), TextAlignment::Left);
-    std::shared_ptr<Label> detail = ui::label("", 13, FontWeight::Medium, ui::color::ink(), TextAlignment::Right);
+    std::shared_ptr<Label> title = ui::label("", 12.5, FontWeight::Medium, ui::color::ink(), TextAlignment::Left);
+    std::shared_ptr<Label> detail = ui::label("", 11.5, FontWeight::Medium, ui::color::ink(), TextAlignment::Right);
     std::shared_ptr<Label> letter = ui::label("", 24, FontWeight::Semibold, ui::color::ink());
     std::shared_ptr<View> pill = ui::pill(kPicture + kReach), shade = ui::plate(kPicture, Color::clear());
     std::shared_ptr<TileDelegate> delegate = std::make_shared<TileDelegate>();
@@ -238,9 +238,9 @@ struct OverviewPanel::Impl {
         scroll->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Soft);
         sheet->addSubview(scroll);
 
-        heading = ui::label("열린 창", 24, FontWeight::Semibold, ui::color::ink(), TextAlignment::Left);
+        heading = ui::label("열린 창", 20, FontWeight::Semibold, ui::color::ink(), TextAlignment::Left);
         sheet->addSubview(heading);
-        count = ui::label("", 15, FontWeight::Medium, ui::color::ink(), TextAlignment::Left);
+        count = ui::label("", 13, FontWeight::Medium, ui::color::ink(), TextAlignment::Left);
         sheet->addSubview(count);
         scope = std::make_shared<SegmentedControl>();
         scope->setSegments({Segment{"전체", {}}, Segment{"현재", {}}});
@@ -252,7 +252,7 @@ struct OverviewPanel::Impl {
         sheet->addSubview(scope);
         inkSegments();
 
-        empty = ui::label("", 16, FontWeight::Semibold, ui::color::ink());
+        empty = ui::label("", 14, FontWeight::Semibold, ui::color::ink());
         sheet->addSubview(empty);
     }
 
@@ -450,14 +450,14 @@ struct OverviewPanel::Impl {
         ui::place(*sheet, {0, 0, w, h});
 
         const double title = ui::textWidth(*heading);
-        ui::place(*heading, {kPad, kPad + 8, title, 32});
+        ui::place(*heading, {kPad, kPad + 6, title, 28});
         // On the baseline of the heading: a label centers its line on whole pixels
         const auto baseline = [](const Label &label, double height) {
             return ui::snap((height - ui::snapUp(label.intrinsicContentSize().height)) / 2) + label.firstBaselineOffsetFromTop();
         };
-        ui::place(*count, {kPad + title + 12, ui::snap(kPad + 8 + baseline(*heading, 32) - baseline(*count, 22)), ui::textWidth(*count), 22});
-        constexpr double segments = 144;
-        ui::place(*scope, {w - kPad - segments, kPad + 8, segments, 32});
+        ui::place(*count, {kPad + title + 12, ui::snap(kPad + 6 + baseline(*heading, 28) - baseline(*count, 20)), ui::textWidth(*count), 20});
+        constexpr double segments = 128;
+        ui::place(*scope, {w - kPad - segments, kPad + 6, segments, 28});
 
         const double top = kPad + kHeader + kBelowHeader;
         const SizeD room{std::max(1., w - 2 * kPad), std::max(1., h - top - kPad)};

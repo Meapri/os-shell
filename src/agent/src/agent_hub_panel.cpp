@@ -19,14 +19,14 @@ using Style = ButtonConfiguration::Style;
 using os_services::AgentTask;
 
 namespace {
-constexpr int kWidest = 1100, kTallest = 680;
-constexpr double kRail = 224;  // of its writing; the chosen row's pill reaches 12 further
-constexpr double kColumn = 40; // from the list to what is beside it
-constexpr double kSpace = 372; // of an Agent Space's picture
-constexpr double kBetween = 32;
-constexpr double kPage = 70;   // where the columns begin below their titles
-constexpr double kWindowRow = 44;
-constexpr double kRound = 16;  // of the picture, as of a row
+constexpr int kWidest = 960, kTallest = 600;
+constexpr double kRail = 200;  // of its writing; the chosen row's pill reaches 12 further
+constexpr double kColumn = 34; // from the list to what is beside it
+constexpr double kSpace = 320; // of an Agent Space's picture
+constexpr double kBetween = 28;
+constexpr double kPage = 56;   // where the columns begin below their titles
+constexpr double kWindowRow = 36;
+constexpr double kRound = 13;  // of the picture, as of a row
 } // namespace
 
 struct AgentHubPanel::Impl final : PanelSurface {
@@ -103,30 +103,30 @@ struct AgentHubPanel::Impl final : PanelSurface {
     // ---- Building ----
 
     void build() override {
-        place(sheet, makeLabel(font(20, FontWeight::Semibold), ink::primary(), "작업"), {kPad, kTop + 4, 120, 26});
+        place(sheet, makeLabel(font(16, FontWeight::Semibold), ink::primary(), "작업"), {kPad, kTop + 3, 120, 21});
         ask_ = place(sheet, makeButton(Style::Gray, {}, "square.and.pencil", kControl, [this] { newQuestion(); }),
                      {kPad + kRail - kControl, kTop, kControl, kControl});
         rail = TaskRail::create(kRail + 2 * (12 + kBleed), [this](const auto &id) { choose(id); });
         sheet->addSubview(rail->view());
 
-        question = place(sheet, makeLabel(font(20, FontWeight::Semibold)));
+        question = place(sheet, makeLabel(font(16, FontWeight::Semibold)));
         question->setNumberOfLines(2);
-        about = place(sheet, makeLabel(font(13), ink::sub()));
+        about = place(sheet, makeLabel(font(11.5), ink::sub()));
         close = place(sheet, makeButton(Style::Gray, {}, "xmark", kControl, [this] { hide(); }));
         page = TranscriptView::create();
         sheet->addSubview(page->view());
         log = std::make_unique<ToolList>([this] { refresh(); });
         page->header()->addSubview(log->view());
-        copy = place(page->footer(), makeButton(Style::Gray, "복사", {}, kAction, [this] { copyAnswer(); }), {0, 0, 76, kAction});
+        copy = place(page->footer(), makeButton(Style::Gray, "복사", {}, kAction, [this] { copyAnswer(); }), {0, 0, 62, kAction});
         page->footer()->addSubview(spinner);
         spinner->setFrame({0, (kAction - 20) / 2, 20, 20});
-        status = place(page->footer(), makeLabel(font(13), ink::sub()));
+        status = place(page->footer(), makeLabel(font(11.5), ink::sub()));
         buildSpace();
     }
 
     void buildSpace() {
         spaceView = place(sheet, std::make_shared<View>());
-        spaceName = place(spaceView, makeLabel(font(20, FontWeight::Semibold)));
+        spaceName = place(spaceView, makeLabel(font(16, FontWeight::Semibold)));
         pages = place(spaceView, std::make_shared<PageControl>());
         pages->setBackgroundStyle(PageControlBackgroundStyle::Minimal);
         pages->setHidesForSinglePage(true);
@@ -138,7 +138,7 @@ struct AgentHubPanel::Impl final : PanelSurface {
             space = spaces[index];
             updateSpace();
         }, ControlEvent::ValueChanged);
-        previewStatus = place(spaceView, makeLabel(font(13), ink::sub()));
+        previewStatus = place(spaceView, makeLabel(font(11.5), ink::sub()));
         image = place(spaceView, std::make_shared<ImageView>());
         image->setContentGravity(ipr::ContentGravity::ResizeAspect);
         image->layer()->setCornerRadius(kRound);
@@ -182,12 +182,12 @@ struct AgentHubPanel::Impl final : PanelSurface {
         for (const auto &[address, caption] : windows) {
             const auto row = place(windowList, std::make_shared<View>(),
                                    {kBleed, kWindowRow * double(windowRows.size()), kSpace, kWindowRow});
-            const auto icon = place(row, makeIcon("macwindow", 16));
+            const auto icon = place(row, makeIcon("macwindow", 14));
             placeIcon(icon, {0, 0, 20, kWindowRow});
-            place(row, makeLabel(font(15), ink::primary(), caption), {32, 12, kSpace - 32 - 84 - 12, 20});
-            place(row, makeButton(Style::Gray, "가져오기", {}, 32, [this, id = address] {
+            place(row, makeLabel(font(12.5), ink::primary(), caption), {28, 9, kSpace - 28 - 72 - 12, 18});
+            place(row, makeButton(Style::Gray, "가져오기", {}, 28, [this, id = address] {
                 if (hypr && hypr->bringToCurrentSpace(id)) hide();
-            }), {kSpace - 84, 6, 84, 32});
+            }), {kSpace - 72, 4, 72, 28});
             windowRows.push_back(row);
         }
         windowList->setContentSize({kSpace + 2 * kBleed, kWindowRow * double(windows.size())});
@@ -198,17 +198,17 @@ struct AgentHubPanel::Impl final : PanelSurface {
     // The picture, the windows that are in it, and the way there.
     void layoutSpace() {
         spaceView->setFrame({kPad + kRail + kColumn, 0, kSpace, maxHeight});
-        spaceName->setFrame({0, kTop + 4, 200, 26});
+        spaceName->setFrame({0, kTop + 3, 180, 21});
         const auto dots = pages->sizeForNumberOfPages(int(spaces.size()));
         pages->setFrame({kSpace - dots.width, kTop + (kControl - dots.height) / 2, dots.width, dots.height});
-        const double tall = std::min(std::round(kSpace / aspect), maxHeight - kPage - 200);
+        const double tall = std::min(std::round(kSpace / aspect), maxHeight - kPage - 170);
         image->setFrame({0, kPage, std::min(kSpace, std::round(tall * aspect)), tall});
-        previewStatus->setFrame({0, kPage, kSpace, 17});
-        const double y = kPage + tall + 12;
-        const double room = maxHeight - y - 12 - kAction - kPad;
+        previewStatus->setFrame({0, kPage, kSpace, 16});
+        const double y = kPage + tall + 10;
+        const double room = maxHeight - y - 10 - kAction - kPad;
         const double rows = std::min(kWindowRow * double(windows.size()), std::max(kWindowRow, room));
         windowList->setFrame({-kBleed, y, kSpace + 2 * kBleed, rows});
-        jump->setFrame({0, y + rows + 12, 144, kAction});
+        jump->setFrame({0, y + rows + 10, 122, kAction});
     }
 
     // ---- Tasks ----
@@ -268,17 +268,17 @@ struct AgentHubPanel::Impl final : PanelSurface {
         close->setFrame({width - kPad - kControl, kTop, kControl, kControl});
         setHint(current ? "이어서 질문하세요" : "질문을 입력하세요");
         question->setText(current ? oneLine(current->prompt) : "아직 진행한 작업이 없습니다");
-        const double title = std::max(26., heightOf(question, wide - kControl - 16));
-        question->setFrame({x, kTop + 4, wide - kControl - 16, title});
+        const double title = std::max(21., heightOf(question, wide - kControl - 14));
+        question->setFrame({x, kTop + 3, wide - kControl - 14, title});
         about->setText(current ? taskDetail(*current, wallClockMs()) : "");
-        about->setFrame({x, kTop + 7 + title, wide - kControl - 16, 17});
+        about->setFrame({x, kTop + 5 + title, wide - kControl - 14, 16});
 
         const double composer = maxHeight - kPad - kComposer;
         placeComposer(x, composer, wide);
         const bool copies = current && !running && !answerText(*current).empty();
         const auto message = !notice.empty() ? copied() && copies ? "" : notice
                              : online() ? "" : "에이전트에 연결하고 있습니다";
-        const double extra = placeNotice(message, x, composer - 12, wide);
+        const double extra = placeNotice(message, x, composer - 10, wide);
 
         page->view()->setHidden(!current);
         setBusy(spinner, running && visible());
@@ -287,16 +287,16 @@ struct AgentHubPanel::Impl final : PanelSurface {
         setTitle(copy, copied() ? "복사됨" : "복사");
         status->setHidden(!running);
         if (running) status->setText(progress(*current, wallClockMs()));
-        status->setFrame({30, (kAction - 17) / 2, wide - 30, 17});
+        status->setFrame({28, (kAction - 16) / 2, wide - 28, 16});
 
         std::string text = answerText(*current);
         if (!current->error.empty()) text += (text.empty() ? "" : "\n\n") + current->error;
         if (text.empty() && !running)
             text = current->status == "cancelled" ? "작업을 멈췄습니다." : "응답이 비어 있습니다.";
-        const double tools = log->present(*current, std::min(wide, 620.));
+        const double tools = log->present(*current, std::min(wide, 540.));
         log->view()->setFrame({0, 0, wide, tools});
-        const double top = kTop + 7 + title + 17 + 6;
-        page->present(taskId, text, {x, top, wide, composer - 12 - extra - top},
+        const double top = kTop + 5 + title + 16 + 5;
+        page->present(taskId, text, {x, top, wide, composer - 10 - extra - top},
                       {.header = tools, .footer = running || copies ? kAction : 0});
         page->footer()->setHidden(!running && !copies);
     }

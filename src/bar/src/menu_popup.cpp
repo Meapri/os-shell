@@ -12,10 +12,10 @@ using namespace uiui;
 using os_services::MenuItem;
 
 namespace {
-constexpr double kPad = 6, kRadius = 22; // of the glass, and from it to the rows
-constexpr double kIconCenter = 22, kTextLead = 42, kLead = 16; // in a row
-constexpr double kSymbol = 15;
-constexpr double kMinWidth = 216, kMaxWidth = 328;
+constexpr double kPad = 6, kRadius = 18; // of the glass, and from it to the rows
+constexpr double kIconCenter = 19, kTextLead = 36, kLead = 12; // in a row
+constexpr double kSymbol = 13;
+constexpr double kMinWidth = 184, kMaxWidth = 296;
 constexpr double kRise = .14, kFall = .11, kTravel = 4;
 
 MenuItem *findItem(MenuItem &item, int id) {
@@ -135,14 +135,14 @@ void MenuPopup::rebuild(bool preserve) {
     std::vector<std::shared_ptr<const Image>> icons;
     bool pictured = false;
     double widest = 0;
-    const auto measure = ui::label("", 15, FontWeight::Semibold, ui::color::ink());
+    const auto measure = ui::label("", 12.5, FontWeight::Semibold, ui::color::ink());
     for (const auto &row : rows_) {
         const bool item = row.kind != MenuRow::Kind::Separator;
         icons.push_back(item ? rowIcon(row) : nullptr);
         pictured |= bool(icons.back());
         if (!item) continue;
         ui::setText(*measure, row.label);
-        widest = std::max(widest, ui::textWidth(*measure) + (row.submenu || row.checked ? 28 : 0));
+        widest = std::max(widest, ui::textWidth(*measure) + (row.submenu || row.checked ? 24 : 0));
     }
     const double lead = pictured ? kTextLead : kLead;
 
@@ -187,7 +187,7 @@ void MenuPopup::rebuild(bool preserve) {
         y += box.height;
         if (row.kind == MenuRow::Kind::Separator) {
             const auto line = ui::plate(0, ui::color::hairline());
-            line->setFrame({kPad + 12, ui::snap(box.y + (box.height - 1) / 2), inner - 24, 1});
+            line->setFrame({kPad + kLead, ui::snap(box.y + (box.height - 1) / 2), inner - 2 * kLead, 1});
             list_->addSubview(line);
             continue;
         }
@@ -204,13 +204,13 @@ void MenuPopup::rebuild(bool preserve) {
             button->add(picture);
         }
         const bool strong = row.checked || row.kind == MenuRow::Kind::Back, tail = row.submenu || row.checked;
-        const auto label = ui::label(row.label, 15, strong ? FontWeight::Semibold : FontWeight::Medium, color, TextAlignment::Left);
-        label->setFrame({lead, 0, inner - lead - kLead - (tail ? 28 : 0), box.height});
+        const auto label = ui::label(row.label, 12.5, strong ? FontWeight::Semibold : FontWeight::Medium, color, TextAlignment::Left);
+        label->setFrame({lead, 0, inner - lead - kLead - (tail ? 24 : 0), box.height});
         button->add(label);
         if (tail) {
-            const auto mark = ui::IconView::create(row.submenu ? "chevron.right" : "checkmark", row.submenu ? 12 : 14, ImageSymbolWeight::Semibold);
+            const auto mark = ui::IconView::create(row.submenu ? "chevron.right" : "checkmark", row.submenu ? 10 : 12, ImageSymbolWeight::Semibold);
             mark->setTint(color);
-            mark->setFrame({inner - 28, 0, 16, box.height});
+            mark->setFrame({inner - 24, 0, 14, box.height});
             button->add(mark);
         }
         button->onHover = [this, revision, index](bool inside) {

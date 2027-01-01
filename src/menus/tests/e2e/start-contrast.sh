@@ -6,14 +6,14 @@ for look in dark light; do
     say d "open start"; up start; shot contrast-start-$look 0
     enough "$look: the heading" $P $(at gap)
     enough "the button beside it" $P $(by -28 0 $(at turn))
-    enough "names of apps" $P $(by 40 46 $(at pin 1))
+    enough "names of apps" $P $(by 34 38 $(at pin 1))
     enough "the placeholder" $S $(at field)
-    enough "a round button" $P $(by 15 10 $(at start-settings))
+    enough "a round button" $P $(by 11 6 $(at start-settings))
     typed start fi; shot contrast-search-$look 0
     enough "what was typed" $P $(at field)
     enough "the selected result and its detail" $S $(by 180 0 $(at result))
     enough "another result and its detail" $S $(by 180 0 $(at result 1))
-    enough "an action" $P $(by -52 0 $(at action))
+    enough "an action" $P $(by -46 0 $(at action))
     say d "close start" .5; kill $page; sleep .4
 done
 bye

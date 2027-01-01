@@ -50,18 +50,18 @@ std::vector<Entry> launcherResults(
 
 // ---- Start menu ----
 
-// One sheet, 620 wide: a heading with one button, a page of apps and of what the agent does, and at the foot, right
+// One sheet, 528 wide: a heading with one button, a page of apps and of what the agent does, and at the foot, right
 // above the bar the pointer came from, the field and three round buttons.
 inline constexpr size_t kStartColumns = 6, kStartResults = 5;
-inline constexpr double kStartWidth = 620, kStartPad = 28, kStartHeight = 500;
-inline constexpr double kStartPageTop = 72;              // where the first line of apps begins
-inline constexpr double kStartField = 44;                // and the buttons beside it
-inline constexpr double kStartFoot = kStartPad + kStartField + 25; // what the page leaves free below it
-inline constexpr double kAppTile = (kStartWidth - 2 * kStartPad) / double(kStartColumns), kAppTileHeight = 94;
-inline constexpr double kStartRow = 52, kStartSectionTitle = 25, kStartSectionGap = 14;
+inline constexpr double kStartWidth = 528, kStartPad = 24, kStartHeight = 412;
+inline constexpr double kStartPageTop = 60;              // where the first line of apps begins
+inline constexpr double kStartField = 34;                // and the buttons beside it
+inline constexpr double kStartFoot = kStartPad + kStartField + 20; // what the page leaves free below it
+inline constexpr double kAppTile = (kStartWidth - 2 * kStartPad) / double(kStartColumns), kAppTileHeight = 80;
+inline constexpr double kStartRow = 40, kStartSectionTitle = 22, kStartSectionGap = 12;
 
-// From the left end of a screen this wide to the sheet: 124 on 1280, and never nearer than 8
-constexpr int32_t startLeft(int32_t screen) { return screen / 2 - 516 > 8 ? screen / 2 - 516 : 8; }
+// From the left end of a screen this wide to the sheet: 198 on 1280, and never nearer than 8
+constexpr int32_t startLeft(int32_t screen) { return screen / 2 - 442 > 8 ? screen / 2 - 442 : 8; }
 
 enum class StartSection { Pinned, All, Task, Found, Agent };
 constexpr size_t columnsOf(StartSection section) {
@@ -122,8 +122,8 @@ std::vector<PowerProfile> powerProfiles(const os_services::PowerProfileState &pr
 // From `pactl -f json list sinks` and `pactl get-default-sink`
 std::vector<DetailRow> audioRows(std::string_view sinksJson, std::string_view defaultSink);
 
-// One sheet, 360 wide. What the machine has nothing to say on gives its room back.
-inline constexpr double kControlWidth = 360, kControlPad = 24;
+// One sheet, 312 wide. What the machine has nothing to say on gives its room back.
+inline constexpr double kControlWidth = 312, kControlPad = 14;
 struct ControlParts {
     bool battery = true, notices = true, brightness = true, volume = true, profiles = true, media = true;
 };

@@ -12,6 +12,8 @@
 #include <vector>
 
 namespace settings {
+inline constexpr double kIconColumn = 27, kIconGap = 7; // of a row, before its words
+
 // What stands on a card. Text is the cell's; a control lives in a box at its end, which the page fills in and which
 // outlives every update, so nothing that is being touched is ever replaced.
 struct Row {

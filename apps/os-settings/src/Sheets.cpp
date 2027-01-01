@@ -9,7 +9,7 @@ namespace settings {
 namespace {
 using Phase = LumenIdScan::Phase;
 using Kind = LumenIdScan::Kind;
-constexpr double kRadius = 28, kEdge = 24, kHeader = 56;
+constexpr double kRadius = 24, kEdge = 20, kHeader = 48;
 
 // One copy of the camera's grey, mirrored once, since the camera does not. Never cached, never on a disk.
 class InfraredFrame final : public ipr::ImageSource {
@@ -60,7 +60,7 @@ void Sheet::viewDidLoad() {
     view()->addSubview(ground_);
 }
 
-Node Sheet::header(const std::string &title, const std::string &closeName, Action close, bool dark) {
+Node Sheet::ground(bool dark) {
     const auto bounds = view()->bounds();
     form_.begin(Theme(dark));
     // Opaque like the window: its canvas in Standard, the lighter grey of a card in the dark
@@ -72,8 +72,14 @@ Node Sheet::header(const std::string &title, const std::string &closeName, Actio
     for (auto up = view()->superview(); up; up = up->superview())
         for (const auto &part : up->subviews())
             if (part->layer()->name() == "SheetGlassGroup") part->setAlpha(0);
-    form_.text(ground_, {kEdge, 17}, bounds.size.width - 2 * kEdge - 48, title, type::sheet, form_.colors.ink);
-    form_.grey(ground_, {bounds.size.width - 14 - 32, 14, 32, 32}, closeName, "", std::move(close), symbol("xmark", 13));
+    return ground_;
+}
+
+Node Sheet::header(const std::string &title, const std::string &closeName, Action close, bool dark) {
+    ground(dark);
+    const auto bounds = view()->bounds();
+    form_.text(ground_, {kEdge, 13}, bounds.size.width - 2 * kEdge - 40, title, type::sheet, form_.colors.ink);
+    form_.grey(ground_, {bounds.size.width - 10 - 28, 10, 28, 28}, closeName, "", std::move(close), symbol("xmark", 11.5));
     return ground_;
 }
 
@@ -132,25 +138,25 @@ void LumenIdStudio::viewWillLayoutSubviews() {
     const Node body = header(enroll ? "얼굴 등록" : "인식 테스트", "lumen/닫기", close_, model_.dark());
     const auto &t = form_.colors;
 
-    // Title 56, words and actions 112, the gap between 24: what is left is the picture's, in its own proportions
-    const double side = std::floor(std::min({w - 2 * kEdge, 448., 316., h - 192}));
+    // Title 48, words and actions 96, the gap between 20: what is left is the picture's, in its own proportions
+    const double side = std::floor(std::min({w - 2 * kEdge, 448., 280., h - 164}));
     const auto stage = form_.place(body, {(w - side) / 2, kHeader, side, side});
     stage->setUserInteractionEnabled(false);
-    round(stage, 16);
+    round(stage, 14);
     stage->setClipsToBounds(true);
     stage->setBackgroundColor(t.fill);
     const bool pictured = live && !scan.preview.empty();
     if (live) form_.busy(stage, {side / 2, side / 2}, !pictured, true);
-    else form_.icon(stage, {side / 2 - 32, side / 2 - 32}, symbol(done ? "checkmark.circle" : "exclamationmark.circle", 56),
-                    t.ink, 64);
+    else form_.icon(stage, {side / 2 - 28, side / 2 - 28}, symbol(done ? "checkmark.circle" : "exclamationmark.circle", 48),
+                    t.ink, 56);
     photo_ = form_.place<uiui::ImageView>(stage, {0, 0, side, side});
     photo_->setContentGravity(ipr::ContentGravity::Resize);
     frame_ = form_.place<uiui::ImageView>(photo_, frame_ ? frameOf(*frame_) : ipr::Rect{});
     frame_->setContentGravity(ipr::ContentGravity::Resize);
     frame_->setImage(brackets());
 
-    const double top = kHeader + side + kEdge, action = 96;
-    const double column = w - 2 * kEdge - action - 20;
+    const double top = kHeader + side + kEdge, action = 84;
+    const double column = w - 2 * kEdge - action - 18;
     std::string message = scan.message.empty() ? "카메라를 준비하고 있어요" : scan.message, detail = scan.detail;
     if (detail.empty() && live)
         detail = scan.phase == Phase::Authorizing ? "암호를 입력하면 카메라를 켜요" :
@@ -159,14 +165,14 @@ void LumenIdStudio::viewWillLayoutSubviews() {
                  scan.good ? "그대로 잠시만 있어 주세요" : "카메라와의 거리를 조금 바꿔 주세요";
     double y = top + form_.paragraph(body, {kEdge, top}, column, message, type::name, t.ink) + 2;
     y += form_.paragraph(body, {kEdge, y}, column, detail, type::label, t.sub);
-    if (enroll && (live || done) && scan.total > 0 && y + 26 <= h - kEdge + 4) {
+    if (enroll && (live || done) && scan.total > 0 && y + type::meta.line <= h - kEdge) {
         const int step = std::clamp(scan.step, 0, scan.total);
         const auto count = std::to_string(step) + " / " + std::to_string(scan.total);
         const double line = h - kEdge - type::meta.line;
-        form_.progress(body, {kEdge, line + 7, column - 52, 4}, double(step) / scan.total);
+        form_.progress(body, {kEdge, line + 6, column - 52, 4}, double(step) / scan.total);
         form_.text(body, {kEdge + column - 40, line}, 40, count, type::meta, t.sub, TextAlignment::Right);
     }
-    const ipr::Rect button{w - kEdge - action, h - kEdge - 44, action, 44};
+    const ipr::Rect button{w - kEdge - action, h - kEdge - 34, action, 34};
     if (failed) form_.filled(body, button, "lumen/다시 시도", "다시 시도", retry_);
     else if (done) form_.filled(body, button, "lumen/완료", "완료", close_);
     else form_.grey(body, button, "lumen/취소", "취소", close_);
@@ -197,7 +203,7 @@ void BrightnessSheet::viewWillLayoutSubviews() {
     const double w = view()->bounds().size.width, h = view()->bounds().size.height;
     if (w < 300 || h < 260) return;
     const Node body = header("화면 밝기", "밝기/닫기", close_, model_.dark());
-    auto wheel = form_.place<uiui::PickerView>(body, {(w - 320) / 2, kHeader, 320, 216});
+    auto wheel = form_.place<uiui::PickerView>(body, {(w - 280) / 2, kHeader, 280, 180});
     if (!percent_->placed) {
         percent_->placed = true;
         wheel->setDataSource(percent_);
@@ -205,9 +211,39 @@ void BrightnessSheet::viewWillLayoutSubviews() {
         wheel->selectRow(percent_->chosen, 0);
     }
     // The wheel may pass a hundred values on its way. The screen takes the one it is left at.
-    form_.filled(body, {kEdge, h - kEdge - 44, w - 2 * kEdge, 44}, "밝기/적용", "적용", [this] {
+    form_.filled(body, {kEdge, h - kEdge - 34, w - 2 * kEdge, 34}, "밝기/적용", "적용", [this] {
         model_.setBrightness(percent_->chosen / 100.);
         close_();
+    });
+    form_.finish();
+}
+
+// ---- Question ----
+
+namespace {
+constexpr double kQuestionWidth = 320, kAnswer = 34, kBetween = 8;
+constexpr double kWords = kQuestionWidth - 2 * kEdge;
+} // namespace
+
+QuestionSheet::QuestionSheet(Model &model, std::string question, std::string verb, Action apply, Action close)
+    : model_(model), question_(std::move(question)), verb_(std::move(verb)), apply_(std::move(apply)),
+      close_(std::move(close)) {}
+
+ipr::Size QuestionSheet::size() const {
+    return {kQuestionWidth, kEdge + Form::heightOf(kWords, question_, type::control) + 18 + kAnswer + kEdge};
+}
+
+void QuestionSheet::viewWillLayoutSubviews() {
+    const double w = view()->bounds().size.width, h = view()->bounds().size.height;
+    if (w < kQuestionWidth || h < kEdge + kAnswer + kEdge) return;
+    const Node body = ground(model_.dark());
+    form_.paragraph(body, {kEdge, kEdge}, kWords, question_, type::control, form_.colors.ink);
+    const double wide = (w - 2 * kEdge - kBetween) / 2, top = h - kEdge - kAnswer;
+    form_.grey(body, {kEdge, top, wide, kAnswer}, "물음/취소", "취소", close_);
+    form_.grey(body, {w - kEdge - wide, top, wide, kAnswer}, "물음/" + verb_, verb_, [this] {
+        const auto apply = apply_; // closing may let go of this sheet
+        close_();
+        apply();
     });
     form_.finish();
 }

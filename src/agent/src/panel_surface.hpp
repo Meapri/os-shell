@@ -21,8 +21,8 @@ class PanelSurface {
     uint64_t presents() const;
 
     static constexpr int kEdge = 8;        // to the edges of the screen, and to the bar
-    static constexpr int kAboveBar = 64;   // the bar with that space above and below it
-    static constexpr double kRadius = 32;
+    static constexpr int kAboveBar = 56;   // the bar with that space above and below it
+    static constexpr double kRadius = 26;
 
     protected:
     explicit PanelSurface(ShellContext &context);

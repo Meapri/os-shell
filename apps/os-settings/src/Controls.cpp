@@ -1,4 +1,5 @@
 #include "Controls.h"
+#include "os_shell/compact.hpp"
 #include "UiUi/Gestures/TapGestureRecognizer/TapGestureRecognizer.h"
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
@@ -7,6 +8,7 @@
 #include <iostream>
 
 namespace settings {
+using namespace os_shell;
 namespace {
 using namespace uiui;
 
@@ -41,7 +43,7 @@ class TrackTap final : public TapGestureRecognizer {
 
 // A white knob is lost on a white card without a shadow of its own. The SDK sets its fainter one again whenever a
 // color changes, so this follows every layout.
-class ShadedSlider final : public Slider {
+class ShadedSlider final : public CompactSlider {
     protected:
     void layoutSubviews() override {
         Slider::layoutSubviews();
@@ -286,22 +288,31 @@ std::shared_ptr<Label> Form::text(const Node &parent, ipr::Point at, double widt
     return label;
 }
 
-double Form::paragraph(const Node &parent, ipr::Point at, double width, const std::string &value, const Type &type,
-                       Color color) {
-    auto label = place<Label>(parent, {at.x, at.y, width, type.line});
-    label->setUserInteractionEnabled(false);
-    label->setShouldAdaptToMaterials(false);
-    label->setNumberOfLines(0);
+// Sets `value` in lines of this width. Returns how tall they are.
+static double wrap(Label &label, double width, const std::string &value, const Type &type, Color color) {
+    label.setNumberOfLines(0);
     TextAttributes attributes;
     attributes.font = font(type);
     attributes.foregroundColor = color;
     ParagraphStyle style;
     style.minimumLineHeight = style.maximumLineHeight = type.line;
     attributes.paragraphStyle = style;
-    label->setAttributedText(AttributedString(value, attributes));
-    const double lines = std::max(1., std::round(label->sizeThatFits({width, 0}).height / type.line));
-    label->setFrame({at.x, at.y, width, lines * type.line});
-    return lines * type.line;
+    label.setAttributedText(AttributedString(value, attributes));
+    return std::max(1., std::round(label.sizeThatFits({width, 0}).height / type.line)) * type.line;
+}
+
+double Form::heightOf(double width, const std::string &value, const Type &type) {
+    return wrap(*std::make_shared<Label>(), width, value, type, {});
+}
+
+double Form::paragraph(const Node &parent, ipr::Point at, double width, const std::string &value, const Type &type,
+                       Color color) {
+    auto label = place<Label>(parent, {at.x, at.y, width, type.line});
+    label->setUserInteractionEnabled(false);
+    label->setShouldAdaptToMaterials(false);
+    const double height = wrap(*label, width, value, type, color);
+    label->setFrame({at.x, at.y, width, height});
+    return height;
 }
 
 std::shared_ptr<ImageView> Form::icon(const Node &parent, ipr::Point at, const Picture &picture, Color tint,
@@ -332,8 +343,8 @@ std::shared_ptr<PressButton> Form::press(const Node &parent, ipr::Rect frame, st
 
 std::shared_ptr<PressButton> Form::button(const Node &parent, double right, double centerY, std::string name,
                                           const std::string &title, Action action, bool plain) {
-    const double w = textWidth(title, type::strong) + 28;
-    return press(parent, {right - w, centerY - 15, w, 30}, std::move(name), title, type::strong, std::move(action), {},
+    const double w = textWidth(title, type::strong) + 24;
+    return press(parent, {right - w, centerY - 14, w, 28}, std::move(name), title, type::strong, std::move(action), {},
                  colors.ink, plain ? colors.none() : colors.fill, plain ? colors.fill : colors.hover, colors.press);
 }
 
@@ -353,7 +364,7 @@ std::shared_ptr<PressButton> Form::filled(const Node &parent, ipr::Rect frame, s
 
 void Form::toggle(const Node &parent, double right, double centerY, const std::string &name, bool on,
                   std::function<void(bool)> change, bool enabled) {
-    auto control = place<Switch>(parent, {right - 63, centerY - 14, 63, 28});
+    auto control = place<CompactSwitch>(parent, CompactSwitch::frame(right, centerY));
     control->setOnTintColor(colors.on);
     control->layoutIfNeeded();
     paintOff(control);
@@ -413,8 +424,8 @@ void Form::slider(const Node &parent, ipr::Rect frame, const std::string &name, 
     slider->setMaximumTrackTintColor(colors.rest);
     slider->setTintColor(colors.ink); // of the two symbols
     if (low && !slider->minimumValueImage()) {
-        slider->setMinimumValueImage(symbol(low, 17));
-        slider->setMaximumValueImage(symbol(high, 17));
+        slider->setMinimumValueImage(symbol(low, 14 / kCompact));
+        slider->setMaximumValueImage(symbol(high, 14 / kCompact));
     }
     slider->setContinuous(continuous);
     if (!slider->isTracking() && std::abs(slider->value() - fraction) > .0001)

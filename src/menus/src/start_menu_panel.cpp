@@ -30,11 +30,11 @@ using namespace menus;
 using namespace uiui;
 using Section = StartSection;
 
-constexpr double kMost = 640;       // of the sheet, on a screen that has the room
+constexpr double kMost = 540;       // of the sheet, on a screen that has the room
 constexpr double kInner = kStartWidth - 2 * kStartPad;
 constexpr double kPageRoom = 6;     // the page passes this far below the heading
-constexpr double kSearchTop = 24;   // results need no heading
-constexpr double kTileIcon = 46, kRowIcon = 32, kWordHeight = 32;
+constexpr double kSearchTop = 20;   // results need no heading
+constexpr double kTileIcon = 36, kRowIcon = 26, kWordHeight = 28;
 constexpr double kEnter = .16, kLeave = .11, kRise = 6;
 
 // ---- The page ----
@@ -71,19 +71,19 @@ private:
         if (icon_->superview()) return;
         auto &content = *contentView();
         const double middle = std::round(kAppTile / 2);
-        put(content, icon_, {middle - kTileIcon / 2, 7, kTileIcon, kTileIcon});
+        put(content, icon_, {middle - kTileIcon / 2, 6, kTileIcon, kTileIcon});
         icon_->setUserInteractionEnabled(false);
         icon_->setContentGravity(ipr::ContentGravity::ResizeAspect);
         put(content, letter_, menus::frameOf(*icon_));
-        put(content, name_, {2, 67, kAppTile - 4, 17});
-        more_ = put(content, PanelButton::round("ellipsis", 24, 12, [this] { if (onMore) onMore(); }), {kAppTile - 25, 0, 24, 24});
+        put(content, name_, {2, 53, kAppTile - 4, 15});
+        more_ = put(content, PanelButton::round("ellipsis", 22, 11, [this] { if (onMore) onMore(); }), {kAppTile - 23, 0, 22, 22});
         more_->setHidden(true);
         setBackgroundConfiguration(BackgroundConfiguration::clear());
     }
 
     std::shared_ptr<ImageView> icon_ = std::make_shared<ImageView>();
-    std::shared_ptr<Label> letter_ = makeLabel(24, FontWeight::Semibold, tone::ink(), TextAlignment::Center),
-                           name_ = makeLabel(13, FontWeight::Medium, tone::ink(), TextAlignment::Center);
+    std::shared_ptr<Label> letter_ = makeLabel(19, FontWeight::Semibold, tone::ink(), TextAlignment::Center),
+                           name_ = makeLabel(11.5, FontWeight::Medium, tone::ink(), TextAlignment::Center);
     std::shared_ptr<PanelButton> more_;
 };
 
@@ -103,17 +103,17 @@ public:
         const bool running = task && item.entry.running;
         mark_->setHidden(app || sentence || running);
         mark_->show(task ? "checkmark.circle.fill" : "message");
-        mark_->setFrame(task ? ipr::Rect{4, 17, 20, 20} : ipr::Rect{8, 10, kRowIcon, kRowIcon});
+        mark_->setFrame(task ? ipr::Rect{3, 10, 20, 20} : ipr::Rect{6, 7, kRowIcon, kRowIcon});
         if (running != spinner_->isAnimating()) running ? spinner_->startAnimating() : spinner_->stopAnimating();
         open_->setHidden(!task);
         open_->setTitle(std::string(running ? "보기" : "열기"));
-        const double x = sentence ? 16 : task ? 40 : 52, width = kInner - x - (task ? 76 : app ? 44 : 8);
+        const double x = sentence ? 14 : task ? 32 : 42, width = kInner - x - (task ? 64 : app ? 38 : 8);
         const bool detailed = !item.entry.detail.empty() && item.section != Section::Agent;
         title_->setText(item.entry.title);
-        title_->setFrame({x, detailed ? (task ? 7. : 6.) : 16., width, 20});
+        title_->setFrame({x, detailed ? 4. : 12., width, 17});
         detail_->setHidden(!detailed);
         detail_->setText(item.entry.detail);
-        detail_->setFrame({x, task ? 28. : 27., width, 17});
+        detail_->setFrame({x, 21, width, 15});
     }
     void setMore(bool shown) { more_->setHidden(!shown); }
 
@@ -121,41 +121,41 @@ private:
     void prepare() {
         if (icon_->superview()) return;
         auto &content = *contentView();
-        put(content, icon_, {8, 10, kRowIcon, kRowIcon});
+        put(content, icon_, {6, 7, kRowIcon, kRowIcon});
         icon_->setUserInteractionEnabled(false);
         icon_->setContentGravity(ipr::ContentGravity::ResizeAspect);
         put(content, letter_, menus::frameOf(*icon_));
         content.addSubview(mark_);
-        put(content, spinner_, {4, 17, 20, 20});
+        put(content, spinner_, {3, 10, 20, 20});
         spinner_->setColor(tone::ink());
         spinner_->setHidesWhenStopped(true);
         spinner_->stopAnimating();
         content.addSubview(title_);
         content.addSubview(detail_);
-        open_ = put(content, PanelButton::create({.title = "보기", .symbol = {}}, [this] { if (onOpen) onOpen(); }), {kInner - 60, 10, 60, 32});
-        more_ = put(content, PanelButton::round("ellipsis", 32, 15, [this] { if (onMore) onMore(); }, PanelButton::Look::Plain),
-                    {kInner - 42, 10, 32, 32});
+        open_ = put(content, PanelButton::create({.title = "보기", .symbol = {}}, [this] { if (onOpen) onOpen(); }), {kInner - 52, 6, 52, 28});
+        more_ = put(content, PanelButton::round("ellipsis", 28, 13, [this] { if (onMore) onMore(); }, PanelButton::Look::Plain),
+                    {kInner - 36, 6, 28, 28});
         more_->setHidden(true);
         setBackgroundConfiguration(BackgroundConfiguration::clear());
     }
 
     std::shared_ptr<ImageView> icon_ = std::make_shared<ImageView>();
-    std::shared_ptr<SymbolView> mark_ = SymbolView::create({}, 18);
+    std::shared_ptr<SymbolView> mark_ = SymbolView::create({}, 15);
     std::shared_ptr<ActivityIndicatorView> spinner_ = std::make_shared<ActivityIndicatorView>(ActivityIndicatorViewStyle::Medium);
-    std::shared_ptr<Label> letter_ = makeLabel(16, FontWeight::Semibold, tone::ink(), TextAlignment::Center),
-                           title_ = makeLabel(15, FontWeight::Medium), detail_ = makeLabel(13, FontWeight::Medium, tone::sub());
+    std::shared_ptr<Label> letter_ = makeLabel(13, FontWeight::Semibold, tone::ink(), TextAlignment::Center),
+                           title_ = makeLabel(12.5, FontWeight::Medium), detail_ = makeLabel(11, FontWeight::Medium, tone::sub());
     std::shared_ptr<PanelButton> open_, more_;
 };
 
 class Heading final : public CollectionReusableView {
 public:
     void set(const std::string &text) {
-        if (!title_->superview()) put(*this, title_, {0, 0, 300, 20});
+        if (!title_->superview()) put(*this, title_, {0, 0, 300, 17});
         title_->setText(text);
     }
 
 private:
-    std::shared_ptr<Label> title_ = makeLabel(15, FontWeight::Semibold);
+    std::shared_ptr<Label> title_ = makeLabel(12.5, FontWeight::Semibold);
 };
 
 // One collection view that scrolls. Entries keep ids, never borrowed DesktopApp pointers, which the service invalidates
@@ -291,7 +291,7 @@ public:
         if (!shown) return;
         auto frame = rect(*chosen);
         frame.origin.y -= grid->contentOffset().y;
-        if (columnsOf(items[*chosen].section) > 1) frame = {frame.origin.x + frame.size.width / 2 - 33, frame.origin.y - 3, 66, 66};
+        if (columnsOf(items[*chosen].section) > 1) frame = {frame.origin.x + frame.size.width / 2 - 26, frame.origin.y - 2, 52, 52};
         menus::placePill(*pill_, frame);
     }
 
@@ -577,7 +577,7 @@ struct StartMenuPanel::Impl {
         body_ = std::make_shared<View>(); // moves within the sheet on the way in and out
         glass_.body->addSubview(body_);
 
-        heading_ = put(*body_, makeLabel(15, FontWeight::Semibold), {kStartPad, 30, 300, 20});
+        heading_ = put(*body_, makeLabel(13, FontWeight::Semibold), {kStartPad, 25, 300, 18});
         turn_ = put(*body_, PanelButton::create({.title = "모든 앱", .symbol = {}}, [this] { turn(!all_); }), {});
         page_ = AppPage::create(icons_);
         body_->addSubview(page_->grid);
@@ -587,7 +587,7 @@ struct StartMenuPanel::Impl {
         page_->onChosen = [this](size_t index) { chosen(index); };
 
         field_ = makeField("앱 찾기");
-        field_->setContentInsets({0, 16, 0, 48});
+        field_->setContentInsets({0, 14, 0, 38});
         field_->setOnChange([this](LinuxTextField &field) {
             if (visible() && query_ != field.displayText()) reload(false, false);
         });
@@ -595,16 +595,16 @@ struct StartMenuPanel::Impl {
         field_->setOnSubmit([this](LinuxTextField &) { submit(); });
         field_->setOnCancel([this](LinuxTextField &) { close(); });
         body_->addSubview(field_);
-        clear_ = PanelButton::round("xmark", 32, 12, [this] { clearSearch(); }, PanelButton::Look::Plain);
+        clear_ = PanelButton::round("xmark", 26, 11, [this] { clearSearch(); }, PanelButton::Look::Plain);
         body_->addSubview(clear_);
 
         system_ = {
-            PanelButton::round("gearshape.fill", kStartField, 17, [this] { handOff(context_.actions.openSettings); }),
-            PanelButton::round("lock.fill", kStartField, 17, [this] {
+            PanelButton::round("gearshape.fill", kStartField, 14.5, [this] { handOff(context_.actions.openSettings); }),
+            PanelButton::round("lock.fill", kStartField, 14.5, [this] {
                 close();
                 if (auto *system = context_.services.system) system->lockScreen();
             }),
-            PanelButton::round("power", kStartField, 17, [this] {
+            PanelButton::round("power", kStartField, 14.5, [this] {
                 handOff([toggle = context_.actions.togglePanel] {
                     if (toggle) toggle(PanelId::SessionMenu);
                 });
@@ -661,19 +661,19 @@ struct StartMenuPanel::Impl {
         turn_->setHidden(searching() || !hasPins());
         turn_->setTitle(std::string(view_ == Shown::All ? "고정한 앱" : "모든 앱"));
         const double width = turn_->fittingWidth();
-        turn_->setFrame({kStartWidth - kStartPad - width, 24, width, 32});
+        turn_->setFrame({kStartWidth - kStartPad - width, 20, width, 28});
 
         const double foot = height - kStartPad - kStartField;
-        field_->setFrame({kStartPad, foot, kInner - 156, kStartField});
-        clear_->setFrame({kStartPad + kInner - 156 - 38, foot + 6, 32, 32});
+        field_->setFrame({kStartPad, foot, kInner - 126, kStartField});
+        clear_->setFrame({kStartPad + kInner - 126 - 30, foot + 4, 26, 26});
         clear_->setHidden(field_->displayText().empty());
         for (size_t i = 0; i < system_.size(); ++i)
-            system_[i]->setFrame({kStartWidth - kStartPad - kStartField - 52 * double(2 - i), foot, kStartField, kStartField});
+            system_[i]->setFrame({kStartWidth - kStartPad - kStartField - 42 * double(2 - i), foot, kStartField, kStartField});
 
         const double words = words_.empty() ? 0 : wordsView_->bounds().size.height;
         const double top = pageTop() - kPageRoom;
-        page_->grid->setFrame({0, top, kStartWidth, foot - (words > 0 ? words + 24 : 12) - top});
-        wordsView_->setFrame({0, foot - words - 16, kStartWidth, words});
+        page_->grid->setFrame({0, top, kStartWidth, foot - (words > 0 ? words + 22 : 10) - top});
+        wordsView_->setFrame({0, foot - words - 14, kStartWidth, words});
         page_->placePill();
     }
 
@@ -919,8 +919,8 @@ struct StartMenuPanel::Impl {
         // Below the button that opens it
         const auto frame = page_->rect(index);
         const bool tile = columnsOf(page_->items[index].section) > 1;
-        const double y = pageTop() - kPageRoom + frame.origin.y - page_->grid->contentOffset().y + (tile ? 26 : 44);
-        anchor_->setFrame({frame.origin.x + frame.size.width - (tile ? 13 : 26), y, 1, 1});
+        const double y = pageTop() - kPageRoom + frame.origin.y - page_->grid->contentOffset().y + (tile ? 24 : 36);
+        anchor_->setFrame({frame.origin.x + frame.size.width - (tile ? 12 : 22), y, 1, 1});
         menu_->open(ContextMenuConfiguration::create(id, [actions = std::move(actions)](const auto &) { return Menu::create(actions); }));
     }
 

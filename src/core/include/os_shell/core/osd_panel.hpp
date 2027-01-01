@@ -12,7 +12,7 @@ namespace os_shell::core {
 class OsdPanel final : public PanelInterface {
 public:
     static constexpr double kDefaultDuration = 1.6;
-    static constexpr int kWidth = 272, kHeight = 48;
+    static constexpr int kWidth = 228, kHeight = 40;
 
     // From the bottom of the screen: one gap above the bar, whether that is hidden or not
     static int bottomMargin(const os_services::BarPrefs &bar) {

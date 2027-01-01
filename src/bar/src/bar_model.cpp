@@ -13,7 +13,7 @@ namespace {
 using os_services::HyprWindow;
 using os_services::MenuItem;
 
-constexpr int kTooltipRoom = 44;       // beside a horizontal bar: kGap, a tooltip and 2 to spare
+constexpr int kTooltipRoom = 38;       // beside a horizontal bar: kGap, a tooltip and 2 to spare
 constexpr int kTooltipRoomSide = 260;  // beside a rail, where tooltips lie across
 
 double clampTo(double value, double low, double high) {
@@ -267,7 +267,7 @@ const MenuItem *menuLevel(const MenuItem &root, const std::vector<int> &path) {
 }
 
 double menuRowHeight(const MenuRow &row) {
-    return row.kind == MenuRow::Kind::Separator ? 13 : 38;
+    return row.kind == MenuRow::Kind::Separator ? 10 : 30;
 }
 
 double menuHeight(const std::vector<MenuRow> &rows) {

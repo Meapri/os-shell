@@ -13,7 +13,7 @@ namespace os_shell::agent {
 class TaskRail final : public uiui::CollectionViewDelegate, public std::enable_shared_from_this<TaskRail> {
     public:
     using Select = std::function<void(const std::string &)>;
-    static constexpr double kRow = 56;
+    static constexpr double kRow = 46;
 
     static std::shared_ptr<TaskRail> create(double width, Select select);
     // Signs of tasks that run turn only while the list is `live`.

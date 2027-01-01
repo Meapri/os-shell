@@ -9,7 +9,7 @@ neutral() { # LABEL X Y   red, green and blue differ by no more than rounding, a
 start agent os-shell-agent-harness; sleep .6; m0=$(gpu); inject move 20 20
 neutral "the backdrop" 50 700; say agent quick 1.5; say agent quick-hide .5 # its first frame takes longer
 for t in light dark; do
-    theme $t; say agent quick 1; neutral "Quick Agent, $t" 1080 605; neutral "its field, $t" 1060 690; neutral "its send button, $t" 1106 670; say agent quick-hide .5
+    theme $t; say agent quick 1; neutral "Quick Agent, $t" 1020 640; neutral "its field, $t" 1000 710; neutral "its send button, $t" 1043 692; say agent quick-hide .5
     say agent hub 1; neutral "Agent Hub, $t" 220 600; neutral "its page, $t" 1000 500; say agent hub-hide .5
 done
 echo "GPU memory"

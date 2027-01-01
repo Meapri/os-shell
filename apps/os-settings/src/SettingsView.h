@@ -2,7 +2,6 @@
 #pragma once
 #include "Controls.h"
 #include "Model.h"
-#include "UiUi/Controllers/AlertController/AlertController.h"
 #include "UiUiLinux/UiUiLinuxHost.h"
 #include <array>
 
@@ -33,7 +32,6 @@ class SettingsView final : public uiui::ViewController {
     void showPage();
     void startScan(LumenIdScan::Kind kind, std::string label);
     void ask(std::string question, std::string verb, Action apply);
-    void paintQuestion();
     void pickBrightness();
     void closeOverlays();
     void toggleMaximize();
@@ -44,8 +42,7 @@ class SettingsView final : public uiui::ViewController {
     std::shared_ptr<SectionList> sections_;
     std::shared_ptr<Page> page_;
     std::shared_ptr<LumenIdStudio> studio_;
-    std::shared_ptr<Sheet> brightness_;
-    std::shared_ptr<uiui::AlertController> question_;
+    std::shared_ptr<Sheet> brightness_, question_;
     std::string scanLabel_;
     Action close_;
     Node side_, rule_, sideDrag_, drag_; // the empty parts of the top move the window

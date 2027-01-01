@@ -10,7 +10,7 @@ cards 3 "each on a sheet of its own"; still toasts "three toasts at rest" 3
 echo " Input region"
 inject move 200 400; is "pointer over the left window" "$(window)" left
 inject move $(at toast); is "a toast keeps the pointer" "$(window)" left
-inject move 1090 86; is "the gap between two toasts lets it through" "$(window)" right
+inject move 1110 71; is "the gap between two toasts lets it through" "$(window)" right
 inject move 200 400; inject move 900 50; is "so does the space beside them" "$(window)" right
 inject move 200 400; inject move 1090 390; is "and below" "$(window)" right
 echo " Clicks"

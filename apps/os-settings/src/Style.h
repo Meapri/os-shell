@@ -39,19 +39,20 @@ struct Type {
     FontWeight weight;
 };
 namespace type {
-inline constexpr Type meta{13, 18, FontWeight::Medium};
-inline constexpr Type label{14, 20, FontWeight::Medium};
-inline constexpr Type strong{14, 20, FontWeight::Semibold};
-inline constexpr Type section{14.5, 20, FontWeight::Medium};
-inline constexpr Type control{15, 22, FontWeight::Medium};
-inline constexpr Type name{16, 24, FontWeight::Semibold};
-inline constexpr Type sheet{18, 26, FontWeight::Bold};
-inline constexpr Type side{20, 28, FontWeight::Bold};
-inline constexpr Type title{26, 34, FontWeight::Bold};
+inline constexpr Type meta{11.5, 16, FontWeight::Medium};
+inline constexpr Type label{12.5, 18, FontWeight::Medium};
+inline constexpr Type strong{12.5, 18, FontWeight::Semibold};
+inline constexpr Type section{13, 18, FontWeight::Medium};
+inline constexpr Type control{13, 19, FontWeight::Medium};
+inline constexpr Type name{14, 21, FontWeight::Semibold};
+inline constexpr Type sheet{16, 22, FontWeight::Bold};
+inline constexpr Type side{17, 24, FontWeight::Bold};
+inline constexpr Type title{21, 28, FontWeight::Bold};
 } // namespace type
 
 uiui::Font font(const Type &type);
 void round(const Node &view, double radius);
+double scaleOf(const View &view); // of what is in it, as it is seen
 ipr::Rect frameOf(const View &view);
 // An outline two points wide along the inside of `size`, to be tinted
 Picture outline(ipr::Size size, double radius, double displayScale);

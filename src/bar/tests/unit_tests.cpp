@@ -85,7 +85,7 @@ TEST(geometry_of_all_edges) {
     for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
         const auto g = barGeometry(edge, true, kScreen);
         CHECK_EQ(g.vertical, edge == BarEdge::Left || edge == BarEdge::Right);
-        CHECK_EQ(g.thickness, 48);
+        CHECK_EQ(g.thickness, 40);
         CHECK_EQ(g.length(), g.vertical ? 800 - 16.0 : 1280 - 16.0);
         // Where the bar is on the screen
         const RectD bar{g.surfaceOrigin.x + g.bar.x, g.surfaceOrigin.y + g.bar.y, g.bar.width, g.bar.height};
@@ -118,7 +118,7 @@ TEST(reserved_insets) {
         CHECK_EQ(hides.reserved.left + hides.reserved.top + hides.reserved.right + hides.reserved.bottom, 0);
         CHECK_EQ(hides.exclusiveZone, -1);
         const auto stays = barGeometry(edge, false, kScreen);
-        constexpr int depth = 56;
+        constexpr int depth = 48;
         CHECK_EQ(barDepth(stays.vertical), depth);
         CHECK_EQ(stays.exclusiveZone, depth);
         CHECK_EQ(stays.reserved.bottom, edge == BarEdge::Bottom ? depth : 0);
@@ -228,7 +228,7 @@ TEST(menu_tree) {
     CHECK(rows[1].kind == MenuRow::Kind::Separator);
     CHECK(rows[2].checked);
     CHECK(rows[3].submenu && !rows[2].submenu);
-    CHECK_EQ(menuHeight(rows), 3 * 38 + 13.0);
+    CHECK_EQ(menuHeight(rows), 3 * 30 + 10.0);
 
     const auto *level = menuLevel(root, {4});
     REQUIRE(level != nullptr);
@@ -250,10 +250,10 @@ TEST(menu_tree) {
 
 TEST(popups_stay_on_screen) {
     const SizeD size{200, 300};
-    CHECK(popupOrigin(BarEdge::Bottom, {600, 744, 44, 48}, size, kScreen) == (PointD{522, 436}));
-    CHECK(popupOrigin(BarEdge::Top, {600, 8, 44, 48}, size, kScreen) == (PointD{522, 64}));
-    CHECK(popupOrigin(BarEdge::Left, {8, 380, 48, 40}, size, kScreen) == (PointD{64, 250}));
-    CHECK(popupOrigin(BarEdge::Right, {1224, 380, 48, 40}, size, kScreen) == (PointD{1016, 250}));
+    CHECK(popupOrigin(BarEdge::Bottom, {600, 752, 36, 40}, size, kScreen) == (PointD{518, 444}));
+    CHECK(popupOrigin(BarEdge::Top, {600, 8, 36, 40}, size, kScreen) == (PointD{518, 56}));
+    CHECK(popupOrigin(BarEdge::Left, {8, 380, 40, 36}, size, kScreen) == (PointD{56, 248}));
+    CHECK(popupOrigin(BarEdge::Right, {1232, 380, 40, 36}, size, kScreen) == (PointD{1024, 248}));
     for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
         for (double x = 0; x < 1280; x += 160) {
             for (double y = 0; y < 800; y += 100) {
@@ -315,7 +315,7 @@ TEST(ring) {
     CHECK_EQ(turnRing(0, Arrow::Down), 4);
     for (const PointD at : {PointD{0, 0}, PointD{1280, 800}, PointD{0, 800}, PointD{640, 400}}) {
         const auto center = ringCenter(at, kScreen);
-        CHECK(center.x >= 164 && center.y >= 164 && center.x <= 1116 && center.y <= 636);
+        CHECK(center.x >= 142 && center.y >= 142 && center.x <= 1138 && center.y <= 658);
     }
     CHECK(ringCenter({}, kScreen) == (PointD{640, 400}));
     // The glass keeps kGap to its neighbors, and all of it lies where the pointer reaches it

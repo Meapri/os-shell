@@ -8,9 +8,9 @@ for ground in "ffffff light" "000000 dark"; do
     for app in org.kde.dolphin kitty unknown.app; do window $app "$app" $color; ctl parkActiveToBubble > /dev/null; done
     ctl volumeUp > /dev/null; sleep .5
     AFTER=.9 inject move 1248 400; shot looks-$tone-bubbles
-    is "bubbles take on $tone" "$(field bubbles tone)" $tone; readable "bubble" bubbles 1248 325
+    is "bubbles take on $tone" "$(field bubbles tone)" $tone; readable "bubble" bubbles 1248 338
     is "the tip takes on $tone" "$(field tooltip tone)" $tone
-    is "the OSD takes on $tone" "$(field osd tone)" $tone; readable "OSD" osd 640 696
+    is "the OSD takes on $tone" "$(field osd tone)" $tone; readable "OSD" osd 640 712
     AFTER=1 inject move 300 300
     IFS=, read -r x y w h <<< "$(active)"; right=$((x + w))
     AFTER=.6 inject move $((right - 41)) $((y + 5)); AFTER=.9 inject move $((right - 57)) $((y + 20)); AFTER=.6 inject move $((right - 180)) $((y + 76))
