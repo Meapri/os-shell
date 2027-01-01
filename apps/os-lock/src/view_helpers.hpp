@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace os_lock {
@@ -97,6 +98,12 @@ private:
 
 // Makes UiUi's Regular glass that of the shell. Before the first glass of the process.
 void useShellGlass();
+
+// How dense the desktop's glass is, 0 clear to 1 tinted: the number os-settings keeps in ~/.local/state/glass-tint and
+// lumen-glass follows too. 0.5 for anything that is not a plain decimal; what is out of range goes to the nearest end.
+double parseGlassTint(std::string_view text);
+// The same for all the glass of this process, which then lives on with it. Once, before the first glass.
+void followGlassTint();
 
 // The same glass as the shell's, drawn by UiUi: it lies over the wallpaper of the same scene.
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius);

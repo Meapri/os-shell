@@ -11,6 +11,7 @@
 #include "minute_clock.hpp"
 #include "silk_wallpaper_view.hpp"
 #include "stats_console.hpp"
+#include "view_helpers.hpp"
 
 #include "UiUiLinux/IprVulkanSurfaceBackend.h"
 #include "UiUiLinux/SessionLock.h"
@@ -774,6 +775,7 @@ int main(int argc, char **argv) {
     }
     const bool initialLight = arguments.light.value_or(readInitialLightTheme(arguments));
     // Services are wired to the event loop now, but D-Bus/nmcli/MPRIS start asynchronously right after frame 1 / lock confirm.
+    followGlassTint();
     LockServices services(app->loop());
     Locker locker(*app, services, instance, arguments, initialLight, std::move(targetUser));
     locker.prepare();

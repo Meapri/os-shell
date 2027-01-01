@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "os-lock-preview: %s\n", error.c_str());
         return 1;
     }
+    followGlassTint();
     LockServices services(app->loop());
     services.start();
     const auto device = wayland::IprVulkanSurfaceBackend::createDevice();

@@ -1,11 +1,14 @@
 #include "view_helpers.hpp"
 
 #include "Scene/ImageContent.h"
+#include "Source/Application/Internal/GlobalState.h"
+#include "os_services/paths.hpp"
 #include "os_shell/core/cover_image.hpp"
 #include "os_shell/ink.hpp"
 #include "UiUi/VisualEffects/GlassEffect.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <vector>
 
@@ -161,6 +164,19 @@ void SymbolView::traitCollectionDidChange(const uiui::TraitCollection &previous)
 }
 
 void useShellGlass() { uiui::GlassEffect::setRegularMaterial(uiui::RegularGlassMaterial::Compositor); }
+
+double parseGlassTint(std::string_view text) {
+    text = os_services::trim(text);
+    double value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value, std::chars_format::fixed);
+    if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(value)) return 0.5;
+    return std::clamp(value, 0.0, 1.0);
+}
+
+void followGlassTint() {
+    const auto text = os_services::readFile(os_services::paths::stateDir() + "/glass-tint");
+    uiui::detail::GlobalState::shared().setGlassTintAmount(parseGlassTint(text.value_or("")));
+}
 
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius) {
     useShellGlass();

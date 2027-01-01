@@ -621,7 +621,7 @@ struct LockScreenController::Impl {
         }
         for (const auto &[v, alpha] : std::exchange(veiled, {})) {
             const bool wall = v == view->wallpaper;
-            const bool glass = v == view->status || v == view->media || v == view->profile || v == view->field || v == view->power;
+            const bool glass = v == view->clock || v == view->status || v == view->media || v == view->profile || v == view->field || v == view->power;
             const double wait = wall ? kCoverWait : glass ? kGlassWait : delay(*v);
             uiui::View::animate(wall ? kCover : glass ? kGlass : kFade, wait,
                                 uiui::AnimationOptions(wall || glass ? uiui::AnimationCurve::EaseInOut : uiui::AnimationCurve::EaseOut),

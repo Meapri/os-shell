@@ -13,6 +13,7 @@
 #include "os_shell/core/wallpaper_panel.hpp"
 #include "password_input.hpp"
 #include "silk_wallpaper_view.hpp"
+#include "view_helpers.hpp"
 
 #include "Scene/ImageContent.h"
 
@@ -419,6 +420,15 @@ TEST(no_password_stays_in_memory) {
 }
 
 // ---- Clock ----
+
+TEST(glass_tint_is_a_plain_number_from_0_to_1) {
+    CHECK_EQ(parseGlassTint("0.00\n"), 0.0);
+    CHECK_EQ(parseGlassTint("  0.35 \n"), 0.35);
+    CHECK_EQ(parseGlassTint("1"), 1.0);
+    CHECK_EQ(parseGlassTint("1.5"), 1.0);
+    CHECK_EQ(parseGlassTint("-3"), 0.0);
+    for (const auto *text : {"", "\n", "half", "0,7", "0.7 0.8", "nan", "inf", "1e-1", "0x1"}) CHECK_EQ(parseGlassTint(text), 0.5);
+}
 
 TEST(korean_date_and_time) {
     std::tm time{};
