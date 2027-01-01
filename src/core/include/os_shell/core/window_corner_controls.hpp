@@ -86,7 +86,7 @@ private:
     // Off for a moment after a click: the next window's pill must not open under a pointer that has just
     // closed this one, or a double click on × would close both.
     bool armed_ = true;
-    double pollSeconds_ = 1;
+    double pollSeconds_ = 0;
     bool polling_ = false;
 
     uiui::wayland::Timer hideGrace_, popoverDelay_, popoverGrace_, rearm_, poll_, settle_;

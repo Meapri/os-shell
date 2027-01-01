@@ -1,6 +1,8 @@
 #include "Model.h"
 #include "WindowButtons.h"
 #include "os_services/paths.hpp"
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/epoll.h>
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
@@ -21,8 +23,8 @@ constexpr auto kKeepLayout = std::chrono::seconds(6);
 constexpr int kAuditLines = 15;
 // A headset sets its stream up again for another codec
 constexpr int kCodecSwitchMs = 8000;
-// Between two changes of the glass while its slider is dragged: about every second frame
-constexpr int kGlassPauseMs = 30;
+// Between two changes of the glass while its slider is dragged: ~25 Hz live cadence
+constexpr int kGlassPauseMs = 40;
 // A listener outlives its section by this: what was just set is still on its way, and sections are often flicked through
 constexpr int kListenerLingerMs = 2000;
 // By then a listener has said how things are. One that has nothing to say does not speak up
@@ -67,10 +69,17 @@ std::string gib(double bytes, int decimals) {
     return buffer;
 }
 
-std::optional<int64_t> readSysNumber(const std::string &path) {
-    const auto text = readFile(path);
-    if (!text) return {};
-    const std::string_view t = trim(*text);
+std::string_view readSmallPath(const std::string &path, char *buf, size_t cap) {
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    const ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return {};
+    return trim(std::string_view(buf, size_t(n)));
+}
+
+std::optional<int64_t> parseSysInt(std::string_view t) {
+    if (t.empty()) return {};
     int64_t value = 0;
     if (std::from_chars(t.data(), t.data() + t.size(), value).ec == std::errc{}) return value;
     uint64_t wide = 0;
@@ -78,9 +87,43 @@ std::optional<int64_t> readSysNumber(const std::string &path) {
     return {};
 }
 
+std::optional<int64_t> readSysNumberAt(int dirFd, const char *name) {
+    char buf[64];
+    const int fd = openat(dirFd, name, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    const ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return {};
+    return parseSysInt(trim(std::string_view(buf, size_t(n))));
+}
+
+std::string_view readSysWordAt(int dirFd, const char *name, char *buf, size_t cap) {
+    const int fd = openat(dirFd, name, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    const ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0) return {};
+    return trim(std::string_view(buf, size_t(n)));
+}
+
 std::string readSysWord(const std::string &path) {
-    const auto text = readFile(path);
-    return text ? std::string(trim(*text)) : "";
+    char buf[128];
+    return std::string(readSmallPath(path, buf, sizeof(buf)));
+}
+
+std::vector<std::string> listDirNames(const char *path) {
+    std::vector<std::string> names;
+    DIR *dir = opendir(path);
+    if (!dir) return names;
+    while (const dirent *entry = readdir(dir)) {
+        if (entry->d_name[0] == '.' &&
+            (entry->d_name[1] == '\0' || (entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
+            continue;
+        names.emplace_back(entry->d_name);
+    }
+    closedir(dir);
+    std::sort(names.begin(), names.end());
+    return names;
 }
 SystemControlService::Options onlyListen(bool ime) {
     SystemControlService::Options options;
@@ -101,6 +144,10 @@ SystemControlService::Options listenToNeither() {
 
 Model::Model(uiui::wayland::EventLoop &loop)
     : system(listenToNeither()), loop_(loop), glassSender_([this](const std::string &lua, GlassTintSender::Done done) {
+          if (!writeGlassTint(glassTintPath(), glassTint_) && *alive_) {
+              failure = "리퀴드 글라스 설정을 저장하지 못했어요";
+              refreshSoon();
+          }
           // Nobody is told when it fails: without the plugin the value waits in its file
           processes_.run({"hyprctl", "repl", lua}, [this, done = std::move(done)](const ProcessResult &) {
               local_.after(kGlassPauseMs, done);
@@ -121,8 +168,13 @@ void Model::listen() {
     if (needsIme() && !imeListener_) {
         imeListener_ = std::make_unique<Listener>(loop_, Listener::To::Ime);
         auto &service = imeListener_->service;
-        service.imeChanged.connect([this, &service] { imeReported(service.ime()); });
-        after(kFirstReportMs, [this] {
+        service.imeChanged.connect([this, &service] {
+            cancel(std::exchange(imeFirstTimer_, 0));
+            imeReported(service.ime());
+        });
+        cancel(std::exchange(imeFirstTimer_, 0));
+        imeFirstTimer_ = after(kFirstReportMs, [this] {
+            imeFirstTimer_ = 0;
             if (imeListener_ && imeListener_->service.ime() != ime_) imeReported(imeListener_->service.ime());
         });
     }
@@ -130,22 +182,36 @@ void Model::listen() {
         audioListener_ = std::make_unique<Listener>(loop_, Listener::To::Audio);
         auto &service = audioListener_->service;
         const auto take = [this, &service] {
+            cancel(std::exchange(audioFirstTimer_, 0));
+            if (audio_ == service.audio()) return;
             audio_ = service.audio();
             if (section_ == Section::Sound) refreshSoon();
         };
         service.audioChanged.connect(take);
         service.failed.connect([this](const std::string &what) { failed(what); });
-        after(kFirstReportMs, [this] {
+        cancel(std::exchange(audioFirstTimer_, 0));
+        audioFirstTimer_ = after(kFirstReportMs, [this] {
+            audioFirstTimer_ = 0;
             if (!audioListener_ || audioListener_->service.audio() == audio_) return;
             audio_ = audioListener_->service.audio();
             if (section_ == Section::Sound) refreshSoon();
         });
     }
     if ((imeListener_ && !needsIme()) || (audioListener_ && !needsAudio())) {
-        after(kListenerLingerMs, [this] {
-            if (!needsIme()) imeListener_.reset();
-            if (!needsAudio()) audioListener_.reset();
+        cancel(std::exchange(lingerTimer_, 0));
+        lingerTimer_ = after(kListenerLingerMs, [this] {
+            lingerTimer_ = 0;
+            if (!needsIme()) {
+                cancel(std::exchange(imeFirstTimer_, 0));
+                imeListener_.reset();
+            }
+            if (!needsAudio()) {
+                cancel(std::exchange(audioFirstTimer_, 0));
+                audioListener_.reset();
+            }
         });
+    } else if (lingerTimer_) {
+        cancel(std::exchange(lingerTimer_, 0));
     }
 }
 
@@ -155,30 +221,23 @@ void Model::failed(const std::string &what) {
 }
 
 void Model::imeReported(const ImeState &next) {
+    const bool changedIme = ime_ != next;
     ime_ = next;
     if (ime_.running && !imeModeToRestore_.empty()) {
         // hanul-ime starts in English
+        cancel(std::exchange(imeReturnTimer_, 0));
         const auto mode = std::exchange(imeModeToRestore_, {});
         if (ime_.mode != mode) system.setIme(mode);
         listen();
     }
     if (section_ == Section::Keyboard) {
-        readImeUnit();
-        refreshSoon();
+        if (changedIme || !imeKnown) readImeUnit();
+        if (changedIme) refreshSoon();
     }
 }
 
-// So that the section does not open on "not running" before its listener has said anything
-void Model::readImeOnce() {
-    processes_.run({paths::localBin() + "/hanul-ctl", "status"}, [this](const ProcessResult &r) {
-        const auto json = r.ok() && !imeListener_ ? Json::parse(trim(r.out)) : std::nullopt;
-        if (!json || !(*json)["mode"].isString()) return;
-        ime_ = {true, (*json)["mode"].string(), (*json)["active"].boolean(), (*json)["composing"].boolean()};
-    }, plainLocale(3000));
-}
-
 void Model::refreshSoon() {
-    if (std::exchange(refreshPending_, true)) return;
+    if (entering_ || std::exchange(refreshPending_, true)) return;
     loop_.post([this, alive = alive_] {
         if (!*alive) return;
         refreshPending_ = false;
@@ -187,13 +246,13 @@ void Model::refreshSoon() {
 }
 
 void Model::readInitialBrightness() {
-    std::error_code ec;
-    std::vector<std::string> devices;
-    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/backlight", ec)) devices.push_back(entry.path());
-    std::sort(devices.begin(), devices.end());
+    const auto devices = listDirNames("/sys/class/backlight");
     if (devices.empty()) return;
-    const auto now = readSysNumber(devices.front() + "/brightness");
-    const auto max = readSysNumber(devices.front() + "/max_brightness");
+    const int dirFd = open(("/sys/class/backlight/" + devices.front()).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) return;
+    const auto now = readSysNumberAt(dirFd, "brightness");
+    const auto max = readSysNumberAt(dirFd, "max_brightness");
+    close(dirFd);
     if (now && max && *max > 0) {
         initialBrightness_ = {true, std::clamp(double(*now) / double(*max), 0.0, 1.0)};
     }
@@ -201,44 +260,49 @@ void Model::readInitialBrightness() {
 
 void Model::readInitialBattery() {
     BatteryState next;
-    std::error_code ec;
-    std::vector<std::string> supplies;
-    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/power_supply", ec)) supplies.push_back(entry.path());
-    std::sort(supplies.begin(), supplies.end());
-    for (const std::string &dir : supplies) {
-        const std::string type = readSysWord(dir + "/type");
+    const auto supplies = listDirNames("/sys/class/power_supply");
+    char wordBuf[64];
+    for (const std::string &name : supplies) {
+        const int dirFd = open(("/sys/class/power_supply/" + name).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dirFd < 0) continue;
+        const std::string_view type = readSysWordAt(dirFd, "type", wordBuf, sizeof(wordBuf));
         if (type == "Mains" || type == "USB") {
-            next.onAcPower = next.onAcPower || readSysNumber(dir + "/online").value_or(0) == 1;
+            next.onAcPower = next.onAcPower || readSysNumberAt(dirFd, "online").value_or(0) == 1;
+            close(dirFd);
             continue;
         }
-        if (type != "Battery" || next.available || readSysWord(dir + "/scope") == "Device") continue;
-        if (readSysNumber(dir + "/present").value_or(1) == 0) continue;
+        if (type != "Battery" || next.available || readSysWordAt(dirFd, "scope", wordBuf, sizeof(wordBuf)) == "Device" ||
+            readSysNumberAt(dirFd, "present").value_or(1) == 0) {
+            close(dirFd);
+            continue;
+        }
         next.available = true;
-        next.percent = int(std::clamp<int64_t>(readSysNumber(dir + "/capacity").value_or(0), 0, 100));
-        const std::string status = readSysWord(dir + "/status");
+        next.percent = int(std::clamp<int64_t>(readSysNumberAt(dirFd, "capacity").value_or(0), 0, 100));
+        const std::string_view status = readSysWordAt(dirFd, "status", wordBuf, sizeof(wordBuf));
         next.status = status == "Charging"     ? BatteryState::Status::Charging
                     : status == "Discharging"  ? BatteryState::Status::Discharging
                     : status == "Not charging" ? BatteryState::Status::NotCharging
                     : status == "Full"         ? BatteryState::Status::Full
                                                : BatteryState::Status::Unknown;
-        next.cycleCount = int(readSysNumber(dir + "/cycle_count").value_or(0));
-        const int64_t voltage = readSysNumber(dir + "/voltage_now").value_or(0);
-        const auto energy = [&](const char *suffix) {
-            if (const auto uwh = readSysNumber(dir + "/energy_" + suffix)) return double(*uwh) / 1e6;
-            const double uah = double(readSysNumber(dir + "/charge_" + suffix).value_or(0));
+        next.cycleCount = int(readSysNumberAt(dirFd, "cycle_count").value_or(0));
+        const int64_t voltage = readSysNumberAt(dirFd, "voltage_now").value_or(0);
+        const auto energy = [&](const char *energyFile, const char *chargeFile) {
+            if (const auto uwh = readSysNumberAt(dirFd, energyFile)) return double(*uwh) / 1e6;
+            const double uah = double(readSysNumberAt(dirFd, chargeFile).value_or(0));
             return uah * double(voltage) / 1e12;
         };
-        next.energyWh = energy("now");
-        next.energyFullWh = energy("full");
-        next.energyDesignWh = energy("full_design");
-        if (const auto power = readSysNumber(dir + "/power_now")) {
+        next.energyWh = energy("energy_now", "charge_now");
+        next.energyFullWh = energy("energy_full", "charge_full");
+        next.energyDesignWh = energy("energy_full_design", "charge_full_design");
+        if (const auto power = readSysNumberAt(dirFd, "power_now")) {
             const BatteryPower decoded = decodeBatteryPower(*power, voltage);
             next.watts = decoded.watts;
             next.wattsCorrected = decoded.corrected;
-        } else if (const auto current = readSysNumber(dir + "/current_now")) {
+        } else if (const auto current = readSysNumberAt(dirFd, "current_now")) {
             const double watts = std::fabs(double(*current)) * double(voltage) / 1e12;
             if (watts <= 150.0) next.watts = watts;
         }
+        close(dirFd);
     }
     initialBattery_ = std::move(next);
 }
@@ -251,15 +315,18 @@ static bool usesInputs(Section section) {
 void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
                            const std::vector<uiui::wayland::OutputInfo> &outputs) {
     section_ = section;
+    entering_ = true;
+    const auto stateDir = paths::stateDir();
     if (forcedDark) {
         forcedDark_ = true;
         dark_ = *forcedDark;
     } else {
-        dark_ = readSysWord(paths::stateDir() + "/system-theme") == "dark";
+        dark_ = readSysWord(stateDir + "/system-theme") == "dark";
     }
+    initialBarPrefs_ = BarPrefs::load(stateDir);
+    lastBarPrefs_ = initialBarPrefs_;
     switch (section) {
         case Section::Display: {
-            initialBarPrefs_ = BarPrefs::load(paths::stateDir());
             readInitialBrightness();
             glassTint_ = readGlassTint(glassTintPath());
             for (const auto &out : outputs) {
@@ -280,6 +347,7 @@ void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
         case Section::About: readMachine(false); break;
         default: break;
     }
+    entering_ = false;
 }
 
 void Model::startDeferred() {
@@ -290,6 +358,8 @@ void Model::startDeferred() {
     system.start();
     hyprland.start();
     if (!forcedDark_) dark_ = !system.lightMode();
+    lastBarPrefs_ = system.barPrefs();
+    lastLayout_ = hyprland.layout();
 
     system.themeChanged.connect([this] { readTheme(); });
     system.networkChanged.connect([this] {
@@ -307,15 +377,21 @@ void Model::startDeferred() {
     });
     // Read once at the start, for a section that opens before its listener has said anything
     system.audioChanged.connect([this] {
-        if (audioListener_) return;
+        if (audioListener_ || audio_ == system.audio()) return;
         audio_ = system.audio();
         if (section_ == Section::Sound) refreshSoon();
     });
     system.brightnessChanged.connect([this] {
         if (section_ == Section::Display) refreshSoon();
     });
-    // On every page, since the window's own buttons follow them
-    system.prefsChanged.connect([this] { refreshSoon(); });
+    // Corner changes affect the window's own buttons on every page; bar edge/auto-hide only affect Display
+    system.prefsChanged.connect([this] {
+        const auto &now = system.barPrefs();
+        const bool cornerChanged = now.windowControlsCorner != lastBarPrefs_.windowControlsCorner;
+        const bool barChanged = now.edge != lastBarPrefs_.edge || now.autoHide != lastBarPrefs_.autoHide;
+        lastBarPrefs_ = now;
+        if (cornerChanged || (barChanged && section_ == Section::Display)) refreshSoon();
+    });
     system.bluetoothChanged.connect([this] {
         if (section_ == Section::Bluetooth) refreshSoon();
     });
@@ -329,7 +405,10 @@ void Model::startDeferred() {
     hyprland.changed.connect([this] {
         if (const bool now = windowMaximized(); std::exchange(wasMaximized_, now) != now) refreshSoon();
         if (section_ == Section::Windows) {
-            refreshSoon();
+            if (const auto &layout = hyprland.layout(); layout != lastLayout_) {
+                lastLayout_ = layout;
+                refreshSoon();
+            }
         } else if (section_ == Section::Display) {
             const auto summary = displaySummary();
             if (summary != lastDisplaySummary_) {
@@ -354,7 +433,6 @@ void Model::startDeferred() {
     attach(local_);
 
     enterAsync(section_);
-    if (!imeListener_) readImeOnce();
 
     bool needsRefresh = dark_ != prevDark || !(system.barPrefs() == initialBarPrefs_);
     if (section_ == Section::Display) {
@@ -390,7 +468,8 @@ void Model::enterAsync(Section section) {
     listen();
     switch (section) {
         case Section::Display:
-            if (fontName.empty()) {
+            if (!fontQueried_) {
+                fontQueried_ = true;
                 processes_.run({"gsettings", "get", "org.gnome.desktop.interface", "font-name"}, [this](const ProcessResult &r) {
                     std::string name(trim(r.out));
                     std::erase(name, '\'');
@@ -401,7 +480,9 @@ void Model::enterAsync(Section section) {
                 });
             }
             break;
-        case Section::Network: scanWifi(false); break;
+        case Section::Network:
+            if (!system.network().available || system.network().wifiEnabled) scanWifi(false);
+            break;
         case Section::Sound: break;
         case Section::Keyboard:
             ensureInputsWatched();
@@ -411,6 +492,7 @@ void Model::enterAsync(Section section) {
         case Section::Bluetooth: followBluetoothSound(true); break;
         case Section::Battery: break;
         case Section::Windows:
+            lastLayout_ = hyprland.layout();
             readWindowOptions();
             hyprland.update();
             break;
@@ -436,18 +518,23 @@ void Model::enter(Section section, bool initial) {
     copyStatus.clear();
     if (section != Section::Bluetooth) followBluetoothSound(false);
     closeScan();
+    std::erase_if(hungUp_, [](const auto &process) { return process->exited(); });
     if (initial) return;
+    entering_ = true;
     startDeferred();
     if (usesInputs(section)) readInputs();
     if (section == Section::Display) glassTint_ = readGlassTint(glassTintPath());
     enterAsync(section);
+    entering_ = false;
 }
 
 // ---- Appearance ----
 
 void Model::readTheme() {
     forcedDark_ = false;
-    dark_ = !system.lightMode();
+    const bool next = !system.lightMode();
+    if (dark_ == next) return;
+    dark_ = next;
     refreshSoon();
 }
 
@@ -470,12 +557,12 @@ void Model::setBrightness(double value) {
 void Model::setGlassTint(double value) {
     startDeferred();
     value = std::clamp(value, 0., 1.);
-    const bool same = glassTintText(value) == glassTintText(glassTint_);
-    glassTint_ = value;
-    if (!same) {
-        if (!writeGlassTint(glassTintPath(), value)) failure = "리퀴드 글라스 설정을 저장하지 못했어요";
-        glassSender_.set(value);
+    if (glassTintText(value) == glassTintText(glassTint_)) {
+        glassTint_ = value;
+        return;
     }
+    glassTint_ = value;
+    glassSender_.set(value);
     refreshSoon();
 }
 
@@ -566,7 +653,7 @@ void Model::scanWifi(bool rescan) {
                     return std::pair(a.connected, a.saved) > std::pair(b.connected, b.saved);
                 });
             }
-            refreshSoon();
+            if (section_ == Section::Network) refreshSoon();
             if (std::exchange(scanAgain_, false) && section_ == Section::Network) scanWifi(false);
         });
     }, plainLocale());
@@ -612,6 +699,7 @@ void Model::toggleBluetoothDevice(const BluetoothDevice &device) {
 void Model::followBluetoothSound(bool follow) {
     if (!follow) {
         if (cardEvents_) processes_.kill(std::exchange(cardEvents_, 0));
+        cancel(std::exchange(codecSwitchTimer_, 0));
         bluetoothSound.clear();
         codecTarget.clear();
         ++codecSwitch_;
@@ -679,12 +767,15 @@ void Model::setBluetoothCodec(const BluetoothSound &sound, const BluetoothCodec 
         if (!r.ok()) codecSettled("코덱을 바꾸지 못했어요: " + reasonOf(r));
         else readBluetoothSound();
     }, plainLocale(5000));
-    after(kCodecSwitchMs, [this, turn] {
+    cancel(std::exchange(codecSwitchTimer_, 0));
+    codecSwitchTimer_ = after(kCodecSwitchMs, [this, turn] {
+        codecSwitchTimer_ = 0;
         if (turn == codecSwitch_ && !codecTarget.empty()) codecSettled("기기가 " + codecName_ + " 코덱으로 바꾸지 않았어요");
     });
 }
 
 void Model::codecSettled(const std::string &message) {
+    cancel(std::exchange(codecSwitchTimer_, 0));
     codecTarget.clear();
     ++codecSwitch_;
     bluetoothStatus = message;
@@ -694,12 +785,25 @@ void Model::codecSettled(const std::string &message) {
 // ---- Input ----
 
 void Model::readImeUnit() {
+    if (readingImeUnit_) {
+        readImeUnitAgain_ = true;
+        return;
+    }
+    readingImeUnit_ = true;
     processes_.run({"systemctl", "--user", "show", "-p", "ActiveState,UnitFileState", kImeUnit}, [this](const ProcessResult &r) {
-        if (!r.ok() || imeBusy_) return; // a change on its way reads it again
-        imeKnown = true;
-        imeActive = lineOf(r.out, "ActiveState=") == "active";
-        imeEnabled = lineOf(r.out, "UnitFileState=") == "enabled";
-        refreshSoon();
+        readingImeUnit_ = false;
+        const bool again = std::exchange(readImeUnitAgain_, false);
+        if (r.ok() && !imeBusy_) {
+            const bool nextActive = lineOf(r.out, "ActiveState=") == "active";
+            const bool nextEnabled = lineOf(r.out, "UnitFileState=") == "enabled";
+            if (!imeKnown || imeActive != nextActive || imeEnabled != nextEnabled) {
+                imeKnown = true;
+                imeActive = nextActive;
+                imeEnabled = nextEnabled;
+                if (section_ == Section::Keyboard) refreshSoon();
+            }
+        }
+        if (again && section_ == Section::Keyboard) readImeUnit();
     }, plainLocale(5000));
 }
 
@@ -725,7 +829,9 @@ void Model::restartIme() {
     processes_.run({"systemctl", "--user", "restart", kImeUnit}, [this, turn = ++imeRestart_](const ProcessResult &r) {
         imeRestarting = false;
         if (!r.ok()) imeModeToRestore_.clear();
-        after(kImeReturnMs, [this, turn] {
+        cancel(std::exchange(imeReturnTimer_, 0));
+        imeReturnTimer_ = after(kImeReturnMs, [this, turn] {
+            imeReturnTimer_ = 0;
             if (turn != imeRestart_ || imeRestarting) return;
             imeModeToRestore_.clear();
             listen();
@@ -738,8 +844,11 @@ void Model::restartIme() {
 
 void Model::readInputs() {
     const auto source = readFile(inputsConfigPath());
-    inputs = source ? std::optional(InputsConfig::parse(*source)) : std::nullopt;
-    if (!source) inputsStatus = "inputs.lua를 읽지 못했어요";
+    const auto nextInputs = source ? std::optional(InputsConfig::parse(*source)) : std::nullopt;
+    const std::string nextStatus = source ? inputsStatus : "inputs.lua를 읽지 못했어요";
+    if (inputs == nextInputs && inputsStatus == nextStatus) return;
+    inputs = nextInputs;
+    inputsStatus = nextStatus;
     refreshSoon();
 }
 
@@ -778,16 +887,24 @@ void Model::saveInput(InputKey key, const std::string &value) {
 // ---- Windows ----
 
 void Model::readWindowOptions() {
-    const auto read = [this](const char *name, std::optional<bool> Model::*value) {
-        hyprland.request(std::string("j/getoption ") + name, [this, value](bool ok, const std::string &reply) {
+    if (readingWindowOptions_) return;
+    readingWindowOptions_ = true;
+    auto remaining = std::make_shared<int>(2);
+    const auto read = [this, remaining](const char *name, std::optional<bool> Model::*value) {
+        hyprland.request(std::string("j/getoption ") + name, [this, value, remaining](bool ok, const std::string &reply) {
+            if (--(*remaining) == 0) readingWindowOptions_ = false;
             const auto json = ok ? Json::parse(reply) : std::nullopt;
             if (!json) return;
+            std::optional<bool> next;
             if ((*json)["bool"].isBool()) {
-                this->*value = (*json)["bool"].boolean();
+                next = (*json)["bool"].boolean();
             } else if ((*json)["int"].isNumber()) {
-                this->*value = (*json)["int"].integer() != 0;
+                next = (*json)["int"].integer() != 0;
             }
-            refreshSoon();
+            if (next && this->*value != next) {
+                this->*value = next;
+                if (section_ == Section::Windows) refreshSoon();
+            }
         });
     };
     read("general:snap:enabled", &Model::snap);
@@ -885,18 +1002,33 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
     | timeout 5 "$1/os-bridge-mcp" 2>/dev/null | grep -o '"inputSchema"' | wc -l
 )";
     const auto bin = paths::localBin();
-    processes_.run({"sh", "-c", script, "sh", bin}, [this](const ProcessResult &r) {
-        bridgeTools = std::max(0, std::atoi(r.out.c_str()));
-        refreshSoon();
-    }, plainLocale(8000));
-    processes_.run({bin + "/os-ctl", "a11y", "status"}, [this](const ProcessResult &r) {
-        const auto json = Json::parse(r.out);
-        accessibilityWorks = json && (*json)["ok"].boolean() && (*json)["busReachable"].boolean();
-        accessibility = !accessibilityWorks                    ? "사용할 수 없음"
-                        : (*json)["appsEnabled"].boolean() ? "모든 앱에서 사용 가능"
-                                                           : "GTK 앱만 사용 가능";
-        refreshSoon();
-    }, plainLocale(8000));
+    if (!askingBridge_ && bridgeTools <= 0) {
+        askingBridge_ = true;
+        processes_.run({"sh", "-c", script, "sh", bin}, [this](const ProcessResult &r) {
+            askingBridge_ = false;
+            const int next = std::max(0, std::atoi(r.out.c_str()));
+            if (next != bridgeTools) {
+                bridgeTools = next;
+                if (section_ == Section::Agent) refreshSoon();
+            }
+        }, plainLocale(8000));
+    }
+    if (!askingA11y_) {
+        askingA11y_ = true;
+        processes_.run({bin + "/os-ctl", "a11y", "status"}, [this](const ProcessResult &r) {
+            askingA11y_ = false;
+            const auto json = Json::parse(r.out);
+            const bool nextWorks = json && (*json)["ok"].boolean() && (*json)["busReachable"].boolean();
+            const std::string nextA11y = !nextWorks                         ? "사용할 수 없음"
+                                       : (*json)["appsEnabled"].boolean() ? "모든 앱에서 사용 가능"
+                                                                          : "GTK 앱만 사용 가능";
+            if (nextWorks != accessibilityWorks || nextA11y != accessibility) {
+                accessibilityWorks = nextWorks;
+                accessibility = nextA11y;
+                if (section_ == Section::Agent) refreshSoon();
+            }
+        }, plainLocale(8000));
+    }
 }
 
 // ---- Lumen ID ----
@@ -918,7 +1050,14 @@ std::optional<Json> lastJsonLine(std::string_view out) {
 } // namespace
 
 void Model::readLumenId() {
+    if (readingLumenId_) {
+        readLumenIdAgain_ = true;
+        return;
+    }
+    readingLumenId_ = true;
     processes_.run({kLumenIdBin, "status", "--json"}, [this](const ProcessResult &r) {
+        readingLumenId_ = false;
+        const bool again = std::exchange(readLumenIdAgain_, false);
         const auto json = lastJsonLine(r.out);
         LumenIdState next;
         next.known = true;
@@ -933,8 +1072,11 @@ void Model::readLumenId() {
                 next.profiles.push_back({p["id"].string(), p["label"].string(), p["createdAt"].integer(), int(p["samples"].integer())});
             }
         }
-        lumenId = std::move(next);
-        if (section_ == Section::LumenId) refreshSoon();
+        if (next != lumenId) {
+            lumenId = std::move(next);
+            if (section_ == Section::LumenId) refreshSoon();
+        }
+        if (again && section_ == Section::LumenId) readLumenId();
     }, plainLocale(5000));
 }
 

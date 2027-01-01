@@ -306,6 +306,9 @@ struct OverviewPanel::Impl {
         }
         tiles.clear();
         captures.clear();
+        if (auto *apps = context.services.apps) {
+            apps->icons().trimImages();
+        }
         selected.clear();
         pointer.reset();
         glass.reset();
@@ -685,5 +688,7 @@ std::optional<RectD> OverviewPanel::cardFrame(const std::string &address) const 
 std::string OverviewPanel::selectedWindow() const { return isOpen() ? impl_->selected : std::string{}; }
 size_t OverviewPanel::cardCount() const { return isOpen() ? impl_->tiles.size() : 0; }
 uiui::LinuxHost &OverviewPanel::host() const { return impl_->overlay.host(); }
+uiui::LinuxHost *OverviewPanel::hostIfCreated() const { return impl_->overlay.hostIfCreated(); }
+uint64_t OverviewPanel::retiredFrames() const { return impl_->overlay.retiredFrames(); }
 
 } // namespace os_shell::bar

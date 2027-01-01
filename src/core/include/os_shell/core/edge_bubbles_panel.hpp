@@ -40,6 +40,8 @@ private:
         std::string address, icon; // what is drawn right now
     };
 
+    void ensureHost();
+    void ensureTipHost();
     void sync();
     void layout();
     void showIcon(Bubble &bubble, const Item &item);
@@ -55,7 +57,9 @@ private:
     std::vector<Bubble> bubbles_;
     std::vector<Item> items_; // all parked windows
     size_t page_ = 0;
+    bool light_ = true;
     bool enabled_ = true;
+    bool shutDown_ = false;
 
     std::unique_ptr<uiui::LinuxHost> tipHost_;
     std::shared_ptr<GlassCard> tipCard_;

@@ -34,6 +34,8 @@ class OverviewPanel final : public PanelInterface {
     std::string selectedWindow() const;
     size_t cardCount() const;
     uiui::LinuxHost &host() const;
+    uiui::LinuxHost *hostIfCreated() const;
+    uint64_t retiredFrames() const;
 
     private:
     struct Impl;

@@ -19,6 +19,9 @@ public:
     const std::string& theme() const { return theme_; }
     // Re-reads the active theme. Returns true when it changed; cached icons are dropped then.
     bool reload();
+    // Drops decoded RGBA buffers above the budget while keeping path and theme caches warm.
+    void trimImages(size_t maxEntries = 16, size_t maxBytes = 512u << 10);
+    void clearImages() { trimImages(0, 0); }
 
     // Path of an icon for a theme name, an absolute path or a file:// URI. Empty when there is none.
     // `extraDirs` are searched first (StatusNotifierItem.IconThemePath).
@@ -57,10 +60,12 @@ private:
     std::string requested_;
     std::string theme_;
     std::vector<std::string> baseDirs_;
+    std::vector<std::string> themeOrder_;
     std::unordered_map<std::string, Theme> themes_;
     std::unordered_map<std::string, std::string> paths_;
     std::list<std::pair<std::string, ImagePtr>> images_; // most recently used first
     std::unordered_map<std::string, std::list<std::pair<std::string, ImagePtr>>::iterator> imageIndex_;
+    size_t cachedBytes_ = 0;
 };
 
 } // namespace os_services

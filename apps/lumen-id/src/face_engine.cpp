@@ -5,13 +5,44 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <mutex>
+#include <string_view>
 #include <vector>
 
 namespace lumen_id {
 namespace {
 
 constexpr int kSfaceSize = 112;
+
+// Process-shared ONNX Runtime environment with one non-spinning global thread pool shared by YuNet and SFace.
+// Disabling busy-spinning (`SetGlobalSpinControl(0)`) eliminates ~100% CPU spin waste between 30fps IR camera frames
+// and after scans on laptops while keeping or improving wall-clock latency.
+struct SharedOrtEnv {
+    int threads = 0;
+    Ort::Env env;
+    explicit SharedOrtEnv(int intraThreads) : threads(intraThreads), env(makeEnv(intraThreads)) {}
+
+private:
+    static Ort::Env makeEnv(int intraThreads) {
+        Ort::ThreadingOptions tp;
+        tp.SetGlobalIntraOpNumThreads(std::max(1, intraThreads));
+        tp.SetGlobalInterOpNumThreads(1);
+        tp.SetGlobalSpinControl(0);
+        return Ort::Env(tp, ORT_LOGGING_LEVEL_ERROR, "lumen-id");
+    }
+};
+
+std::shared_ptr<SharedOrtEnv> acquireOrtEnv(int intraThreads) {
+    static std::mutex mutex;
+    static std::weak_ptr<SharedOrtEnv> weak;
+    const std::lock_guard lock(mutex);
+    if (auto existing = weak.lock()) return existing;
+    auto created = std::make_shared<SharedOrtEnv>(std::max(1, intraThreads));
+    weak = created;
+    return created;
+}
 
 // Standard ArcFace / SFace 5-point destination coordinates for 112x112 face alignment
 constexpr std::array<Point2f, 5> kCanonical112 = {{
@@ -21,29 +52,6 @@ constexpr std::array<Point2f, 5> kCanonical112 = {{
     {41.5493f, 92.3655f}, // right mouth corner
     {70.7299f, 92.2041f}, // left mouth corner
 }};
-
-void resizeGreyBilinear(const uint8_t *src, uint32_t srcW, uint32_t srcH, uint8_t *dst, uint32_t dstW, uint32_t dstH) {
-    const float scaleX = float(srcW) / float(dstW);
-    const float scaleY = float(srcH) / float(dstH);
-    for (uint32_t y = 0; y < dstH; ++y) {
-        const float sy = std::clamp((float(y) + 0.5f) * scaleY - 0.5f, 0.0f, float(srcH - 1));
-        const uint32_t y0 = static_cast<uint32_t>(sy);
-        const uint32_t y1 = std::min(y0 + 1, srcH - 1);
-        const float wy = sy - float(y0);
-        const uint8_t *row0 = src + size_t(y0) * srcW;
-        const uint8_t *row1 = src + size_t(y1) * srcW;
-        uint8_t *outRow = dst + size_t(y) * dstW;
-        for (uint32_t x = 0; x < dstW; ++x) {
-            const float sx = std::clamp((float(x) + 0.5f) * scaleX - 0.5f, 0.0f, float(srcW - 1));
-            const uint32_t x0 = static_cast<uint32_t>(sx);
-            const uint32_t x1 = std::min(x0 + 1, srcW - 1);
-            const float wx = sx - float(x0);
-            const float top = row0[x0] * (1.0f - wx) + row0[x1] * wx;
-            const float bot = row1[x0] * (1.0f - wx) + row1[x1] * wx;
-            outRow[x] = static_cast<uint8_t>(std::clamp(std::lround(top * (1.0f - wy) + bot * wy), 0L, 255L));
-        }
-    }
-}
 
 // A model's output is not to be trusted with an index or a cast. A face several times the size of the picture is none.
 bool isPlausible(const DetectedFace &face, uint32_t width, uint32_t height) {
@@ -122,12 +130,19 @@ Similarity2D estimateInverseFaceAlignment(const std::array<Point2f, 5> &srcLandm
 }
 
 void warpAlignedFace112(const uint8_t *src, uint32_t srcW, uint32_t srcH, const Similarity2D &invMap, uint8_t *dst112) {
+    const float maxX = float(srcW - 1);
+    const float maxY = float(srcH - 1);
     for (int y = 0; y < kSfaceSize; ++y) {
+        const float fy = float(y);
+        const float baseSx = invMap.m01 * fy + invMap.tx;
+        const float baseSy = invMap.m11 * fy + invMap.ty;
+        uint8_t *outRow = dst112 + y * kSfaceSize;
         for (int x = 0; x < kSfaceSize; ++x) {
-            const float sx = invMap.m00 * float(x) + invMap.m01 * float(y) + invMap.tx;
-            const float sy = invMap.m10 * float(x) + invMap.m11 * float(y) + invMap.ty;
-            if (!(sx >= 0.0f && sy >= 0.0f && sx <= float(srcW - 1) && sy <= float(srcH - 1))) { // also what is no number
-                dst112[y * kSfaceSize + x] = 0;
+            const float fx = float(x);
+            const float sx = invMap.m00 * fx + baseSx;
+            const float sy = invMap.m10 * fx + baseSy;
+            if (!(sx >= 0.0f && sy >= 0.0f && sx <= maxX && sy <= maxY)) { // also what is no number
+                outRow[x] = 0;
                 continue;
             }
             const uint32_t x0 = static_cast<uint32_t>(sx);
@@ -136,9 +151,11 @@ void warpAlignedFace112(const uint8_t *src, uint32_t srcW, uint32_t srcH, const 
             const uint32_t y1 = std::min(y0 + 1, srcH - 1);
             const float wx = sx - float(x0);
             const float wy = sy - float(y0);
-            const float top = src[size_t(y0) * srcW + x0] * (1.0f - wx) + src[size_t(y0) * srcW + x1] * wx;
-            const float bot = src[size_t(y1) * srcW + x0] * (1.0f - wx) + src[size_t(y1) * srcW + x1] * wx;
-            dst112[y * kSfaceSize + x] = static_cast<uint8_t>(std::clamp(std::lround(top * (1.0f - wy) + bot * wy), 0L, 255L));
+            const uint8_t *r0 = src + size_t(y0) * srcW;
+            const uint8_t *r1 = src + size_t(y1) * srcW;
+            const float top = r0[x0] * (1.0f - wx) + r0[x1] * wx;
+            const float bot = r1[x0] * (1.0f - wx) + r1[x1] * wx;
+            outRow[x] = static_cast<uint8_t>(std::clamp(std::lround(top * (1.0f - wy) + bot * wy), 0L, 255L));
         }
     }
 }
@@ -166,12 +183,111 @@ float cosineSimilarity(const Embedding &a, const Embedding &b) {
 
 struct FaceEngine::Impl {
     Config config;
-    std::unique_ptr<Ort::Env> env;
+    std::shared_ptr<SharedOrtEnv> env;
     std::unique_ptr<Ort::Session> yunet;
     std::unique_ptr<Ort::Session> sface;
     int canvas = 640; // side of YuNet's square input, read from the model
     Ort::MemoryInfo memInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+
+    // Reusable scratch buffers to eliminate per-frame ~5 MB YuNet and 150 KB SFace heap allocations.
+    mutable std::mutex runMutex;
+    mutable std::vector<float> yunetInput;
+    mutable uint32_t lastInnerW = 0, lastInnerH = 0;
+    mutable uint32_t lastSrcW = 0, lastDstW = 0;
+    mutable std::vector<uint32_t> x0Lut, x1Lut;
+    mutable std::vector<float> wxLut;
+    mutable std::vector<float> sfaceInput;
 };
+
+namespace {
+
+bool validateYunetMetadata(const Ort::Session &session, int &canvasOut, std::string *errorOut) {
+    if (session.GetInputCount() < 1 || session.GetOutputCount() < 12) {
+        if (errorOut) *errorOut = "YuNet model has unexpected input/output count";
+        return false;
+    }
+    Ort::AllocatorWithDefaultOptions alloc;
+    const auto inName = session.GetInputNameAllocated(0, alloc);
+    if (!inName || std::string_view(inName.get()) != "input") {
+        if (errorOut) *errorOut = "YuNet model missing expected 'input' tensor";
+        return false;
+    }
+    const auto inType = session.GetInputTypeInfo(0);
+    const auto inInfo = inType.GetTensorTypeAndShapeInfo();
+    if (inInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        if (errorOut) *errorOut = "YuNet input tensor must be float32";
+        return false;
+    }
+    const auto shape = inInfo.GetShape();
+    const int64_t rows = shape.size() == 4 ? shape[2] : -1;
+    const int64_t cols = shape.size() == 4 ? shape[3] : -1;
+    if (shape.size() != 4 || (shape[1] > 0 && shape[1] != 3) ||
+        (rows > 0 && (rows != cols || rows % 32 != 0 || rows > 4096))) {
+        if (errorOut) *errorOut = "YuNet model has an unsupported input size";
+        return false;
+    }
+
+    static constexpr std::array<std::string_view, 12> kExpectedOuts = {
+        "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32",
+        "bbox_8", "bbox_16", "bbox_32", "kps_8", "kps_16", "kps_32",
+    };
+    const size_t outCount = session.GetOutputCount();
+    std::vector<std::string> outNames;
+    outNames.reserve(outCount);
+    for (size_t i = 0; i < outCount; ++i) {
+        const auto outType = session.GetOutputTypeInfo(i);
+        if (outType.GetTensorTypeAndShapeInfo().GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            continue;
+        }
+        if (auto name = session.GetOutputNameAllocated(i, alloc)) outNames.emplace_back(name.get());
+    }
+    for (const auto expected : kExpectedOuts) {
+        if (std::ranges::find(outNames, expected) == outNames.end()) {
+            if (errorOut) *errorOut = "YuNet model missing output tensor: " + std::string(expected);
+            return false;
+        }
+    }
+    canvasOut = rows > 0 ? int(rows) : 640;
+    return true;
+}
+
+bool validateSfaceMetadata(const Ort::Session &session, std::string *errorOut) {
+    if (session.GetInputCount() < 1 || session.GetOutputCount() < 1) {
+        if (errorOut) *errorOut = "SFace model has unexpected input/output count";
+        return false;
+    }
+    Ort::AllocatorWithDefaultOptions alloc;
+    const auto inName = session.GetInputNameAllocated(0, alloc);
+    if (!inName || std::string_view(inName.get()) != "data") {
+        if (errorOut) *errorOut = "SFace model missing expected 'data' tensor";
+        return false;
+    }
+    const auto inType = session.GetInputTypeInfo(0);
+    const auto inInfo = inType.GetTensorTypeAndShapeInfo();
+    const auto shape = inInfo.GetShape();
+    if (inInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || shape.size() != 4 ||
+        (shape[2] > 0 && shape[2] != kSfaceSize) || (shape[3] > 0 && shape[3] != kSfaceSize)) {
+        if (errorOut) *errorOut = "SFace model has an unsupported input shape";
+        return false;
+    }
+    bool hasFc1 = false;
+    for (size_t i = 0; i < session.GetOutputCount(); ++i) {
+        auto name = session.GetOutputNameAllocated(i, alloc);
+        if (name && std::string_view(name.get()) == "fc1") {
+            const auto outType = session.GetOutputTypeInfo(i);
+            const auto outInfo = outType.GetTensorTypeAndShapeInfo();
+            if (outInfo.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) hasFc1 = true;
+            break;
+        }
+    }
+    if (!hasFc1) {
+        if (errorOut) *errorOut = "SFace model missing float32 'fc1' output";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 FaceEngine::FaceEngine() : impl_(std::make_unique<Impl>()) {}
 FaceEngine::~FaceEngine() = default;
@@ -180,6 +296,11 @@ bool FaceEngine::load(const Config &config, std::string *errorOut) {
     impl_->config = config;
     impl_->yunet.reset();
     impl_->sface.reset();
+    impl_->yunetInput.clear();
+    impl_->yunetInput.shrink_to_fit();
+    impl_->sfaceInput.clear();
+    impl_->sfaceInput.shrink_to_fit();
+    impl_->lastInnerW = impl_->lastInnerH = impl_->lastSrcW = impl_->lastDstW = 0;
 
     std::error_code ec;
     if (!std::filesystem::is_regular_file(config.yunetModelPath, ec)) {
@@ -192,27 +313,30 @@ bool FaceEngine::load(const Config &config, std::string *errorOut) {
     }
 
     try {
-        impl_->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_ERROR, "lumen-id");
+        const int wantedThreads = std::max(1, config.intraOpThreads);
+        impl_->env = acquireOrtEnv(wantedThreads);
         Ort::SessionOptions opts;
-        opts.SetIntraOpNumThreads(std::max(1, config.intraOpThreads));
-        opts.SetInterOpNumThreads(1);
+        if (impl_->env->threads == wantedThreads) {
+            opts.DisablePerSessionThreads(); // share one global non-spinning pool across YuNet + SFace
+        } else {
+            opts.SetIntraOpNumThreads(wantedThreads);
+            opts.SetInterOpNumThreads(1);
+        }
+        opts.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        opts.AddConfigEntry("session.inter_op.allow_spinning", "0");
+        opts.DisableCpuMemArena(); // prevents ~28 MB arena retention while keeping inference latency equal/faster
 
-        impl_->yunet = std::make_unique<Ort::Session>(*impl_->env, config.yunetModelPath.c_str(), opts);
-        impl_->sface = std::make_unique<Ort::Session>(*impl_->env, config.sfaceModelPath.c_str(), opts);
+        impl_->yunet = std::make_unique<Ort::Session>(impl_->env->env, config.yunetModelPath.c_str(), opts);
+        impl_->sface = std::make_unique<Ort::Session>(impl_->env->env, config.sfaceModelPath.c_str(), opts);
 
-        // The published YuNet export accepts exactly one size (640x640) and throws for any other. Models with
-        // dynamic axes report -1 and take whatever multiple of 32 they are given.
-        const auto shape = impl_->yunet->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
-        const int64_t rows = shape.size() == 4 ? shape[2] : -1;
-        const int64_t cols = shape.size() == 4 ? shape[3] : -1;
-        if (rows > 0 && (rows != cols || rows % 32 != 0 || rows > 4096)) {
-            if (errorOut) *errorOut = "YuNet model has an unsupported input size";
+        if (!validateYunetMetadata(*impl_->yunet, impl_->canvas, errorOut) ||
+            !validateSfaceMetadata(*impl_->sface, errorOut)) {
             impl_->yunet.reset();
             impl_->sface.reset();
             return false;
         }
-        impl_->canvas = rows > 0 ? int(rows) : 640;
     } catch (const std::exception &e) { // Ort::Exception is one
         if (errorOut) *errorOut = e.what();
         impl_->yunet.reset();
@@ -220,16 +344,6 @@ bool FaceEngine::load(const Config &config, std::string *errorOut) {
         return false;
     }
 
-    // A model that loads but cannot run must fail here, not look like "no face" on every frame.
-    const std::vector<uint8_t> blank(64 * 64, 0);
-    DetectStats stats;
-    detectFace(blank.data(), 64, 64, &stats);
-    if (!stats.error.empty()) {
-        if (errorOut) *errorOut = "YuNet inference failed: " + stats.error;
-        impl_->yunet.reset();
-        impl_->sface.reset();
-        return false;
-    }
     return true;
 }
 
@@ -242,23 +356,98 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
     if (stats) *stats = {};
     if (!isLoaded() || !grey || width < 32 || height < 32) return std::nullopt;
 
+    const std::lock_guard runLock(impl_->runMutex);
+
     // The picture goes into the top left corner of the canvas and the rest stays black. YuNet finds faces of up to
     // about 300 px best, so a small picture is not blown up to fill the canvas: a near face would outgrow that.
     const int canvas = impl_->canvas;
     const double fit = double(std::clamp(impl_->config.detectSide, 32, canvas)) / double(std::max(width, height));
     const uint32_t innerW = std::clamp(uint32_t(std::lround(width * fit)), 1u, uint32_t(canvas));
     const uint32_t innerH = std::clamp(uint32_t(std::lround(height * fit)), 1u, uint32_t(canvas));
-    std::vector<uint8_t> resized(size_t(innerW) * innerH);
-    resizeGreyBilinear(grey, width, height, resized.data(), innerW, innerH);
 
-    // YuNet input: [1, 3, canvas, canvas] float32 in [0, 255]
+    // YuNet input: [1, 3, canvas, canvas] float32 in [0, 255]. Reuse buffer across frames and only zero margins if shrunk.
     const size_t plane = size_t(canvas) * size_t(canvas);
-    std::vector<float> input(3 * plane, 0.0f);
-    for (uint32_t y = 0; y < innerH; ++y) {
-        for (uint32_t x = 0; x < innerW; ++x) input[size_t(y) * canvas + x] = float(resized[size_t(y) * innerW + x]);
+    auto &input = impl_->yunetInput;
+    if (input.size() != 3 * plane) {
+        input.assign(3 * plane, 0.0f);
+        impl_->lastInnerW = 0;
+        impl_->lastInnerH = 0;
+    } else {
+        const size_t cStride = size_t(canvas);
+        if (innerW < impl_->lastInnerW) {
+            const uint32_t clearH = std::max(innerH, impl_->lastInnerH);
+            const size_t clearCols = size_t(impl_->lastInnerW - innerW);
+            for (size_t p = 0; p < 3; ++p) {
+                float *base = input.data() + p * plane;
+                for (uint32_t y = 0; y < clearH; ++y) {
+                    std::memset(base + size_t(y) * cStride + innerW, 0, clearCols * sizeof(float));
+                }
+            }
+        }
+        if (innerH < impl_->lastInnerH) {
+            const size_t clearCols = size_t(std::max(innerW, impl_->lastInnerW));
+            for (size_t p = 0; p < 3; ++p) {
+                float *base = input.data() + p * plane;
+                for (uint32_t y = innerH; y < impl_->lastInnerH; ++y) {
+                    std::memset(base + size_t(y) * cStride, 0, clearCols * sizeof(float));
+                }
+            }
+        }
     }
-    std::copy_n(input.begin(), plane, input.begin() + ptrdiff_t(plane));
-    std::copy_n(input.begin(), plane, input.begin() + ptrdiff_t(2 * plane));
+    impl_->lastInnerW = innerW;
+    impl_->lastInnerH = innerH;
+
+    // Cache horizontal bilinear indices/weights for the current (width, innerW) pair.
+    if (impl_->lastSrcW != width || impl_->lastDstW != innerW) {
+        impl_->lastSrcW = width;
+        impl_->lastDstW = innerW;
+        impl_->x0Lut.resize(innerW);
+        impl_->x1Lut.resize(innerW);
+        impl_->wxLut.resize(innerW);
+        const float scaleX = float(width) / float(innerW);
+        const float maxSrcX = float(width - 1);
+        for (uint32_t x = 0; x < innerW; ++x) {
+            const float sx = std::clamp((float(x) + 0.5f) * scaleX - 0.5f, 0.0f, maxSrcX);
+            const uint32_t x0 = static_cast<uint32_t>(sx);
+            impl_->x0Lut[x] = x0;
+            impl_->x1Lut[x] = std::min(x0 + 1, width - 1);
+            impl_->wxLut[x] = sx - float(x0);
+        }
+    }
+
+    // Fused bilinear resize straight into all 3 CHW planes of the top-left innerW x innerH region (exact uint8 rounding).
+    const float scaleY = float(height) / float(innerH);
+    const float maxSrcY = float(height - 1);
+    const uint32_t *x0Lut = impl_->x0Lut.data();
+    const uint32_t *x1Lut = impl_->x1Lut.data();
+    const float *wxLut = impl_->wxLut.data();
+    float *plane0 = input.data();
+    float *plane1 = plane0 + plane;
+    float *plane2 = plane1 + plane;
+    for (uint32_t y = 0; y < innerH; ++y) {
+        const float sy = std::clamp((float(y) + 0.5f) * scaleY - 0.5f, 0.0f, maxSrcY);
+        const uint32_t y0 = static_cast<uint32_t>(sy);
+        const uint32_t y1 = std::min(y0 + 1, height - 1);
+        const float wy = sy - float(y0);
+        const float invWy = 1.0f - wy;
+        const uint8_t *row0 = grey + size_t(y0) * width;
+        const uint8_t *row1 = grey + size_t(y1) * width;
+        const size_t rowOff = size_t(y) * size_t(canvas);
+        float *p0 = plane0 + rowOff;
+        float *p1 = plane1 + rowOff;
+        float *p2 = plane2 + rowOff;
+        for (uint32_t x = 0; x < innerW; ++x) {
+            const uint32_t x0 = x0Lut[x], x1 = x1Lut[x];
+            const float wx = wxLut[x];
+            const float invWx = 1.0f - wx;
+            const float top = row0[x0] * invWx + row0[x1] * wx;
+            const float bot = row1[x0] * invWx + row1[x1] * wx;
+            const float val = float(static_cast<uint8_t>(std::clamp(std::lround(top * invWy + bot * wy), 0L, 255L)));
+            p0[x] = val;
+            p1[x] = val;
+            p2[x] = val;
+        }
+    }
 
     const std::array<int64_t, 4> inShape = {1, 3, canvas, canvas};
     static constexpr const char *kInNames[] = {"input"};
@@ -293,7 +482,10 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
     }
 
     const float scaleX = float(width) / float(innerW);
-    const float scaleY = float(height) / float(innerH);
+    const float scaleYOut = float(height) / float(innerH);
+    const float thresh = impl_->config.detectThreshold;
+    const float threshSq = thresh * thresh;
+    float maxProd = 0.0f;
     constexpr std::array<int, 3> kStrides = {8, 16, 32};
 
     std::vector<DetectedFace> candidates;
@@ -308,9 +500,11 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
                 const size_t idx = size_t(r * cols + c);
                 const float cScore = std::clamp(cls[idx], 0.0f, 1.0f);
                 const float oScore = std::clamp(obj[idx], 0.0f, 1.0f);
-                const float score = std::sqrt(cScore * oScore);
-                if (stats) stats->maxScore = std::max(stats->maxScore, score);
-                if (!(score >= impl_->config.detectThreshold)) continue; // nor what is no number: it cannot be sorted
+                const float prod = cScore * oScore;
+                if (prod > maxProd) maxProd = prod;
+                if (!(prod >= threshSq)) continue; // nor what is no number: it cannot be sorted
+                const float score = std::sqrt(prod);
+                if (!(score >= thresh)) continue;
 
                 const float cx = (float(c) + bbox[idx * 4 + 0]) * float(stride);
                 const float cy = (float(r) + bbox[idx * 4 + 1]) * float(stride);
@@ -319,20 +513,21 @@ std::optional<DetectedFace> FaceEngine::detectFace(const uint8_t *grey, uint32_t
 
                 DetectedFace face;
                 face.x = (cx - bw * 0.5f) * scaleX;
-                face.y = (cy - bh * 0.5f) * scaleY;
+                face.y = (cy - bh * 0.5f) * scaleYOut;
                 face.width = bw * scaleX;
-                face.height = bh * scaleY;
+                face.height = bh * scaleYOut;
                 face.score = score;
                 if (face.width < impl_->config.minFacePixels || face.height < impl_->config.minFacePixels) continue;
 
                 for (size_t k = 0; k < 5; ++k) {
                     face.landmarks[k].x = (float(c) + kps[idx * 10 + 2 * k + 0]) * float(stride) * scaleX;
-                    face.landmarks[k].y = (float(r) + kps[idx * 10 + 2 * k + 1]) * float(stride) * scaleY;
+                    face.landmarks[k].y = (float(r) + kps[idx * 10 + 2 * k + 1]) * float(stride) * scaleYOut;
                 }
                 if (isPlausible(face, width, height)) candidates.push_back(face);
             }
         }
     }
+    if (stats) stats->maxScore = std::sqrt(maxProd);
 
     if (candidates.empty()) return std::nullopt;
 
@@ -369,14 +564,20 @@ std::optional<Embedding> FaceEngine::extractEmbedding(const uint8_t *grey, uint3
     std::array<uint8_t, kSfaceSize * kSfaceSize> crop{};
     warpAlignedFace112(grey, width, height, invMap, crop.data());
 
-    // SFace input: [1, 3, 112, 112] float32 in [0, 255]
+    const std::lock_guard runLock(impl_->runMutex);
+
+    // SFace input: [1, 3, 112, 112] float32 in [0, 255]. Reuse persistent buffer across calls.
     constexpr size_t plane = size_t(kSfaceSize) * kSfaceSize;
-    std::vector<float> input(3 * plane);
+    auto &input = impl_->sfaceInput;
+    if (input.size() != 3 * plane) input.resize(3 * plane);
+    float *p0 = input.data();
+    float *p1 = p0 + plane;
+    float *p2 = p1 + plane;
     for (size_t i = 0; i < plane; ++i) {
         const float v = float(crop[i]);
-        input[i] = v;
-        input[plane + i] = v;
-        input[2 * plane + i] = v;
+        p0[i] = v;
+        p1[i] = v;
+        p2[i] = v;
     }
 
     const std::array<int64_t, 4> inShape = {1, 3, kSfaceSize, kSfaceSize};
@@ -397,6 +598,17 @@ std::optional<Embedding> FaceEngine::extractEmbedding(const uint8_t *grey, uint3
     }
     l2Normalize(emb);
     return emb;
+}
+
+void FaceEngine::trimScratch() const {
+    if (!impl_) return;
+    const std::lock_guard runLock(impl_->runMutex);
+    std::vector<float>().swap(impl_->yunetInput);
+    std::vector<float>().swap(impl_->sfaceInput);
+    std::vector<uint32_t>().swap(impl_->x0Lut);
+    std::vector<uint32_t>().swap(impl_->x1Lut);
+    std::vector<float>().swap(impl_->wxLut);
+    impl_->lastInnerW = impl_->lastInnerH = impl_->lastSrcW = impl_->lastDstW = 0;
 }
 
 } // namespace lumen_id

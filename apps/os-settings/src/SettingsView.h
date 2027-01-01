@@ -48,5 +48,13 @@ class SettingsView final : public uiui::ViewController {
     Node side_, rule_, sideDrag_, drag_; // the empty parts of the top move the window
     std::shared_ptr<Label> name_, title_, summary_;
     std::array<std::shared_ptr<PressButton>, 3> windowButtons_; // minimize, maximize, close
+    std::optional<bool> lastAppearanceDark_;
+    bool chromeLaidOut_ = false, chromeDark_ = false;
+    ipr::Size chromeSize_{};
+    double chromeScale_ = 0;
+    const Page *chromePage_ = nullptr;
+    bool headerLaidOut_ = false, headerDark_ = false, headerLeft_ = false, headerMax_ = false;
+    double headerWidth_ = 0, headerScale_ = 0, headerTitleWidth_ = 0;
+    std::string headerTitle_, headerSummary_;
 };
 } // namespace settings

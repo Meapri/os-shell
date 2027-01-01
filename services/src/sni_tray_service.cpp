@@ -124,6 +124,26 @@ bool readMenuNode(sd_bus_message* m, MenuItem& out, int depth) {
     return sd_bus_message_exit_container(m) >= 0;
 }
 
+bool samePixmaps(const std::vector<ImagePtr>& a, const std::vector<ImagePtr>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i] == b[i]) continue;
+        if (!a[i] || !b[i] || a[i]->width != b[i]->width || a[i]->height != b[i]->height
+            || a[i]->premultiplied != b[i]->premultiplied || a[i]->pixels != b[i]->pixels)
+            return false;
+    }
+    return true;
+}
+
+bool sameTrayItem(const TrayItem& a, const TrayItem& b) {
+    return a.key == b.key && a.busName == b.busName && a.path == b.path && a.id == b.id && a.title == b.title
+        && a.category == b.category && a.status == b.status && a.iconName == b.iconName
+        && a.attentionIconName == b.attentionIconName && a.overlayIconName == b.overlayIconName
+        && a.iconThemePath == b.iconThemePath && a.tooltipTitle == b.tooltipTitle && a.tooltipText == b.tooltipText
+        && a.menuPath == b.menuPath && a.itemIsMenu == b.itemIsMenu && samePixmaps(a.iconPixmaps, b.iconPixmaps)
+        && samePixmaps(a.attentionPixmaps, b.attentionPixmaps) && samePixmaps(a.overlayPixmaps, b.overlayPixmaps);
+}
+
 } // namespace
 
 struct SniTrayService::Entry {
@@ -357,9 +377,11 @@ void SniTrayService::refreshItem(const std::string& key) {
             if (!e->loaded) removeItem(key);
             return;
         }
+        const bool wasLoaded = e->loaded;
+        const TrayItem before = e->item;
         readItem(*e, m);
         e->loaded = true;
-        changed.emit();
+        if (!wasLoaded || !sameTrayItem(before, e->item)) changed.emit();
     });
 }
 

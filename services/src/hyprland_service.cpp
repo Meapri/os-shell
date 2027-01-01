@@ -55,16 +55,22 @@ int64_t nowMs() {
 
 // "55f4…" or "0x55f4…" -> "0x55f4…"; empty for anything that is not a hexadecimal address, so
 // nothing else can reach the Lua code below
-std::string normalAddress(std::string_view address) {
+// Stack-allocated address normalizer for zero-allocation lookups
+std::string_view normalAddressBuf(std::string_view address, char (&buf)[20]) {
     if (address.starts_with("0x")) address.remove_prefix(2);
     if (address.empty() || address.size() > 16) return {};
     for (const char c : address)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return {};
-    std::string out;
-    out.reserve(2 + address.size());
-    out.append("0x");
-    out.append(address);
-    return out;
+    buf[0] = '0';
+    buf[1] = 'x';
+    std::copy(address.begin(), address.end(), buf + 2);
+    return {buf, 2 + address.size()};
+}
+
+std::string normalAddress(std::string_view address) {
+    char buf[20];
+    const std::string_view view = normalAddressBuf(address, buf);
+    return std::string(view);
 }
 
 // Zero-allocation event field splitter: the last field keeps its commas (titles)
@@ -508,7 +514,7 @@ void HyprlandService::onEvent(std::string_view line) {
                || name.starts_with("monitoradded") || name.starts_with("monitorremoved")) {
         scheduleMask(kState);
     }
-    event.emit(std::string(name), std::string(data));
+    if (!event.empty()) event.emit(std::string(name), std::string(data));
 }
 
 // Events come in bursts: one refresh after a few milliseconds covers them all
@@ -650,15 +656,7 @@ bool HyprlandService::applyState(const std::string& clients, const std::string& 
 
     const int prevFocused = focusedWorkspace_;
     const std::string prevActive = active_;
-    if (stateChanged) {
-        rebuildWorkspaces();
-    } else {
-        // Still verify derived workspace info in case only workspace counts changed
-        const auto prevUser = user_;
-        const auto prevAgents = agents_;
-        rebuildWorkspaces();
-        if (focusedWorkspace_ != prevFocused || user_ != prevUser || agents_ != prevAgents) stateChanged = true;
-    }
+    if (stateChanged) rebuildWorkspaces();
 
     // The history knows the focus even when no focus event has arrived yet
     if (!ready_ || !find(active_)) {
@@ -716,7 +714,9 @@ HyprWindow* HyprlandService::find(std::string_view address) {
 }
 
 const HyprWindow* HyprlandService::window(std::string_view address) const {
-    const std::string wanted = normalAddress(address);
+    char buf[20];
+    const std::string_view wanted = normalAddressBuf(address, buf);
+    if (wanted.empty()) return nullptr;
     for (const HyprWindow& w : windows_)
         if (w.address == wanted) return &w;
     return nullptr;

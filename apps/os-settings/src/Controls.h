@@ -55,7 +55,16 @@ class PressButton final : public uiui::Button {
     void stateDidChange() override;
     void fill(double seconds);
     Color rest_ = Color::clear(), hover_ = Color::clear(), press_ = Color::clear();
-    bool hovered_ = false;
+    Color currentFill_ = Color::clear();
+    bool hovered_ = false, fillsSet_ = false, fillApplied_ = false;
+    bool configured_ = false;
+    std::string title_;
+    double fontSize_ = 0;
+    FontWeight weight_ = FontWeight::Medium;
+    Color ink_ = Color::clear();
+    Picture image_;
+    double padding_ = 0, gap_ = 0, cornerRadius_ = -1;
+    bool leading_ = false;
 };
 
 void paintLabels(const Node &view, Color color); // every label in a control of the SDK
@@ -80,10 +89,12 @@ class Form {
     template <class T = View> std::shared_ptr<T> place(const Node &parent, ipr::Rect frame) {
         auto &slot = slots_[parent];
         std::shared_ptr<T> view;
-        if (slot.used < slot.nodes.size()) {
-            auto &old = *slot.nodes[slot.used];
+        bool created = false;
+        const size_t index = slot.used;
+        if (index < slot.nodes.size()) {
+            auto &old = *slot.nodes[index];
             if (typeid(old) == typeid(T) && old.superview() == parent)
-                view = std::static_pointer_cast<T>(slot.nodes[slot.used]);
+                view = std::static_pointer_cast<T>(slot.nodes[index]);
             else
                 trim(slot);
         }
@@ -91,10 +102,16 @@ class Form {
             view = std::make_shared<T>();
             parent->addSubview(view);
             slot.nodes.push_back(view);
+            slot.frames.push_back(frame);
+            slot.themes.push_back(-1);
+            created = true;
         }
         ++slot.used;
         order_.push_back(view);
-        view->setFrame(frame);
+        if (created || slot.frames[index] != frame) {
+            slot.frames[index] = frame;
+            view->setFrame(frame);
+        }
         return view;
     }
 
@@ -142,6 +159,8 @@ class Form {
                                        Color hover, Color held);
     struct Slot {
         std::vector<Node> nodes;
+        std::vector<ipr::Rect> frames;
+        std::vector<int8_t> themes; // -1 unstyled, 0 light, 1 dark
         size_t used = 0; // in this pass
     };
     static void trim(Slot &slot);

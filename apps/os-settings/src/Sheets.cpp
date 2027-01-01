@@ -20,13 +20,15 @@ class InfraredFrame final : public ipr::ImageSource {
     bool rasterize(size_t width, size_t height, ipr::Size, std::vector<uint8_t> &pixels) const override {
         if (!side_ || data_.size() != side_ * side_ || !width || !height) return false;
         pixels.resize(width * height * 4);
+        std::vector<size_t> xMap(width);
+        for (size_t x = 0; x < width; ++x) xMap[x] = side_ - 1 - (x * side_ / width);
+        auto *dst = reinterpret_cast<uint32_t *>(pixels.data());
         for (size_t y = 0; y < height; ++y) {
-            const size_t row = (y * side_ / height) * side_;
+            const uint8_t *srcRow = data_.data() + (y * side_ / height) * side_;
+            uint32_t *dstRow = dst + y * width;
             for (size_t x = 0; x < width; ++x) {
-                const uint8_t value = data_[row + side_ - 1 - x * side_ / width];
-                auto *pixel = pixels.data() + 4 * (y * width + x);
-                pixel[0] = pixel[1] = pixel[2] = value;
-                pixel[3] = 255;
+                const uint32_t v = srcRow[xMap[x]];
+                dstRow[x] = 0xFF000000u | (v << 16) | (v << 8) | v;
             }
         }
         return true;

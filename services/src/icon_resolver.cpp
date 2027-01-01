@@ -17,7 +17,7 @@ namespace os_services {
 namespace {
 
 constexpr size_t kImagesCached = 64;
-constexpr size_t kMaxCachedBytes = 8u << 20; // 8 MiB decoded RGBA cache budget
+constexpr size_t kMaxCachedBytes = 2u << 20; // 2 MiB decoded RGBA cache budget
 constexpr size_t kMaxCachedPaths = 4096;
 constexpr int kMaxSize = 2048;
 constexpr uint64_t kMaxPngPixels = 40'000'000; // an 8K picture, 160 MB while it is scaled
@@ -207,12 +207,22 @@ bool IconResolver::reload() {
     // An app that was just installed may have brought the icon that was missing before
     std::erase_if(paths_, [](const auto& entry) { return entry.second.empty(); });
     themes_.clear();
+    themeOrder_.clear();
     if (now == theme_) return false;
     theme_ = now;
     paths_.clear();
     images_.clear();
     imageIndex_.clear();
+    cachedBytes_ = 0;
     return true;
+}
+
+void IconResolver::trimImages(size_t maxEntries, size_t maxBytes) {
+    while (images_.size() > maxEntries || (cachedBytes_ > maxBytes && !images_.empty())) {
+        cachedBytes_ -= images_.back().second->pixels.size();
+        imageIndex_.erase(images_.back().first);
+        images_.pop_back();
+    }
 }
 
 const IconResolver::Theme& IconResolver::themeData(const std::string& name) {
@@ -330,14 +340,15 @@ void IconResolver::collectThemes(const std::string& name, std::vector<std::strin
 }
 
 std::string IconResolver::findInThemes(const std::string& icon, int size, int scale) {
-    std::vector<std::string> themes;
-    collectThemes(theme_, themes);
-    std::erase(themes, "hicolor");
-    themes.push_back("hicolor"); // always the last resort
+    if (themeOrder_.empty()) {
+        collectThemes(theme_, themeOrder_);
+        std::erase(themeOrder_, "hicolor");
+        themeOrder_.push_back("hicolor"); // always the last resort
+    }
 
     std::string probe;
     std::vector<std::pair<int, size_t>> fallback;
-    for (const std::string& name : themes) {
+    for (const std::string& name : themeOrder_) {
         const auto& dirs = themeData(name).directories;
         fallback.clear();
         // Pass 1: exact size matches in theme order (return immediately on first hit)
@@ -475,11 +486,10 @@ ImagePtr IconResolver::load(std::string_view icon, int size, Alpha alpha, const 
     if (!image) return nullptr;
     images_.emplace_front(key, image);
     imageIndex_[std::move(key)] = images_.begin();
-    // Enforce explicit bounded LRU: <= 64 icons AND <= 8 MiB decoded RGBA pixels
-    size_t totalBytes = 0;
-    for (const auto& entry : images_) totalBytes += entry.second->pixels.size();
-    while (images_.size() > kImagesCached || (totalBytes > kMaxCachedBytes && images_.size() > 1)) {
-        totalBytes -= images_.back().second->pixels.size();
+    cachedBytes_ += image->pixels.size();
+    // Enforce explicit bounded LRU: <= 64 icons AND <= 2 MiB decoded RGBA pixels
+    while (images_.size() > kImagesCached || (cachedBytes_ > kMaxCachedBytes && images_.size() > 1)) {
+        cachedBytes_ -= images_.back().second->pixels.size();
         imageIndex_.erase(images_.back().first);
         images_.pop_back();
     }

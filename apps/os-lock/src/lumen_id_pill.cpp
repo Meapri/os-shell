@@ -82,6 +82,8 @@ LumenIdPill::LumenIdPill(uiui::wayland::EventLoop &loop, std::function<void()> o
     };
     face_->setContentGravity(ipr::ContentGravity::Center);
     face_->setUserInteractionEnabled(false);
+    // Wide, feather-soft ambient shadow (never a tight outline) so white/emerald glyphs stay legible over bright highlights.
+    addSoftShadow(*face_, 8.0, 1.0, 0.28f);
 }
 
 LumenIdPill::~LumenIdPill() {
@@ -314,8 +316,6 @@ void LumenIdPill::apply() {
     if (!isVisible()) return;
     const auto next = pose();
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-    // Wide, feather-soft ambient shadow (never a tight outline) so white/emerald glyphs stay legible over bright highlights.
-    addSoftShadow(*face_, 8.0, 1.0, 0.28f);
     if (!face_->image() || next != drawn_ || scale != drawnScale_) face_->setImage(faceIdImage(next, scale));
     drawn_ = next;
     drawnScale_ = scale;

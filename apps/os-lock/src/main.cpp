@@ -308,8 +308,9 @@ public:
                 prefetch = std::make_shared<SilkPrefetch>();
                 prefetch->start(pxW, pxH, initialLight_, shadeOn(output.name).of(initialLight_));
                 if (makesWay_) {
-                    auto &curtain = prefetched_[output.name] = std::make_shared<SilkPrefetch>();
-                    curtain->start(pxW, pxH, initialLight_, shadeOn(output.name).of(initialLight_));
+                    // Share the single pre-rendered wallpaper buffer between the cover and the lock surface:
+                    // avoids rendering the same 1920x1200 wallpaper twice on startup and cuts peak RAM in half.
+                    prefetched_[output.name] = prefetch;
                 }
             }
             screen.controller = makeController(output.name, std::move(prefetch));
@@ -799,8 +800,11 @@ int run(int argc, char **argv) {
     // Create the Vulkan device concurrently with Wayland connection, silk pre-rendering, and controller setup.
     auto deviceFuture = std::async(std::launch::async, [] { return wayland::IprVulkanSurfaceBackend::createDevice(); });
 
-    // Reading a picture of one's own takes as long. The painters wait for this one, and read none themselves.
-    auto wallpaperFuture = std::async(std::launch::async, os_shell::core::loadWallpaper);
+    // Reading a picture of one's own takes as long. Only spawn when a custom wallpaper file is configured.
+    std::future<std::shared_ptr<const uiui::Image>> wallpaperFuture;
+    if (!os_shell::core::wallpaperFile().empty()) {
+        wallpaperFuture = std::async(std::launch::async, os_shell::core::loadWallpaper);
+    }
 
     // Measure the solid clock glyphs concurrently while Vulkan starts up.
     const auto clockFuture = std::async(std::launch::async, [] { clockSolidLayout(clockText(localTime(std::time(nullptr)))); });
@@ -851,10 +855,12 @@ int run(int argc, char **argv) {
         }
     }
 
-    try {
-        wallpaperFuture.get(); // painted by now: 9 MB less
-    } catch (const std::exception &error) {
-        std::fprintf(stderr, "os-lock: no wallpaper: %s\n", error.what());
+    if (wallpaperFuture.valid()) {
+        try {
+            wallpaperFuture.get(); // painted by now: release raw decoded image so idle RSS stays minimal
+        } catch (const std::exception &error) {
+            std::fprintf(stderr, "os-lock: no wallpaper: %s\n", error.what());
+        }
     }
 
     std::unique_ptr<wayland::EventLoop::Watch> console;

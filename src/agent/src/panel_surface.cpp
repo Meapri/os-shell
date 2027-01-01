@@ -1,6 +1,7 @@
 #include "panel_surface.hpp"
 #include "os_shell/glass.hpp"
 
+#include <malloc.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
@@ -106,11 +107,13 @@ bool PanelSurface::prepare(wayland::LayerConfig config, std::optional<int> left)
     host_->setAdaptiveAppearance(true);
     host_->setKeyHandler([this](const auto &event) { return handleKey(event); });
     host_->setClosedHandler([this] { suspend(); });
-    closeTimer_ = std::make_unique<wayland::Timer>(ctx.app.loop(), [this] { finishHide(); });
-    noticeTimer_ = std::make_unique<wayland::Timer>(ctx.app.loop(), [this] {
-        clearNotice();
-        if (visible_) refresh();
-    });
+    if (!closeTimer_) closeTimer_ = std::make_unique<wayland::Timer>(ctx.app.loop(), [this] { finishHide(); });
+    if (!noticeTimer_) {
+        noticeTimer_ = std::make_unique<wayland::Timer>(ctx.app.loop(), [this] {
+            clearNotice();
+            if (visible_) refresh();
+        });
+    }
     return true;
 }
 
@@ -215,7 +218,24 @@ void PanelSurface::finishHide() {
     fade_.cancel();
     resize_.cancel();
     travel_.cancel();
-    host_->hide();
+    if (closeTimer_) closeTimer_->stop();
+    if (noticeTimer_) noticeTimer_->stop();
+    frames_ += host_->surface().stats().presents;
+    auto oldHost = std::move(host_);
+    oldHost->hide();
+    teardown();
+    root.reset();
+    glass_.reset();
+    sheet.reset();
+    field.reset();
+    spinner.reset();
+    send.reset();
+    noticeText_.reset();
+    noticeIcon_.reset();
+    sendStops_ = false;
+    loading_.clear();
+    oldHost.reset();
+    ::malloc_trim(0);
 }
 
 void PanelSurface::transfer(Action openOther) {
@@ -237,12 +257,10 @@ void PanelSurface::shutdown() {
     noticeTimer_.reset();
     clipboard_.reset();
     finishHide();
-    if (host_) frames_ = host_->surface().stats().presents;
-    host_.reset();
 }
 
 uint64_t PanelSurface::presents() const {
-    return host_ ? host_->surface().stats().presents : frames_;
+    return frames_ + (host_ ? host_->surface().stats().presents : 0);
 }
 
 void PanelSurface::setAppearance(bool light) {
@@ -296,7 +314,7 @@ void PanelSurface::ask(os_services::AgentAsk question) {
         if (ok) {
             taskId = id;
         } else {
-            if (field->displayText().empty()) setDraft(draft);
+            if (field && field->displayText().empty()) setDraft(draft);
             if (visible_) notify(id);
         }
         update();

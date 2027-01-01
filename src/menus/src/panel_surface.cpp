@@ -5,6 +5,8 @@
 
 #include "UiUi/Events/EventDispatcher.h"
 
+#include <malloc.h>
+
 namespace os_shell::menus {
 
 using namespace uiui;
@@ -41,6 +43,7 @@ PanelSurface::PanelSurface(
     : context_(context), config_(std::move(config)), deadline_(context.app.loop(), [this] { finishHiding(); }),
       afterTimer_(context.app.loop(), [this] {
           for (const auto &task : std::exchange(after_, {})) task();
+          scheduleIdle();
       }),
       light_(context.isLight()), entrance_(entrance) {
     host_ = LinuxHost::createPanel(context.app, config_, context.makeBackend(), [&] {
@@ -68,6 +71,7 @@ PanelSurface::PanelSurface(
         ++generation_;
         deadline_.stop();
         if (onClosed) onClosed();
+        scheduleIdle();
     });
     if (auto *system = context.services.system)
         themeListener_ = system->themeChanged.connect([this] { setAppearance(context_.isLight()); });
@@ -186,7 +190,20 @@ void PanelSurface::finishHiding() {
     if (presented_) return;
     host_->hide();
     if (onHidden) onHidden();
+    ::malloc_trim(0);
     if (!after_.empty()) afterTimer_.start(kFocusDelay);
+    else scheduleIdle();
+}
+
+void PanelSurface::scheduleIdle() {
+    if (presented_ || !after_.empty() || !onIdle) return;
+    const unsigned generation = generation_;
+    post([this, generation] {
+        if (generation == generation_ && !presented_ && after_.empty() && onIdle) {
+            auto callback = onIdle;
+            callback();
+        }
+    });
 }
 
 } // namespace os_shell::menus

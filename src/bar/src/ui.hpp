@@ -110,6 +110,7 @@ class Badge final : public uiui::View {
     private:
     std::shared_ptr<uiui::View> plate_;
     std::shared_ptr<uiui::Label> label_;
+    std::optional<PointD> lastCenter_;
 };
 
 // An image centered in its bounds at its own size, on whole pixels
@@ -252,6 +253,8 @@ class Overlay {
 
     const std::shared_ptr<RootView> &root();
     uiui::LinuxHost &host();
+    uiui::LinuxHost *hostIfCreated() const { return host_.get(); }
+    uint64_t retiredFrames() const { return retiredFrames_; }
     bool hasHost() const { return bool(host_); }
     bool isOpen() const { return open_; }
     const std::string &output() const { return output_; }
@@ -292,6 +295,7 @@ class Overlay {
     double enterDuration_ = 0;
     int enterLooks_ = 0;
     uint64_t framesBefore_ = 0;
+    uint64_t retiredFrames_ = 0;
 };
 
 // The output a panel is on: the named one, else the first

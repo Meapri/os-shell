@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <thread>
 #include <vector>
@@ -42,11 +43,12 @@ public:
     SilkPrefetch &operator=(const SilkPrefetch &) = delete;
 
     void start(int width, int height, bool light, float shade);
-    bool take(int width, int height, bool light, float shade, std::vector<uint8_t> &out);
+    bool take(int width, int height, bool light, float shade, std::vector<uint8_t> &out, bool keepForPeer = false);
     void clear();
 
 private:
     void join();
+    std::mutex mutex_;
     std::thread worker_;
     int width_ = 0, height_ = 0;
     bool light_ = false;

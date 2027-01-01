@@ -172,7 +172,6 @@ int run(const Options &options) {
     if (!closedEarly && host->surface().stats().presents) {
         if (options.stats) std::cout << "presented " << now() << std::endl;
         model.startDeferred();
-        root->refresh();
     }
     const int code = closedEarly ? 0 : app->run();
     ipc.reset();

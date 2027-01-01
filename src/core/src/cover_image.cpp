@@ -72,6 +72,9 @@ bool renderCover(const ipr::ImageSource &picture, std::span<uint8_t> bgra, int w
             }
         }
     });
+    // Source bitmap is no longer needed during the vertical pass; free it early to cut peak RSS.
+    from.clear();
+    from.shrink_to_fit();
     inStripes(height, parallel, [&](int begin, int end) {
         std::vector<float> sum(line);
         for (int y = begin; y < end; ++y) {

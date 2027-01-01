@@ -657,7 +657,15 @@ TEST(icon_theme_lookup) {
     CHECK_EQ(icons.find("missing", 24), "");
     CHECK_EQ(icons.find("../../etc/passwd", 24), "");
     CHECK_EQ(icons.find("file://" + root + "child/16x16/apps/%61.svg", 24), root + "child/16x16/apps/a.svg");
-    CHECK(icons.load("a", 48) == icons.load("a", 48)); // cached
+    const ImagePtr a48 = icons.load("a", 48);
+    CHECK(a48 && a48 == icons.load("a", 48)); // cached
+    const ImagePtr b24 = icons.load("b", 24);
+    REQUIRE(b24);
+    icons.trimImages(1, 64u << 10);
+    CHECK(icons.load("b", 24) == b24); // most recently used survives trim
+    CHECK(icons.load("a", 48) != a48); // older entry evicted and re-rasterized
+    icons.clearImages();
+    CHECK(icons.load("b", 24) != b24);
     tmp.write("data/icons/hicolor/32x32/apps/missing.svg", svg);
     tmp.write("config/gtk-3.0/settings.ini", "[Settings]\ngtk-icon-theme-name=parent\n");
     CHECK(icons.reload());

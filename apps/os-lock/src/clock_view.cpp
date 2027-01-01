@@ -56,7 +56,7 @@ public:
 
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
         if (contentSize != pixelSize() || width < size_t(width_) || height < size_t(height_)) return false;
-        pixels.assign(width * height * 4, 0);
+        pixels.resize(width * height * 4);
         return renderClockSolid(layout_, scale_, pixels, width_, height_, int(width * 4));
     }
 
@@ -140,7 +140,11 @@ void ClockView::layoutSubviews() {
         maskView_->setTraitOverrides(overrides);
     }
     date_->setFrame(snapped({0, kDateTop, size.width, kDateHeight}, *this));
-    const auto layout = clockSolidLayout(time_);
+    if (time_ != layoutTime_ || cachedLayout_.height <= 0) {
+        layoutTime_ = time_;
+        cachedLayout_ = clockSolidLayout(time_);
+    }
+    const auto &layout = cachedLayout_;
     const auto area = snapped({(size.width - layout.width) / 2, kDigitsTop, layout.width, layout.height}, *this);
     digits_->setFrame(area);
     if (time_ != drawnTime_ || scale != drawnScale_) {

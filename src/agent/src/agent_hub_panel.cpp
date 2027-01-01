@@ -95,9 +95,35 @@ struct AgentHubPanel::Impl final : PanelSurface {
 
     void closing() override {
         gate.close();
-        image->setImage(nullptr);
-        previewStatus->setHidden(false);
-        rail->rest();
+        if (image) image->setImage(nullptr);
+        if (previewStatus) previewStatus->setHidden(false);
+        if (rail) rail->rest();
+        for (const auto &row : windowRows) row->removeFromSuperview();
+        windowRows.clear();
+        windows.clear();
+    }
+
+    void teardown() override {
+        rail.reset();
+        log.reset();
+        page.reset();
+        question.reset();
+        about.reset();
+        status.reset();
+        spaceName.reset();
+        previewStatus.reset();
+        ask_.reset();
+        close.reset();
+        copy.reset();
+        jump.reset();
+        spaceView.reset();
+        image.reset();
+        pages.reset();
+        windowList.reset();
+        windowRows.clear();
+        windows.clear();
+        spaces.clear();
+        space = 0;
     }
 
     // ---- Building ----

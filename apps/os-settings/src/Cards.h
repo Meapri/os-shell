@@ -70,6 +70,7 @@ class Cards final : public uiui::CollectionViewDataSource {
     std::shared_ptr<uiui::CollectionView> view_;
     uiui::CollectionView::CellRegistration<Cell, Item> cells_;
     std::vector<std::vector<Item>> shown_, next_;
+    std::vector<uiui::IndexPath> changed_;
     std::map<std::string, Node> boxes_, nextBoxes_;
     Theme theme_{false};
 };

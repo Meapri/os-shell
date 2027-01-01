@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <unordered_map>
 
 namespace settings {
 using namespace os_shell;
@@ -44,6 +45,13 @@ class TrackTap final : public TapGestureRecognizer {
 // A white knob is lost on a white card without a shadow of its own. The SDK sets its fainter one again whenever a
 // color changes, so this follows every layout.
 class ShadedSlider final : public CompactSlider {
+    public:
+    bool styled = false;
+    bool styledDark = false;
+    bool iconsSet = false;
+    ipr::Size thumbSize{};
+    ipr::Point thumb0{}, thumb1{};
+
     protected:
     void layoutSubviews() override {
         Slider::layoutSubviews();
@@ -57,6 +65,36 @@ class ShadedSlider final : public CompactSlider {
         Slider::tintColorDidChange();
         setNeedsLayout();
     }
+};
+
+class StyledSegments final : public SegmentedControl {
+    public:
+    bool styled = false;
+    bool styledDark = false;
+    bool styledEnabled = true;
+    ipr::Rect styledFrame{};
+    std::vector<std::string> labels;
+    std::vector<ipr::Rect> cachedFrames;
+};
+
+class CachedLabel final : public Label {
+    public:
+    bool configured = false;
+    bool isParagraph = false;
+    std::string cachedText;
+    double cachedSize = 0;
+    FontWeight cachedWeight = FontWeight::Medium;
+    Color cachedColor = Color::clear();
+    TextAlignment cachedAlignment = TextAlignment::Left;
+    double cachedWidth = 0;
+    double cachedHeight = 0;
+};
+
+class CachedImageView final : public ImageView {
+    public:
+    bool configured = false;
+    Picture cachedPicture;
+    Color cachedTint = Color::clear();
 };
 
 // The SDK's own greys lean towards blue. The part named `layer` of a control gets one that does not.
@@ -107,6 +145,8 @@ void Targets::print(const Node &window, const Find &find) const {
 // ---- PressButton ----
 
 void PressButton::setFills(Color rest, Color hover, Color press) {
+    if (fillsSet_ && rest_ == rest && hover_ == hover && press_ == press) return;
+    fillsSet_ = true;
     rest_ = rest;
     hover_ = hover;
     press_ = press;
@@ -115,6 +155,21 @@ void PressButton::setFills(Color rest, Color hover, Color press) {
 
 void PressButton::setContent(const std::string &title, const Type &type, Color ink, Picture image, double padding,
                              double gap, bool leading) {
+    const double radius = std::min(bounds().size.height / 2, 22.);
+    if (configured_ && title_ == title && fontSize_ == type.size && weight_ == type.weight && ink_ == ink &&
+        image_ == image && padding_ == padding && gap_ == gap && leading_ == leading && cornerRadius_ == radius)
+        return;
+    configured_ = true;
+    title_ = title;
+    fontSize_ = type.size;
+    weight_ = type.weight;
+    ink_ = ink;
+    image_ = image;
+    padding_ = padding;
+    gap_ = gap;
+    leading_ = leading;
+    cornerRadius_ = radius;
+
     ButtonConfiguration config;
     config.style = ButtonConfiguration::Style::Plain;
     if (!title.empty()) config.title = title;
@@ -123,7 +178,7 @@ void PressButton::setContent(const std::string &title, const Type &type, Color i
     config.contentInsets = {0, padding, 0, leading ? 0 : padding};
     config.imagePadding = config.title && image ? gap : 0;
     config.image = std::move(image);
-    config.cornerRadius = std::min(bounds().size.height / 2, 22.);
+    config.cornerRadius = radius;
     config.foregroundColor = ink;
     setTintColor(ink);
     setShouldAdaptToMaterials(false);
@@ -157,6 +212,9 @@ void PressButton::stateDidChange() {
 
 void PressButton::fill(double seconds) {
     const Color next = !isEnabled() ? rest_ : isHighlighted() ? press_ : hovered_ ? hover_ : rest_;
+    if (fillApplied_ && currentFill_ == next) return;
+    fillApplied_ = true;
+    currentFill_ = next;
     if (seconds <= 0) {
         View::performWithoutAnimation([&] { setBackgroundColor(next); });
         return;
@@ -165,10 +223,30 @@ void PressButton::fill(double seconds) {
 }
 
 double textWidth(const std::string &value, const Type &type) {
+    struct Key {
+        std::string text;
+        double size;
+        FontWeight weight;
+        bool operator==(const Key &) const = default;
+    };
+    struct KeyHash {
+        size_t operator()(const Key &k) const {
+            size_t h = std::hash<std::string>{}(k.text);
+            h ^= std::hash<double>{}(k.size) + 0x9e3779b9 + (h << 6) + (h >> 2);
+            h ^= std::hash<int>{}(int(k.weight)) + 0x9e3779b9 + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+    static std::unordered_map<Key, double, KeyHash> cache;
+    const Key key{value, type.size, type.weight};
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    if (cache.size() >= 256) cache.clear();
     static const auto ruler = std::make_shared<Label>();
     ruler->setFont(font(type));
     ruler->setText(value);
-    return std::ceil(ruler->intrinsicContentSize().width);
+    const double width = std::ceil(ruler->intrinsicContentSize().width);
+    cache.emplace(key, width);
+    return width;
 }
 
 // ---- Form ----
@@ -192,6 +270,8 @@ void Form::trim(Slot &slot) {
     while (slot.nodes.size() > slot.used) {
         const auto node = slot.nodes.back();
         slot.nodes.pop_back();
+        slot.frames.pop_back();
+        slot.themes.pop_back();
         if (auto indicator = std::dynamic_pointer_cast<ActivityIndicatorView>(node)) indicator->stopAnimating();
         node->removeFromSuperview();
     }
@@ -295,15 +375,35 @@ bool Form::useFocus(Key key) {
 
 std::shared_ptr<Label> Form::text(const Node &parent, ipr::Point at, double width, const std::string &value,
                                   const Type &type, Color color, TextAlignment alignment) {
-    auto label = place<Label>(parent, {at.x, at.y, width, type.line});
-    label->setUserInteractionEnabled(false);
-    label->setShouldAdaptToMaterials(false);
-    label->setNumberOfLines(1);
-    label->setFont(font(type));
-    label->setTextColor(color);
-    label->setTextAlignment(alignment);
-    label->setLineBreakMode(LineBreakMode::TruncatingTail);
-    label->setText(value);
+    auto label = place<CachedLabel>(parent, {at.x, at.y, width, type.line});
+    if (!label->configured || label->isParagraph) {
+        label->configured = true;
+        label->isParagraph = false;
+        label->setUserInteractionEnabled(false);
+        label->setShouldAdaptToMaterials(false);
+        label->setNumberOfLines(1);
+        label->setLineBreakMode(LineBreakMode::TruncatingTail);
+        label->cachedSize = 0;
+        label->cachedColor = Color::clear();
+        label->cachedText.clear();
+    }
+    if (label->cachedSize != type.size || label->cachedWeight != type.weight) {
+        label->cachedSize = type.size;
+        label->cachedWeight = type.weight;
+        label->setFont(font(type));
+    }
+    if (label->cachedColor != color) {
+        label->cachedColor = color;
+        label->setTextColor(color);
+    }
+    if (label->cachedAlignment != alignment) {
+        label->cachedAlignment = alignment;
+        label->setTextAlignment(alignment);
+    }
+    if (label->cachedText != value || label->text() != value) {
+        label->cachedText = value;
+        label->setText(value);
+    }
     return label;
 }
 
@@ -321,26 +421,57 @@ static double wrap(Label &label, double width, const std::string &value, const T
 }
 
 double Form::heightOf(double width, const std::string &value, const Type &type) {
-    return wrap(*std::make_shared<Label>(), width, value, type, {});
+    static const auto ruler = std::make_shared<Label>();
+    return wrap(*ruler, width, value, type, {});
 }
 
 double Form::paragraph(const Node &parent, ipr::Point at, double width, const std::string &value, const Type &type,
                        Color color) {
-    auto label = place<Label>(parent, {at.x, at.y, width, type.line});
-    label->setUserInteractionEnabled(false);
-    label->setShouldAdaptToMaterials(false);
-    const double height = wrap(*label, width, value, type, color);
-    label->setFrame({at.x, at.y, width, height});
+    auto label = place<CachedLabel>(parent, {at.x, at.y, width, type.line});
+    const bool same = label->configured && label->isParagraph && label->cachedWidth == width &&
+                      label->cachedText == value && label->cachedSize == type.size &&
+                      label->cachedWeight == type.weight && label->cachedColor == color;
+    double height = label->cachedHeight;
+    if (!same) {
+        if (!label->configured) {
+            label->setUserInteractionEnabled(false);
+            label->setShouldAdaptToMaterials(false);
+        }
+        label->configured = true;
+        label->isParagraph = true;
+        label->cachedWidth = width;
+        label->cachedText = value;
+        label->cachedSize = type.size;
+        label->cachedWeight = type.weight;
+        label->cachedColor = color;
+        height = wrap(*label, width, value, type, color);
+        label->cachedHeight = height;
+    }
+    const ipr::Rect full{at.x, at.y, width, height};
+    auto &slot = slots_[parent];
+    if (slot.frames[slot.used - 1] != full) {
+        slot.frames[slot.used - 1] = full;
+        label->setFrame(full);
+    }
     return height;
 }
 
 std::shared_ptr<ImageView> Form::icon(const Node &parent, ipr::Point at, const Picture &picture, Color tint,
                                       double box) {
-    auto view = place<ImageView>(parent, {at.x, at.y, box, box});
-    view->setUserInteractionEnabled(false);
-    view->setContentGravity(ipr::ContentGravity::Center);
-    view->setImage(picture);
-    view->setTintColor(tint);
+    auto view = place<CachedImageView>(parent, {at.x, at.y, box, box});
+    if (!view->configured) {
+        view->configured = true;
+        view->setUserInteractionEnabled(false);
+        view->setContentGravity(ipr::ContentGravity::Center);
+    }
+    if (view->cachedPicture != picture) {
+        view->cachedPicture = picture;
+        view->setImage(picture);
+    }
+    if (view->cachedTint != tint) {
+        view->cachedTint = tint;
+        view->setTintColor(tint);
+    }
     return view;
 }
 
@@ -354,7 +485,7 @@ std::shared_ptr<PressButton> Form::press(const Node &parent, ipr::Rect frame, st
     // What cannot be pressed has no ground of its own
     if (enabled) button->setFills(rest, hover, held);
     else button->setFills(colors.none(), colors.none(), colors.none());
-    button->setEnabled(enabled);
+    if (button->isEnabled() != enabled) button->setEnabled(enabled);
     button->setAction([action = std::move(action)](const auto &) { if (action) action(); });
     targets.add(std::move(name), button);
     return button;
@@ -384,11 +515,18 @@ std::shared_ptr<PressButton> Form::filled(const Node &parent, ipr::Rect frame, s
 void Form::toggle(const Node &parent, double right, double centerY, const std::string &name, bool on,
                   std::function<void(bool)> change, bool enabled) {
     auto control = place<CompactSwitch>(parent, CompactSwitch::frame(right, centerY));
-    control->setOnTintColor(colors.on);
-    control->layoutIfNeeded();
-    paintOff(control);
-    control->setEnabled(enabled);
-    if (control->isOn() != on) control->setOn(on, bool(control->window()));
+    auto &slot = slots_[parent];
+    auto &themeState = slot.themes[slot.used - 1];
+    const bool created = themeState < 0;
+    const int8_t wantedTheme = colors.dark ? 1 : 0;
+    if (themeState != wantedTheme) {
+        if (created) control->setOnTintColor(colors.on);
+        control->layoutIfNeeded();
+        paintOff(control);
+        themeState = wantedTheme;
+    }
+    if (control->isEnabled() != enabled) control->setEnabled(enabled);
+    if (control->isOn() != on) control->setOn(on, !created && bool(control->window()));
     control->setAction([change = std::move(change)](const auto &source) {
         change(std::static_pointer_cast<Switch>(source)->isOn());
     });
@@ -397,34 +535,51 @@ void Form::toggle(const Node &parent, double right, double centerY, const std::s
 
 void Form::segments(const Node &parent, ipr::Rect frame, const std::string &name, const std::vector<Choice> &choices,
                     const std::string &value, std::function<void(const std::string &)> change, bool enabled) {
-    auto control = place<SegmentedControl>(parent, frame);
-    const auto existing = control->segments();
-    std::vector<Segment> items;
+    auto control = place<StyledSegments>(parent, frame);
     std::optional<size_t> selected;
-    bool fresh = existing.size() != choices.size();
+    bool fresh = control->labels.size() != choices.size();
     for (size_t i = 0; i < choices.size(); ++i) {
-        const auto &choice = choices[i];
-        if (!fresh && existing[i].title != choice.label) fresh = true;
-        if (value == choice.value) selected = i;
-        items.push_back({choice.label, {}, true, 0});
+        if (!fresh && control->labels[i] != choices[i].label) fresh = true;
+        if (value == choices[i].value) selected = i;
     }
     if (fresh) {
+        std::vector<Segment> items;
+        items.reserve(choices.size());
+        control->labels.clear();
+        control->labels.reserve(choices.size());
+        for (const auto &choice : choices) {
+            items.push_back({choice.label, {}, true, 0});
+            control->labels.push_back(choice.label);
+        }
         control->setSegments(std::move(items));
         control->setPointerInteractionEnabled(true);
     }
     if (!control->isTracking() && control->selectedSegmentIndex() != selected)
         control->setSelectedSegmentIndex(selected, !fresh);
-    control->setEnabled(enabled);
+    if (control->isEnabled() != enabled) control->setEnabled(enabled);
     control->setAction([choices, change = std::move(change)](const auto &source) {
         const auto i = std::static_pointer_cast<SegmentedControl>(source)->selectedSegmentIndex();
         if (i && *i < choices.size()) change(choices[*i].value);
     });
-    control->layoutIfNeeded();
-    paintPart(control, "SegmentedControlBackground", colors.well);
-    paintLabels(control, enabled ? colors.ink : colors.faint);
-    control->liquidLensView()->setRestingBackgroundColor(colors.pill);
-    control->liquidLensView()->setRestingShadow(kPillShadow);
-    const auto frames = control->segmentFrames();
+    const bool restyle = fresh || !control->styled || control->styledDark != colors.dark ||
+                         control->styledEnabled != enabled || control->styledFrame != frame;
+    if (restyle) {
+        control->layoutIfNeeded();
+        if (fresh || !control->styled || control->styledDark != colors.dark) {
+            paintPart(control, "SegmentedControlBackground", colors.well);
+            control->liquidLensView()->setRestingBackgroundColor(colors.pill);
+            control->liquidLensView()->setRestingShadow(kPillShadow);
+        }
+        if (fresh || !control->styled || control->styledDark != colors.dark || control->styledEnabled != enabled) {
+            paintLabels(control, enabled ? colors.ink : colors.faint);
+        }
+        control->styled = true;
+        control->styledDark = colors.dark;
+        control->styledEnabled = enabled;
+        control->styledFrame = frame;
+        control->cachedFrames = control->segmentFrames();
+    }
+    const auto &frames = control->cachedFrames;
     for (size_t i = 0; i < choices.size() && i < frames.size(); ++i)
         targets.add(name + "/" + choices[i].label, control, midpoint(frames[i]));
 }
@@ -433,42 +588,65 @@ void Form::slider(const Node &parent, ipr::Rect frame, const std::string &name, 
                   std::function<void(double)> change, bool enabled, bool continuous, const char *low,
                   const char *high) {
     auto slider = place<ShadedSlider>(parent, frame);
-    if (!slider->minimumTrackTintColor()) {
+    if (!slider->styled) {
         auto tap = std::make_shared<TrackTap>();
         tap->addTarget(tap, &TrackTap::jump);
         slider->addGestureRecognizer(tap);
     }
-    slider->setEnabled(enabled);
-    slider->setMinimumTrackTintColor(colors.part);
-    slider->setMaximumTrackTintColor(colors.rest);
-    slider->setTintColor(colors.ink); // of the two symbols
-    if (low && !slider->minimumValueImage()) {
+    if (slider->isEnabled() != enabled) slider->setEnabled(enabled);
+    if (!slider->styled || slider->styledDark != colors.dark) {
+        slider->styled = true;
+        slider->styledDark = colors.dark;
+        slider->setMinimumTrackTintColor(colors.part);
+        slider->setMaximumTrackTintColor(colors.rest);
+        slider->setTintColor(colors.ink); // of the two symbols
+    }
+    if (low && !slider->iconsSet) {
+        slider->iconsSet = true;
         slider->setMinimumValueImage(symbol(low, 14 / kCompact));
         slider->setMaximumValueImage(symbol(high, 14 / kCompact));
     }
-    slider->setContinuous(continuous);
+    if (slider->isContinuous() != continuous) slider->setContinuous(continuous);
     if (!slider->isTracking() && std::abs(slider->value() - fraction) > .0001)
         slider->setValue(float(std::clamp(fraction, 0., 1.)));
     slider->setAction([change = std::move(change)](const auto &source) {
         change(std::static_pointer_cast<Slider>(source)->value());
     });
-    targets.add(name + "/0%", slider, thumbPoint(*slider, 0));
-    targets.add(name + "/100%", slider, thumbPoint(*slider, 1));
+    const auto bsize = slider->bounds().size;
+    if (slider->thumbSize != bsize) {
+        slider->thumbSize = bsize;
+        slider->thumb0 = thumbPoint(*slider, 0);
+        slider->thumb1 = thumbPoint(*slider, 1);
+    }
+    targets.add(name + "/0%", slider, slider->thumb0);
+    targets.add(name + "/100%", slider, slider->thumb1);
 }
 
 void Form::progress(const Node &parent, ipr::Rect frame, double fraction) {
     auto bar = place<ProgressView>(parent, frame);
-    bar->setProgressTintColor(colors.part);
-    bar->setTrackTintColor(colors.rest);
+    auto &slot = slots_[parent];
+    auto &themeState = slot.themes[slot.used - 1];
+    const int8_t wantedTheme = colors.dark ? 1 : 0;
+    if (themeState != wantedTheme) {
+        themeState = wantedTheme;
+        bar->setProgressTintColor(colors.part);
+        bar->setTrackTintColor(colors.rest);
+    }
     if (std::abs(bar->progress() - fraction) > .0001) bar->setProgress(float(fraction), bar->progress() > 0);
 }
 
 void Form::busy(const Node &parent, ipr::Point center, bool active, bool large) {
     const double side = large ? 37 : 20;
     auto indicator = place<ActivityIndicatorView>(parent, {center.x - side / 2, center.y - side / 2, side, side});
-    if (large) indicator->setActivityIndicatorViewStyle(ActivityIndicatorViewStyle::Large);
-    indicator->setColor(colors.sub);
+    auto &slot = slots_[parent];
+    auto &themeState = slot.themes[slot.used - 1];
+    const int8_t wantedTheme = colors.dark ? 1 : 0;
+    if (themeState != wantedTheme) {
+        if (themeState < 0 && large) indicator->setActivityIndicatorViewStyle(ActivityIndicatorViewStyle::Large);
+        themeState = wantedTheme;
+        indicator->setColor(colors.sub);
+    }
     if (active && !indicator->isAnimating()) indicator->startAnimating();
-    if (!active) indicator->stopAnimating();
+    if (!active && indicator->isAnimating()) indicator->stopAnimating();
 }
 } // namespace settings

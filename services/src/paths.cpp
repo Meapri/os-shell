@@ -51,6 +51,9 @@ std::optional<std::string> readFile(const std::string& path) {
     std::string out;
     char buffer[16384];
     ssize_t n = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) ? 1 : -1;
+    if (n > 0 && info.st_size > 0 && size_t(info.st_size) <= kMost) {
+        out.reserve(size_t(info.st_size));
+    }
     while (n > 0) {
         n = read(fd, buffer, sizeof buffer);
         if (n < 0 && errno == EINTR) n = 1;

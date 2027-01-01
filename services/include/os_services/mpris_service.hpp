@@ -21,6 +21,7 @@ struct MediaPlayer {
     bool canPlay = false, canPause = false, canGoNext = false, canGoPrevious = false, canSeek = false;
 
     bool playing() const { return status == Status::Playing; }
+    bool operator==(const MediaPlayer&) const = default;
 };
 
 class MprisService final : public Service {

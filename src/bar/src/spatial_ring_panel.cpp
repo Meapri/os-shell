@@ -352,5 +352,7 @@ void SpatialRingPanel::setVisible(bool visible) {
 void SpatialRingPanel::shutdown() { impl_->overlay.closeNow(); }
 PointD SpatialRingPanel::center() const { return impl_->origin; }
 uiui::LinuxHost &SpatialRingPanel::host() const { return impl_->overlay.host(); }
+uiui::LinuxHost *SpatialRingPanel::hostIfCreated() const { return impl_->overlay.hostIfCreated(); }
+uint64_t SpatialRingPanel::retiredFrames() const { return impl_->overlay.retiredFrames(); }
 
 } // namespace os_shell::bar

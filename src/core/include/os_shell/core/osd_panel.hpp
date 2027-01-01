@@ -34,8 +34,10 @@ public:
     void shutdown() override;
 
     uiui::LinuxHost *host() const { return host_.get(); }
+    uint64_t retiredFrames() const { return retiredFrames_; }
 
 private:
+    void ensureHost();
     void reveal();
     void dismiss();
 
@@ -47,8 +49,14 @@ private:
     std::shared_ptr<uiui::Slider> level_;
     uiui::wayland::Timer timer_;
     std::string symbol_ = "speaker.wave.2.fill";
+    std::string lastLabel_ = "음량";
+    double lastValue_ = 0;
+    bool lastMuted_ = false;
     double duration_ = kDefaultDuration;
+    uint64_t retiredFrames_ = 0;
+    bool light_ = true;
     bool leaving_ = false;
+    bool shutDown_ = false;
 };
 
 } // namespace os_shell::core

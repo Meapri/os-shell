@@ -117,16 +117,21 @@ std::optional<IrCameraInfo> discoverIrCamera(const std::string &preferredDevice)
     return fallback;
 }
 
-void analyzeAndNormalizeIrFrame(const uint8_t *raw, uint32_t width, uint32_t height, IrFrame &out) {
+namespace {
+
+// Computes frame brightness statistics directly on the raw buffer without allocating or tone-mapping.
+uint8_t analyzeIrStats(const uint8_t *raw, uint32_t width, uint32_t height, IrFrame &out) {
     const size_t n = size_t(width) * size_t(height);
     out.width = width;
     out.height = height;
-    out.raw.assign(raw, raw + n);
-    out.normalized.resize(n);
+    out.activeDelta = 0.0;
+    out.activeP99Delta = 0.0;
+    out.strobedCamera = false;
     if (n == 0) {
         out.mean = 0.0;
         out.p95 = out.p99 = out.maxVal = 0;
-        return;
+        out.saturated = 0.0;
+        return 0;
     }
 
     std::array<uint32_t, 256> hist{};
@@ -155,23 +160,41 @@ void analyzeAndNormalizeIrFrame(const uint8_t *raw, uint32_t width, uint32_t hei
     out.p95 = percentile(0.95);
     out.p99 = percentile(0.99);
     out.saturated = double(hist[253] + hist[254] + hist[255]) / double(n);
+    return p02;
+}
+
+void copyAndNormalizeIrFrame(const uint8_t *raw, uint32_t width, uint32_t height, uint8_t p02, IrFrame &out) {
+    const size_t n = size_t(width) * size_t(height);
+    out.raw.resize(n);
+    out.normalized.resize(n);
+    if (n == 0) return;
+    std::memcpy(out.raw.data(), raw, n);
 
     // Percentile stretch, then a logarithmic curve. Glasses, forehead and nose reflect the IR LED straight back, so
     // p99 is often 255 while the face itself sits at 20..90; a straight line would leave the face nearly black.
     const float lo = float(p02);
     const float hi = std::max(lo + 16.0f, float(std::max<uint8_t>(out.p99, out.p95)));
     const float invSpan = 1.0f / (hi - lo);
+    const float invLogNorm = 1.0f / std::log1p(kToneCurve);
 
     std::array<uint8_t, 256> lut{};
     for (int i = 0; i < 256; ++i) {
         float t = (float(i) - lo) * invSpan;
         t = std::clamp(t, 0.0f, 1.0f);
-        t = std::log1p(kToneCurve * t) / std::log1p(kToneCurve);
+        t = std::log1p(kToneCurve * t) * invLogNorm;
         lut[size_t(i)] = static_cast<uint8_t>(std::clamp(std::lround(t * 255.0f), 0L, 255L));
     }
+    uint8_t *dst = out.normalized.data();
     for (size_t i = 0; i < n; ++i) {
-        out.normalized[i] = lut[raw[i]];
+        dst[i] = lut[raw[i]];
     }
+}
+
+} // namespace
+
+void analyzeAndNormalizeIrFrame(const uint8_t *raw, uint32_t width, uint32_t height, IrFrame &out) {
+    const uint8_t p02 = analyzeIrStats(raw, width, height, out);
+    copyAndNormalizeIrFrame(raw, width, height, p02, out);
 }
 
 std::vector<uint8_t> equalizeLocalContrast(const uint8_t *grey, uint32_t width, uint32_t height) {
@@ -211,18 +234,33 @@ std::vector<uint8_t> equalizeLocalContrast(const uint8_t *grey, uint32_t width, 
     }
 
     const float tileW = float(width) / kTiles, tileH = float(height) / kTiles;
+    const float invTileW = 1.0f / tileW, invTileH = 1.0f / tileH;
+    std::vector<int> tx0Lut(width), tx1Lut(width);
+    std::vector<float> wxLut(width);
+    for (uint32_t x = 0; x < width; ++x) {
+        const float fx = std::clamp((float(x) + 0.5f) * invTileW - 0.5f, 0.0f, float(kTiles - 1));
+        const int tx0 = int(fx);
+        tx0Lut[x] = tx0;
+        tx1Lut[x] = std::min(tx0 + 1, kTiles - 1);
+        wxLut[x] = fx - float(tx0);
+    }
     for (uint32_t y = 0; y < height; ++y) {
-        const float fy = std::clamp((float(y) + 0.5f) / tileH - 0.5f, 0.0f, float(kTiles - 1));
+        const float fy = std::clamp((float(y) + 0.5f) * invTileH - 0.5f, 0.0f, float(kTiles - 1));
         const int ty0 = int(fy), ty1 = std::min(ty0 + 1, kTiles - 1);
         const float wy = fy - float(ty0);
+        const float invWy = 1.0f - wy;
+        const auto *rowLut0 = luts.data() + size_t(ty0 * kTiles);
+        const auto *rowLut1 = luts.data() + size_t(ty1 * kTiles);
+        const uint8_t *inRow = grey + size_t(y) * width;
+        uint8_t *outRow = out.data() + size_t(y) * width;
         for (uint32_t x = 0; x < width; ++x) {
-            const float fx = std::clamp((float(x) + 0.5f) / tileW - 0.5f, 0.0f, float(kTiles - 1));
-            const int tx0 = int(fx), tx1 = std::min(tx0 + 1, kTiles - 1);
-            const float wx = fx - float(tx0);
-            const size_t v = grey[size_t(y) * width + x];
-            const float top = luts[size_t(ty0 * kTiles + tx0)][v] * (1 - wx) + luts[size_t(ty0 * kTiles + tx1)][v] * wx;
-            const float low = luts[size_t(ty1 * kTiles + tx0)][v] * (1 - wx) + luts[size_t(ty1 * kTiles + tx1)][v] * wx;
-            out[size_t(y) * width + x] = uint8_t(std::clamp(top * (1 - wy) + low * wy, 0.0f, 255.0f));
+            const int tx0 = tx0Lut[x], tx1 = tx1Lut[x];
+            const float wx = wxLut[x];
+            const float invWx = 1.0f - wx;
+            const size_t v = inRow[x];
+            const float top = rowLut0[tx0][v] * invWx + rowLut0[tx1][v] * wx;
+            const float low = rowLut1[tx0][v] * invWx + rowLut1[tx1][v] * wx;
+            outRow[x] = uint8_t(std::clamp(top * invWy + low * wy, 0.0f, 255.0f));
         }
     }
     return out;
@@ -388,16 +426,16 @@ void IrCamera::close() {
     }
 }
 
-std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::atomic<bool> *cancel) {
-    if (fd_ < 0 || !streaming_) return std::nullopt;
+bool IrCamera::captureUsableFrame(int timeoutMs, IrFrame &out, const std::atomic<bool> *cancel) {
+    if (fd_ < 0 || !streaming_) return false;
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     const size_t expectedBytes = size_t(info_.width) * size_t(info_.height);
 
     while (true) {
-        if (cancel && cancel->load(std::memory_order_relaxed)) return std::nullopt;
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
         const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) return std::nullopt;
+        if (now >= deadline) return false;
 
         const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
         const int sliceMs = static_cast<int>(std::min<long long>(remainingMs, 50));
@@ -409,7 +447,7 @@ std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::at
         if (pr < 0) {
             if (errno == EINTR) continue;
             lost_ = true;
-            return std::nullopt;
+            return false;
         }
         if (pr == 0) continue;
 
@@ -420,21 +458,25 @@ std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::at
             // Of a camera that is gone poll() reports an error at once, and would do so again and again
             if (errno == EAGAIN && (pfd.revents & POLLIN)) continue;
             lost_ = true;
-            return std::nullopt;
+            return false;
         }
 
-        IrFrame frame;
         const bool valid = buf.index < buffers_.size() && !(buf.flags & V4L2_BUF_FLAG_ERROR) &&
                            buf.bytesused >= expectedBytes && buffers_[buf.index].length >= expectedBytes;
+        bool accepted = false;
         if (valid) {
-            analyzeAndNormalizeIrFrame(
-                static_cast<const uint8_t *>(buffers_[buf.index].data), info_.width, info_.height, frame
-            );
+            const auto *rawPtr = static_cast<const uint8_t *>(buffers_[buf.index].data);
+            // Filter dark strobe frames BEFORE copying raw pixels or computing log1p tone-mapping.
+            const uint8_t p02 = analyzeIrStats(rawPtr, info_.width, info_.height, out);
+            if (strobe_.accept(out)) {
+                copyAndNormalizeIrFrame(rawPtr, info_.width, info_.height, p02, out);
+                accepted = true;
+            }
         }
 
         if (xioctl(fd_, VIDIOC_QBUF, &buf) < 0) {
             lost_ = true;
-            return std::nullopt;
+            return false;
         }
 
         ++counters_.frames;
@@ -442,11 +484,17 @@ std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::at
             ++counters_.broken;
             continue;
         }
-        if (strobe_.accept(frame)) {
+        if (accepted) {
             ++counters_.usable;
-            return frame;
+            return true;
         }
     }
+}
+
+std::optional<IrFrame> IrCamera::captureUsableFrame(int timeoutMs, const std::atomic<bool> *cancel) {
+    IrFrame frame;
+    if (!captureUsableFrame(timeoutMs, frame, cancel)) return std::nullopt;
+    return frame;
 }
 
 } // namespace lumen_id

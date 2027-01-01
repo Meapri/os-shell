@@ -50,6 +50,7 @@ bool MprisService::start() {
         if (!sender || (interface != kPlayer && interface != kRoot)) return;
         for (const auto& entry : entries_) {
             if (entry->owner != sender) continue;
+            const MediaPlayer before = entry->player;
             if (interface == kPlayer) readPlayer(*entry, m);
             // Some players only say what became outdated
             const char* invalidated = nullptr;
@@ -58,7 +59,7 @@ bool MprisService::start() {
             if (!stale && sd_bus_message_enter_container(m, 'a', "s") > 0)
                 while (sd_bus_message_read_basic(m, 's', &invalidated) > 0) stale = true;
             if (stale) refresh(entry->player.busName);
-            changed.emit();
+            if (entry->loaded && entry->player != before) changed.emit();
             return;
         }
     });
@@ -115,9 +116,11 @@ void MprisService::refresh(const std::string& busName) {
     bus_.getAll(busName, kPath, kPlayer, [this, busName](sd_bus_message* m, const sd_bus_error* error) {
         Entry* entry = find(busName);
         if (!entry || error) return;
+        const bool wasLoaded = entry->loaded;
+        const MediaPlayer before = entry->player;
         readPlayer(*entry, m);
         entry->loaded = true;
-        changed.emit();
+        if (!wasLoaded || entry->player != before) changed.emit();
     });
 }
 

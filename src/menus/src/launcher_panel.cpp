@@ -11,6 +11,7 @@
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "UiUi/Views/CollectionViewFlowLayout/CollectionViewFlowLayout.h"
 
+#include <malloc.h>
 #include <sys/epoll.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -144,6 +145,11 @@ public:
         const bool changed = selected != isSelected();
         CollectionViewCell::setSelected(selected);
         if (changed) style();
+    }
+
+    void prepareForReuse() override {
+        CollectionViewCell::prepareForReuse();
+        icon_->setImage(nullptr);
     }
 
     std::function<void()> copied;
@@ -477,10 +483,23 @@ struct LauncherPanel::Impl {
             surface_->host().windowScene()->setPointerLocked(false);
             surface_->host().setKeyHandler([this](const auto &input) { return key(input); });
             surface_->onHidden = [this] {
-                lens_->forceUnliftWithoutAnimations();
-                field_->setText({});
-                clear_->settle();
+                if (lens_) lens_->forceUnliftWithoutAnimations();
+                if (field_ && !field_->displayText().empty()) field_->setText({});
+                if (clear_) clear_->settle();
+                query_.clear();
+                noticeText_.clear();
+                if (results_ && list_) {
+                    results_->set({});
+                    list_->reloadData();
+                }
+                std::unordered_set<std::string> keep;
+                if (auto *apps = context_.services.apps) {
+                    keep.insert(apps->pinnedIds().begin(), apps->pinnedIds().end());
+                    apps->icons().trimImages();
+                }
+                if (results_) results_->icons.pruneExcept(keep);
             };
+            surface_->onIdle = [this] { teardown(); };
             if (appearance_) surface_->setAppearance(*appearance_);
             if (auto *hypr = context_.services.hypr)
                 connections_.on(hypr->changed, [this] { if (visible()) refresh(); });
@@ -496,12 +515,28 @@ struct LauncherPanel::Impl {
         config.margins.top = int32_t(top);
         surface_->setConfig(config);
         menus::setFieldSymbol(*field_, surface_->displayScale());
-        field_->setText({});
+        if (!field_->displayText().empty()) field_->setText({});
         results_->pointer.reset();
         pinned_ = false;
         refresh(true);
         surface_->present();
         field_->becomeFirstResponder();
+    }
+
+    void teardown() {
+        if (!surface_ || visible()) return;
+        auto oldSurface = std::move(surface_);
+        retiredFrames_ += oldSurface->host().surface().stats().presents;
+        connections_.clear();
+        lens_.reset();
+        list_.reset();
+        results_.reset();
+        notice_.reset();
+        clear_.reset();
+        field_.reset();
+        glass_ = {};
+        oldSurface.reset();
+        ::malloc_trim(0);
     }
 
     bool visible() const { return surface_ && surface_->isPresented(); }
@@ -524,6 +559,7 @@ struct LauncherPanel::Impl {
     std::unique_ptr<Clipboard> clipboard_;
     std::unique_ptr<menus::PanelSurface> surface_;
     menus::Connections connections_;
+    uint64_t retiredFrames_ = 0;
 };
 LauncherPanel::LauncherPanel(ShellContext &context) : impl_(std::make_unique<Impl>(context)) {}
 LauncherPanel::~LauncherPanel() = default;
@@ -540,6 +576,7 @@ void LauncherPanel::setAppearance(bool light) {
 uiui::LinuxHost *LauncherPanel::host() const {
     return impl_ && impl_->surface_ ? &impl_->surface_->host() : nullptr;
 }
+uint64_t LauncherPanel::retiredFrames() const { return impl_ ? impl_->retiredFrames_ : 0; }
 void LauncherPanel::shutdown() { impl_.reset(); }
 
 } // namespace os_shell

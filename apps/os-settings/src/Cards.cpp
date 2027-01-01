@@ -80,7 +80,8 @@ Node Cards::add(Kind kind, const Row &row, bool startsSection) {
     if (row.box.width > 0) {
         const auto old = boxes_.find(key);
         item.box = old != boxes_.end() ? old->second : std::make_shared<View>();
-        item.box->setBounds({0, 0, row.box.width + kTail, row.box.height});
+        const ipr::Rect wanted{0, 0, row.box.width + kTail, row.box.height};
+        if (item.box->bounds() != wanted) item.box->setBounds(wanted);
         nextBoxes_.emplace(key, item.box);
     }
     next_.back().push_back(item);
@@ -112,17 +113,17 @@ void Cards::commit() {
     nextBoxes_.clear();
     shown_.swap(next_);
     const auto &before = next_;
-    std::vector<IndexPath> changed;
+    changed_.clear();
     for (size_t s = 0; same && s < shown_.size(); ++s)
         for (size_t i = 0; i < shown_[s].size(); ++i)
-            if (!shown_[s][i].sameAs(before[s][i])) changed.push_back({s, i});
+            if (!shown_[s][i].sameAs(before[s][i])) changed_.push_back({s, i});
     if (!same) {
         view_->reloadData();
-    } else if (!changed.empty()) {
+    } else if (!changed_.empty()) {
         // Not by reconfigureItemsAtIndexPaths: it crashes in the SDK while the layout waits for an update, as it does
         // after a change of theme (a separator asks for its cell while the view is without its data).
         View::performWithoutAnimation([&] {
-            for (const auto &path : changed)
+            for (const auto &path : changed_)
                 if (const auto cell = std::dynamic_pointer_cast<Cell>(view_->cellForItemAtIndexPath(path)))
                     fill(*cell, shown_[path.section][path.item]);
             view_->collectionViewLayout()->invalidateLayout(); // the new words may take another line

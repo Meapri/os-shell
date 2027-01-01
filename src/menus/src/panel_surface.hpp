@@ -64,9 +64,12 @@ public:
     std::function<void()> onClosed;
     // The surface is off the screen and its swapchain is gone
     std::function<void()> onHidden;
+    // Posted after the surface is hidden and any deferred `after` callbacks have run; safe to destroy this PanelSurface.
+    std::function<void()> onIdle;
 
 private:
     void finishHiding();
+    void scheduleIdle();
     void resignField();
     ipr::Transform3D away() const;
 

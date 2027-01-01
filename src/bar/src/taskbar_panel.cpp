@@ -1,6 +1,9 @@
 #include "os_shell/bar/taskbar_panel.hpp"
 
+#include "Vulkan/LayerRenderer.h"
 #include "menu_popup.hpp"
+
+#include <malloc.h>
 
 #include <array>
 #include <cmath>
@@ -8,6 +11,7 @@
 #include <map>
 #include <numbers>
 #include <set>
+#include <unordered_set>
 #include <utility>
 
 namespace os_shell::bar {
@@ -233,12 +237,19 @@ struct TaskbarPanel::Impl {
     bool hasBattery = false, lowBattery = false;
     int agents = -1;
     std::vector<App> apps;
+    std::vector<AppRef> cachedPins;
+    bool pinsDirty = true;
     std::vector<Tray> tray;
     std::vector<std::string> trayHidden;
     std::vector<AppGroup> lastAppGroups;
     std::map<std::string, Picture> icons;
     double iconScale = 0;
     int workspace = -1;
+    std::array<int, os_services::kUserWorkspaces> spaceCounts = [] {
+        std::array<int, os_services::kUserWorkspaces> a{};
+        a.fill(-1);
+        return a;
+    }();
     std::optional<RectD> lastInputRect;
     std::optional<os_services::Insets> lastReserved;
 
@@ -323,8 +334,11 @@ struct TaskbarPanel::Impl {
         };
         root->onPointerInside = [this](bool inside) {
             pointerInside = inside;
-            if (inside) refreshClock();
-            else if (prefs.autoHide) extendGrace(kLeaveGrace);
+            if (inside) {
+                if (!clockTimer.isActive()) refreshClock();
+            } else if (prefs.autoHide) {
+                extendGrace(kLeaveGrace);
+            }
             later.run([this] { evaluate(); });
         };
         root->onLayout = [this] { later.run([this] { outputResized(); }); };
@@ -414,6 +428,7 @@ struct TaskbarPanel::Impl {
         if (s.apps) {
             const auto reload = [this] {
                 icons.clear();
+                pinsDirty = true;
                 syncSoon(DirtyApps | DirtyTray);
             };
             connections.add(s.apps->changed, reload);
@@ -684,6 +699,10 @@ struct TaskbarPanel::Impl {
             return;
         }
         host->hide();
+        if (auto *backend = dynamic_cast<wayland::IprVulkanSurfaceBackend *>(&host->surface().output())) {
+            backend->vulkanRenderer().trimTransientResources();
+        }
+        ::malloc_trim(0);
         pointerInside = false;
         clockTimer.stop();
         updateSensor();
@@ -768,9 +787,10 @@ struct TaskbarPanel::Impl {
         battery->setSymbol(power.charging() ? "battery.100.bolt" : power.percent > 87 ? "battery.100" :
                            power.percent > 62 ? "battery.75" : power.percent > 37 ? "battery.50" :
                            power.percent > 10 ? "battery.25" : "battery.0", 14.5);
-        battery->setHidden(!power.available);
+        if (battery->isHidden() != !power.available) battery->setHidden(!power.available);
         // The number is worth its room only when it asks for something. Otherwise the tip has it.
-        percent->setHidden(!low || rail());
+        const bool hidePercent = !low || rail();
+        if (percent->isHidden() != hidePercent) percent->setHidden(hidePercent);
         const auto percentText = std::to_string(power.percent) + "%";
         ui::setText(*percent, percentText);
         status->tip = !net.wifiEnabled ? "Wi-Fi 꺼짐" : net.ssid.empty() ? "연결 안 됨" : net.ssid;
@@ -782,12 +802,17 @@ struct TaskbarPanel::Impl {
 
     void syncSpaces() {
         auto *hypr = context.services.hypr;
-        workspace = hypr ? hypr->focusedWorkspace() : -1;
+        const int nextWorkspace = hypr ? hypr->focusedWorkspace() : -1;
+        const bool wsChanged = std::exchange(workspace, nextWorkspace) != nextWorkspace;
         for (size_t i = 0; i < spaces.size(); ++i) {
-            const auto count = hypr ? hypr->userWorkspaces()[i].windows : 0;
-            const auto font = Font::systemFont(12.5, workspace == int(i) + 1 ? FontWeight::Medium : FontWeight::Regular);
-            if (!(spaces[i]->word->font() == font)) spaces[i]->word->setFont(font);
-            spaces[i]->tip = "공간 " + std::to_string(i + 1) + (count ? " · 창 " + std::to_string(count) + "개" : "");
+            const int count = hypr ? hypr->userWorkspaces()[i].windows : 0;
+            if (wsChanged) {
+                const auto font = Font::systemFont(12.5, workspace == int(i) + 1 ? FontWeight::Medium : FontWeight::Regular);
+                if (!(spaces[i]->word->font() == font)) spaces[i]->word->setFont(font);
+            }
+            if (std::exchange(spaceCounts[i], count) != count) {
+                spaces[i]->tip = "공간 " + std::to_string(i + 1) + (count ? " · 창 " + std::to_string(count) + "개" : "");
+            }
         }
     }
 
@@ -832,10 +857,11 @@ struct TaskbarPanel::Impl {
         const auto size = app.item->button->bounds().size;
         View::performWithoutAnimation([&] {
             for (const Box &view : {Box(app.item->glyph), Box(app.item->word)}) {
-                if (view) view->setFrame({0, -kRaise, size.width, size.height});
+                if (view) ui::place(*view, {0, -kRaise, size.width, size.height});
             }
-            app.dot->setHidden(!app.group.running());
-            app.dot->setFrame({ui::snap(size.width / 2 - kDot / 2), size.height - kInset - 1 - kDot, kDot, kDot});
+            const bool hideDot = !app.group.running();
+            if (app.dot->isHidden() != hideDot) app.dot->setHidden(hideDot);
+            ui::place(*app.dot, {ui::snap(size.width / 2 - kDot / 2), size.height - kInset - 1 - kDot, kDot, kDot});
             app.alarm->show(app.group.urgent ? "!" : "", {size.width / 2 + 10.5, 10});
         });
     }
@@ -843,13 +869,16 @@ struct TaskbarPanel::Impl {
     bool syncApps(bool reload) {
         auto *service = context.services.apps;
         const auto *hypr = context.services.hypr;
-        std::vector<AppRef> pins;
-        if (service) {
-            for (const auto *app : service->pinned(kPins)) pins.push_back({app->id, app->name});
+        if (reload || pinsDirty) {
+            cachedPins.clear();
+            if (service) {
+                for (const auto *app : service->pinned(kPins)) cachedPins.push_back({app->id, app->name});
+            }
+            pinsDirty = false;
         }
         static const std::vector<HyprWindow> noWindows;
         const auto *active = hypr ? hypr->activeWindow() : nullptr;
-        auto groups = groupApps(pins, hypr ? hypr->windows() : noWindows, active ? active->address : "",
+        auto groups = groupApps(cachedPins, hypr ? hypr->windows() : noWindows, active ? active->address : "",
             [service](std::string_view name) -> std::optional<AppRef> {
                 const auto *app = service ? service->forWindowClass(name) : nullptr;
                 return app ? std::optional<AppRef>({app->id, app->name}) : std::nullopt;
@@ -860,8 +889,9 @@ struct TaskbarPanel::Impl {
         next.reserve(groups.size());
         for (const auto &group : groups) {
             auto found = std::ranges::find(apps, group.key, [](const App &app) { return app.group.key; });
+            const bool isNew = found == apps.end();
             App app;
-            if (found != apps.end()) {
+            if (!isNew) {
                 app = std::move(*found);
             } else {
                 app.item = make(&tasks, "", [this, id = group.key](Click click) {
@@ -869,14 +899,15 @@ struct TaskbarPanel::Impl {
                     if (it != apps.end()) appTapped(*it, click);
                 });
             }
+            const bool visualStateChanged = isNew || reload || app.group.running() != group.running() || app.group.urgent != group.urgent;
             const auto image = icon(group.appId);
             auto &key = app.item;
             if (image != key->image || group.label != app.group.label || reload) {
                 key->image = image;
                 if (image) key->picture()->setImage(image);
                 else key->say(monogram(group.label), 15, FontWeight::Semibold);
-                if (key->glyph) key->glyph->setHidden(!image);
-                if (key->word) key->word->setHidden(bool(image));
+                if (key->glyph && key->glyph->isHidden() != !image) key->glyph->setHidden(!image);
+                if (key->word && key->word->isHidden() != bool(image)) key->word->setHidden(bool(image));
             }
             if (!app.dot) {
                 key->button->add(app.dot = ui::plate(kDot / 2, ui::color::mark(), true));
@@ -887,13 +918,24 @@ struct TaskbarPanel::Impl {
             else if (!group.title.empty() && group.title != group.label) key->tip += " · " + group.title;
             if (group.urgent) key->tip += " · 확인이 필요해요";
             app.group = group;
-            if (!changed) mark(app);
+            if (!changed && visualStateChanged) mark(app);
             next.push_back(std::move(app));
         }
+        bool removedAny = false;
         for (const auto &old : apps) {
-            if (old.item) remove(old.item);
+            if (old.item) {
+                remove(old.item);
+                removedAny = true;
+            }
         }
         apps = std::move(next);
+        if (removedAny && icons.size() > apps.size()) {
+            std::unordered_set<std::string> live;
+            live.reserve(apps.size());
+            for (const auto &app : apps)
+                if (!app.group.appId.empty()) live.insert(app.group.appId);
+            std::erase_if(icons, [&](const auto &entry) { return !live.contains(entry.first); });
+        }
         lastAppGroups = std::move(groups);
         return changed;
     }
@@ -1084,16 +1126,25 @@ struct TaskbarPanel::Impl {
     // What is open or in use lies on the pill
     void choose() {
         const auto open = [this](PanelId panel) { return openPanels.contains(panel); };
-        eachItem([](const Key &key) { key->chosen = false; });
-        start->chosen = open(PanelId::StartMenu);
-        overview->chosen = open(PanelId::Overview);
-        agent->chosen = open(PanelId::QuickAgent) || open(PanelId::AgentHub);
-        status->chosen = open(PanelId::ControlCenter);
-        if (workspace >= 1 && workspace <= int(spaces.size())) spaces[size_t(workspace - 1)]->chosen = true;
+        const auto setChosen = [this](const Key &key, bool next) {
+            if (std::exchange(key->chosen, next) != next) paint(key);
+        };
+        setChosen(start, open(PanelId::StartMenu));
+        setChosen(overview, open(PanelId::Overview));
+        setChosen(agent, open(PanelId::QuickAgent) || open(PanelId::AgentHub));
+        setChosen(status, open(PanelId::ControlCenter));
+        setChosen(trayMore, false);
+        setChosen(ime, false);
+        setChosen(clock, false);
+        for (size_t i = 0; i < spaces.size(); ++i) setChosen(spaces[i], workspace == int(i) + 1);
+        bool overflowFocused = false;
         for (const auto &app : apps) {
-            if (app.group.focused()) (app.item->button->isHidden() ? more : app.item)->chosen = true;
+            const bool focused = app.group.focused();
+            if (focused && app.item->button->isHidden()) overflowFocused = true;
+            setChosen(app.item, focused && !app.item->button->isHidden());
         }
-        eachItem([this](const Key &key) { paint(key); });
+        setChosen(more, overflowFocused);
+        for (const auto &entry : tray) setChosen(entry.item, false);
     }
 
     void hover(const Key &key, bool inside) {
@@ -1270,6 +1321,7 @@ struct TaskbarPanel::Impl {
                     ids.push_back(group.appId);
                 }
                 apps->setPinnedIds(ids);
+                pinsDirty = true;
                 syncSoon(DirtyApps);
             } else if (id == Park && hypr) {
                 hypr->parkToBubble(group.focused() ? group.focusedWindow : group.primaryWindow);
@@ -1544,6 +1596,15 @@ LinuxHost &TaskbarPanel::sensorHost() const {
 }
 LinuxHost &TaskbarPanel::menuHost() const {
     return impl_->menu.overlay().host();
+}
+LinuxHost *TaskbarPanel::sensorHostIfCreated() const {
+    return impl_->sensor.get();
+}
+LinuxHost *TaskbarPanel::menuHostIfCreated() const {
+    return impl_->menu.overlay().hostIfCreated();
+}
+uint64_t TaskbarPanel::menuRetiredFrames() const {
+    return impl_->menu.overlay().retiredFrames();
 }
 
 } // namespace os_shell::bar

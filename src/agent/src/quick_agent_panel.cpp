@@ -72,6 +72,24 @@ struct QuickAgentPanel::Impl final : PanelSurface {
 
     void closing() override { restore = asking || (task() && task()->running()); }
 
+    void teardown() override {
+        lanes.reset();
+        engines.reset();
+        blank.reset();
+        add.reset();
+        copy.reset();
+        openHub.reset();
+        page.reset();
+        question.reset();
+        source.reset();
+        status.reset();
+        options.reset();
+        windowName.reset();
+        engineTitle.reset();
+        switches = {};
+        engineIds.clear();
+    }
+
     void build() override {
         lanes = place(sheet, Segments::create([this](size_t index) {
             deep = index == 1;

@@ -30,6 +30,7 @@ class PanelSurface {
     virtual void refresh() = 0;
     virtual void opened() {}
     virtual void closing() {}
+    virtual void teardown() {}
     virtual bool key(const uiui::wayland::KeyInput &) { return false; }
     virtual void submit() = 0;
 

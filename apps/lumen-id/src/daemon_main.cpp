@@ -8,9 +8,11 @@
 #include "store.hpp"
 
 #include <fcntl.h>
+#include <malloc.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -20,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -170,25 +173,42 @@ bool hasLeft(int fd) {
     return n == 0 || std::string_view(buf, size_t(n)).find("cancel") != std::string_view::npos;
 }
 
-// Sets `cancel` as soon as the client has left. Ends with its scope, whatever happens in there.
+// Sets `cancel` as soon as the client has left. Uses an eventfd so it sleeps with 0 wakeups until client activity or stop().
 class CancelWatcher {
 public:
-    CancelWatcher(int fd, std::atomic<bool> &cancel) : thread_([this, fd, &cancel] {
-        while (!done_.load() && !cancel.load()) {
-            pollfd pfd{fd, POLLIN, 0};
-            if (::poll(&pfd, 1, 40) > 0 && hasLeft(fd)) cancel.store(true);
-        }
-    }) {}
+    CancelWatcher(int fd, std::atomic<bool> &cancel)
+        : wakeFd_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)), thread_([this, fd, &cancel] {
+              while (!done_.load(std::memory_order_acquire) && !cancel.load(std::memory_order_relaxed)) {
+                  if (wakeFd_ >= 0) {
+                      pollfd pfds[2] = {{fd, POLLIN, 0}, {wakeFd_, POLLIN, 0}};
+                      if (::poll(pfds, 2, -1) > 0 && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && hasLeft(fd)) {
+                          cancel.store(true);
+                      }
+                  } else {
+                      pollfd pfd{fd, POLLIN, 0};
+                      if (::poll(&pfd, 1, 40) > 0 && hasLeft(fd)) cancel.store(true);
+                  }
+              }
+          }) {}
     ~CancelWatcher() { stop(); }
     CancelWatcher(const CancelWatcher &) = delete;
     CancelWatcher &operator=(const CancelWatcher &) = delete;
 
     void stop() {
-        done_.store(true);
+        done_.store(true, std::memory_order_release);
+        if (wakeFd_ >= 0) {
+            const uint64_t one = 1;
+            [[maybe_unused]] const auto _ = ::write(wakeFd_, &one, sizeof(one));
+        }
         if (thread_.joinable()) thread_.join();
+        if (wakeFd_ >= 0) {
+            ::close(wakeFd_);
+            wakeFd_ = -1;
+        }
     }
 
 private:
+    int wakeFd_ = -1;
     std::atomic<bool> done_{false};
     std::thread thread_; // after what it uses
 };
@@ -266,11 +286,19 @@ public:
         return cred.uid == 0 || (greeterUid_ && cred.uid == *greeterUid_);
     }
 
-    // They are only here: until somebody takes them or they expire, the daemon must not go
-    bool hasPendingApproval() {
+    // They are only here: until somebody takes them or they expire, the daemon must not go.
+    // Returns ms until the last pending approval expires (0 if none).
+    int pendingApprovalRemainingMs() {
         const std::lock_guard lock(approvalMutex_);
-        std::erase_if(approvals_, [now = bootTime()](const auto &entry) { return entry.second.expiresAt < now; });
-        return !approvals_.empty();
+        const auto now = bootTime();
+        std::erase_if(approvals_, [now](const auto &entry) { return entry.second.expiresAt < now; });
+        if (approvals_.empty()) return 0;
+        std::chrono::nanoseconds latest = now;
+        for (const auto &[user, approval] : approvals_) {
+            if (approval.expiresAt > latest) latest = approval.expiresAt;
+        }
+        const auto ms = std::chrono::ceil<std::chrono::milliseconds>(latest - now).count();
+        return int(std::clamp<long long>(ms, 1, 60000));
     }
 
     void handleClient(int fd, const ucred &cred) {
@@ -384,6 +412,7 @@ private:
         fcfg.sfaceModelPath = cfg.modelDir + "/face_recognition_sface_2021dec.onnx";
         if (!engine_.load(fcfg, errOut)) return false;
         loadedModelDir_ = cfg.modelDir;
+        malloc_trim(0);
         return true;
     }
 
@@ -532,6 +561,7 @@ private:
         float bestScore = -1.0f;
         std::string finalEvent;
         ScanLog log;
+        IrFrame frame;
 
         while (!turn.isCancelled() && !camera.isLost()) {
             const auto now = std::chrono::steady_clock::now();
@@ -540,17 +570,17 @@ private:
             const int remMs = static_cast<int>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
             );
-            auto frame = camera.captureUsableFrame(std::min(remMs, 500), &cancel);
+            const bool gotFrame = camera.captureUsableFrame(std::min(remMs, 500), frame, &cancel);
             if (turn.isCancelled()) break;
-            if (!frame) {
+            if (!gotFrame) {
                 if (telemetry && !writeJsonLine(fd, frameEvent(nullptr, std::nullopt, 0, 0, 0, "dark", ""))) break;
                 continue;
             }
 
             FaceEngine::DetectStats stats;
-            auto face = locateFace(engine_, *frame, stats);
-            log.add(*frame, face, stats);
-            if (telemetry && !writeJsonLine(fd, frameEvent(&*frame, face, stats.maxScore, 0, 0,
+            auto face = locateFace(engine_, frame, stats);
+            log.add(frame, face, stats);
+            if (telemetry && !writeJsonLine(fd, frameEvent(&frame, face, stats.maxScore, 0, 0,
                                                            face ? "ready" : "no_face", ""))) {
                 cancel.store(true);
                 break;
@@ -561,7 +591,7 @@ private:
             }
             // Active-IR anti-spoof guard: on strobed IR hardware, require genuine 850nm reflection contrast
             // (using both whole-frame mean and face-peak p99 so pitch-black rooms at far distance stay reliable).
-            if (frame->strobedCamera && frame->activeDelta < 1.0 && frame->activeP99Delta < 16.0) {
+            if (frame.strobedCamera && frame.activeDelta < 1.0 && frame.activeP99Delta < 16.0) {
                 consecutiveMatches = 0;
                 continue;
             }
@@ -575,7 +605,7 @@ private:
                 }
             }
 
-            auto emb = engine_.extractEmbedding(frame->normalized.data(), frame->width, frame->height, *face);
+            auto emb = engine_.extractEmbedding(frame.normalized.data(), frame.width, frame.height, *face);
             if (!emb) {
                 consecutiveMatches = 0;
                 continue;
@@ -587,7 +617,7 @@ private:
             //   Tier 1: Strong active-IR reflection + high-confidence match (>= max(threshold+0.16, 0.58)) -> instant 1-frame unlock
             //   Tier 2: Standard / wide-angle / glasses match (>= threshold) -> consecutive multi-frame confirmation
             const float fastThreshold = std::max(cfg.threshold + 0.16f, 0.58f);
-            const bool strongIr = frame->strobedCamera && (frame->activeDelta >= 4.0 || frame->activeP99Delta >= 30.0);
+            const bool strongIr = frame.strobedCamera && (frame.activeDelta >= 4.0 || frame.activeP99Delta >= 30.0);
             const bool fastVerified = strongIr && score >= fastThreshold;
             if (score >= cfg.threshold) {
                 ++consecutiveMatches;
@@ -619,6 +649,10 @@ private:
         const auto counters = camera.counters();
         camera.close();
         watcher.stop();
+        std::vector<uint8_t>().swap(frame.raw);
+        std::vector<uint8_t>().swap(frame.normalized);
+        engine_.trimScratch();
+        malloc_trim(0);
 
         const bool cancelled = turn.isCancelled();
         log.print("verify",
@@ -693,27 +727,28 @@ private:
         };
         sendProgress();
 
+        IrFrame frame;
         while (!guide.finished() && !cancelled() && std::chrono::steady_clock::now() < deadline) {
-            auto frame = camera.captureUsableFrame(500, &cancel);
+            const bool gotFrame = camera.captureUsableFrame(500, frame, &cancel);
             if (cancelled() || camera.isLost()) break;
 
             FaceEngine::DetectStats stats;
             std::optional<DetectedFace> face;
-            if (frame) {
-                face = locateFace(engine_, *frame, stats);
-                log.add(*frame, face, stats);
+            if (gotFrame) {
+                face = locateFace(engine_, frame, stats);
+                log.add(frame, face, stats);
                 if (!stats.error.empty()) break; // it will not get better
             }
             const auto now = std::chrono::steady_clock::now();
             if (face) lastFace = now;
             if (now - lastFace > std::chrono::seconds(kEnrollAloneSeconds)) break;
-            const auto state = guide.assess(frame ? &*frame : nullptr, face, stats.maxScore, now);
+            const auto state = guide.assess(gotFrame ? &frame : nullptr, face, stats.maxScore, now);
             ++states[size_t(state)];
-            send(frameEvent(frame ? &*frame : nullptr, face, stats.maxScore, guide.step(), EnrollGuide::kSteps,
+            send(frameEvent(gotFrame ? &frame : nullptr, face, stats.maxScore, guide.step(), EnrollGuide::kSteps,
                             EnrollGuide::stateName(state), guide.message(state)));
             if (state != EnrollGuide::State::Ready) continue;
 
-            const auto embedding = engine_.extractEmbedding(frame->normalized.data(), frame->width, frame->height, *face);
+            const auto embedding = engine_.extractEmbedding(frame.normalized.data(), frame.width, frame.height, *face);
             if (!embedding) continue;
             const auto result = guide.offer(*embedding, *face, now);
             if (result == EnrollGuide::Offer::Taken || result == EnrollGuide::Offer::StartedOver) sendProgress();
@@ -722,6 +757,10 @@ private:
         const auto counters = camera.counters();
         camera.close();
         watcher.stop();
+        std::vector<uint8_t>().swap(frame.raw);
+        std::vector<uint8_t>().swap(frame.normalized);
+        engine_.trimScratch();
+        malloc_trim(0);
 
         std::string reasons = " step=" + std::to_string(guide.step()) + "/" + std::to_string(EnrollGuide::kSteps);
         for (size_t i = 0; i < states.size(); ++i) {
@@ -849,7 +888,7 @@ private:
 // The connections, each with a thread of its own. Only the main thread uses it.
 class Clients {
 public:
-    explicit Clients(LumenIdDaemon &daemon) : daemon_(daemon) {}
+    explicit Clients(LumenIdDaemon &daemon, int doneWakeFd) : daemon_(daemon), doneWakeFd_(doneWakeFd) {}
 
     void accept(int listenFd) {
         const int fd = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
@@ -874,14 +913,18 @@ public:
         const auto &client = all_.emplace_back(std::make_unique<Client>());
         client->uid = cred.uid;
         try {
-            client->thread = std::thread([&daemon = daemon_, &done = client->done, fd, cred] {
+            client->thread = std::thread([&daemon = daemon_, &done = client->done, wakeFd = doneWakeFd_, fd, cred] {
                 try {
                     daemon.handleClient(fd, cred);
                 } catch (const std::exception &error) { // one request fails, and not the daemon
                     std::fprintf(stderr, "lumen-idd: %s\n", error.what());
                 }
                 ::close(fd);
-                done.store(true);
+                done.store(true, std::memory_order_release);
+                if (wakeFd >= 0) {
+                    const uint64_t one = 1;
+                    [[maybe_unused]] const auto _ = ::write(wakeFd, &one, sizeof(one));
+                }
             });
         } catch (const std::system_error &error) {
             std::fprintf(stderr, "lumen-idd: no thread for a client: %s\n", error.what());
@@ -893,7 +936,7 @@ public:
     // Lets go of those that are done. Whether there are others.
     bool reap() {
         std::erase_if(all_, [](const auto &client) {
-            if (!client->done.load()) return false;
+            if (!client->done.load(std::memory_order_acquire)) return false;
             client->thread.join();
             return true;
         });
@@ -907,12 +950,16 @@ private:
         std::thread thread;
     };
     LumenIdDaemon &daemon_;
+    int doneWakeFd_ = -1;
     std::vector<std::unique_ptr<Client>> all_;
 };
 
 } // namespace
 
 int main(int argc, char **argv) {
+    // Keep glibc to one malloc arena so transient client/ONNX threads do not retain private arenas.
+    mallopt(M_ARENA_MAX, 1);
+
     DaemonOptions opts;
     if (!parseArgs(argc, argv, opts)) {
         std::fprintf(stderr, "usage: lumen-idd [--socket PATH] [--data-dir DIR] [--model-dir DIR] [--idle-exit SEC]\n");
@@ -920,8 +967,12 @@ int main(int argc, char **argv) {
     }
 
     std::signal(SIGPIPE, SIG_IGN);
-    std::signal(SIGTERM, handleSignal);
-    std::signal(SIGINT, handleSignal);
+    struct sigaction sa{};
+    sa.sa_handler = handleSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; // no SA_RESTART so idle poll() wakes immediately on SIGTERM/SIGINT
+    ::sigaction(SIGTERM, &sa, nullptr);
+    ::sigaction(SIGINT, &sa, nullptr);
 
     bool ownedSocket = false;
     int listenFd = getSystemdListenFd();
@@ -936,25 +987,46 @@ int main(int argc, char **argv) {
         ::fcntl(listenFd, F_SETFL, ::fcntl(listenFd, F_GETFL) | O_NONBLOCK);
     }
 
+    const int doneWakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     LumenIdDaemon daemon(opts);
-    Clients clients(daemon);
+    Clients clients(daemon, doneWakeFd);
     auto lastActivity = std::chrono::steady_clock::now();
 
     while (!gStop.load()) {
-        pollfd pfd{listenFd, POLLIN, 0};
-        const int pr = ::poll(&pfd, 1, 500);
+        const bool activeClients = clients.reap();
+        const int approvalMs = daemon.pendingApprovalRemainingMs();
+        if (activeClients || approvalMs > 0) lastActivity = std::chrono::steady_clock::now();
+
+        int timeoutMs = -1;
+        if (activeClients) {
+            timeoutMs = doneWakeFd >= 0 ? -1 : 500;
+        } else if (approvalMs > 0) {
+            timeoutMs = approvalMs;
+        } else if (opts.idleExitSec > 0) {
+            const double elapsed = secondsSince(lastActivity);
+            if (elapsed >= opts.idleExitSec) break;
+            timeoutMs = std::max(1, int(std::ceil((double(opts.idleExitSec) - elapsed) * 1000.0)));
+        }
+
+        pollfd pfds[2] = {{listenFd, POLLIN, 0}, {doneWakeFd, POLLIN, 0}};
+        const nfds_t nfds = doneWakeFd >= 0 ? 2 : 1;
+        const int pr = ::poll(pfds, nfds, timeoutMs);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
         if (pr > 0) {
-            if (pfd.revents & (POLLERR | POLLNVAL)) break;
-            clients.accept(listenFd);
-            lastActivity = std::chrono::steady_clock::now();
-        } else if (clients.reap() || daemon.hasPendingApproval()) {
-            lastActivity = std::chrono::steady_clock::now();
-        } else if (opts.idleExitSec > 0 && secondsSince(lastActivity) >= opts.idleExitSec) {
-            break;
+            if (doneWakeFd >= 0 && (pfds[1].revents & POLLIN)) {
+                uint64_t drained = 0;
+                while (::read(doneWakeFd, &drained, sizeof(drained)) > 0) {}
+                clients.reap();
+                lastActivity = std::chrono::steady_clock::now();
+            }
+            if (pfds[0].revents & (POLLERR | POLLNVAL)) break;
+            if (pfds[0].revents & POLLIN) {
+                clients.accept(listenFd);
+                lastActivity = std::chrono::steady_clock::now();
+            }
         }
     }
 
@@ -972,5 +1044,6 @@ int main(int argc, char **argv) {
         }
         ::poll(nullptr, 0, 10);
     }
+    if (doneWakeFd >= 0) ::close(doneWakeFd);
     return 0;
 }

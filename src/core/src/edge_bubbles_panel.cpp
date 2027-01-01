@@ -1,5 +1,9 @@
 #include "os_shell/core/edge_bubbles_panel.hpp"
 
+#include "Vulkan/LayerRenderer.h"
+
+#include <malloc.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -35,12 +39,32 @@ std::string initial(std::string_view name) {
 } // namespace
 
 EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
-    : context_(context), tipDelay_(context.app.loop(), [this] {
+    : context_(context), light_(context.isLight()), tipDelay_(context.app.loop(), [this] {
           if (hoveredSlot_ >= 0) showTooltip();
           else hideTooltip();
       }), deferred_(context.app.loop()) {
+    if (auto *hypr = context.services.hypr) {
+        changedId_ = hypr->changed.connect([this] { sync(); });
+        eventId_ = hypr->event.connect([this](const auto &name, const auto &) {
+            if (name == "closewindow") sync();
+        });
+    }
+    if (auto *system = context.services.system) prefsId_ = system->prefsChanged.connect([this] { layout(); });
+    if (auto *apps = context.services.apps) {
+        iconsId_ = apps->iconThemeChanged.connect([this] {
+            for (auto &bubble : bubbles_) bubble.icon.clear();
+            if (host_) layout();
+        });
+    }
+    sync();
+}
+
+EdgeBubblesPanel::~EdgeBubblesPanel() { shutdown(); }
+
+void EdgeBubblesPanel::ensureHost() {
+    if (host_ || shutDown_) return;
     auto config = uiui::wayland::panels::bubbles({kWidth, kHeight});
-    host_ = uiui::LinuxHost::createPanel(context.app, config, context.makeBackend(), [this] {
+    host_ = uiui::LinuxHost::createPanel(context_.app, config, context_.makeBackend(), [this] {
         root_ = std::make_shared<View>();
         bubbles_.resize(kSlots);
         for (size_t i = 0; i < bubbles_.size(); ++i) {
@@ -61,13 +85,15 @@ EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
     });
     enableHover(*host_);
     host_->setAdaptiveAppearance(true);
+    host_->setAppearance(light_ ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
+}
 
-    // One click-through surface for the whole stack. The capsule follows the pointer
-    // within it, so switching apps never unmaps and recreates the tooltip.
+void EdgeBubblesPanel::ensureTipHost() {
+    if (tipHost_ || shutDown_) return;
+    auto config = uiui::wayland::panels::bubbles({kTipWidth, kHeight});
     config.nameSpace = "os-bubbles-tooltip";
-    config.size.width = kTipWidth;
     config.margins.right = kWidth;
-    tipHost_ = uiui::LinuxHost::createPanel(context.app, config, context.makeBackend(), [this] {
+    tipHost_ = uiui::LinuxHost::createPanel(context_.app, config, context_.makeBackend(), [this] {
         auto root = std::make_shared<View>();
         tipCard_ = makeCompositorGlassCard(kTipHeight / 2);
         root->addSubview(tipCard_);
@@ -77,25 +103,8 @@ EdgeBubblesPanel::EdgeBubblesPanel(ShellContext &context)
     });
     tipHost_->surface().setInputRegion(std::vector<Rect>{});
     tipHost_->setAdaptiveAppearance(true);
-    setAppearance(context.isLight());
-
-    if (auto *hypr = context.services.hypr) {
-        changedId_ = hypr->changed.connect([this] { sync(); });
-        eventId_ = hypr->event.connect([this](const auto &name, const auto &) {
-            if (name == "closewindow") sync();
-        });
-    }
-    if (auto *system = context.services.system) prefsId_ = system->prefsChanged.connect([this] { layout(); });
-    if (auto *apps = context.services.apps) {
-        iconsId_ = apps->iconThemeChanged.connect([this] {
-            for (auto &bubble : bubbles_) bubble.icon.clear();
-            layout();
-        });
-    }
-    sync();
+    tipHost_->setAppearance(light_ ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
 }
-
-EdgeBubblesPanel::~EdgeBubblesPanel() { shutdown(); }
 
 bool EdgeBubblesPanel::onLeft() const {
     const auto *system = context_.services.system;
@@ -113,7 +122,7 @@ std::vector<std::string> EdgeBubblesPanel::slots() const {
 }
 
 void EdgeBubblesPanel::sync() {
-    if (!host_) return;
+    if (shutDown_) return;
     const auto *hypr = context_.services.hypr;
     std::vector<Item> parked;
     if (hypr) {
@@ -124,23 +133,36 @@ void EdgeBubblesPanel::sync() {
     }
     const auto *monitor = focusedMonitor(hypr);
     if (items_ == parked && isVisible() == (enabled_ && !parked.empty()) &&
-        (!monitor || host_->surface().layerConfig().output == monitor->name)) return;
+        (!host_ || !monitor || host_->surface().layerConfig().output == monitor->name)) return;
     items_ = std::move(parked);
     layout();
 }
 
 void EdgeBubblesPanel::layout() {
-    if (!host_) return;
+    if (shutDown_) return;
     if (!enabled_ || items_.empty()) {
         page_ = 0;
         hideTooltip();
-        host_->hide();
+        if (host_) {
+            const bool wasShown = host_->isShown();
+            host_->hide();
+            if (wasShown) {
+                if (auto *backend = dynamic_cast<uiui::wayland::IprVulkanSurfaceBackend *>(&host_->surface().output())) {
+                    backend->vulkanRenderer().releaseDeviceMemory();
+                }
+                ::malloc_trim(0);
+            }
+        }
         return;
     }
 
+    ensureHost();
+    if (!host_) return;
+
     const bool left = onLeft();
     const auto *monitor = focusedMonitor(context_.services.hypr);
-    for (const auto *surface : {host_.get(), tipHost_.get()}) {
+    for (auto *surface : {host_.get(), tipHost_.get()}) {
+        if (!surface) continue;
         auto config = surface->surface().layerConfig();
         const int inset = surface == host_.get() ? 0 : kWidth;
         config.output = monitor ? monitor->name : "";
@@ -184,7 +206,7 @@ void EdgeBubblesPanel::layout() {
     }
     host_->surface().setInputRegion(std::move(input));
     host_->show();
-    if (hoveredSlot_ >= 0 && tipHost_->isShown()) showTooltip();
+    if (hoveredSlot_ >= 0 && tipHost_ && tipHost_->isShown()) showTooltip();
 }
 
 void EdgeBubblesPanel::showIcon(Bubble &bubble, const Item &item) {
@@ -228,7 +250,7 @@ void EdgeBubblesPanel::hover(size_t slot, bool hovered) {
         if (hoveredSlot_ == int(slot)) {
             hoveredSlot_ = -1;
             // Bridge the gaps: from one circle to the next the tip is there at once
-            if (tipHost_->isShown()) tipDelay_.start(kTipBridge);
+            if (tipHost_ && tipHost_->isShown()) tipDelay_.start(kTipBridge);
             else tipDelay_.stop();
         }
         return;
@@ -236,12 +258,22 @@ void EdgeBubblesPanel::hover(size_t slot, bool hovered) {
     if (!isVisible()) return;
     tipDelay_.stop();
     hoveredSlot_ = int(slot);
-    if (tipHost_->isShown()) showTooltip();
+    if (tipHost_ && tipHost_->isShown()) showTooltip();
     else tipDelay_.start(kTipRest);
 }
 
 void EdgeBubblesPanel::showTooltip() {
-    if (hoveredSlot_ < 0) return;
+    if (hoveredSlot_ < 0 || !host_) return;
+    ensureTipHost();
+    if (!tipHost_) return;
+    const bool left = onLeft();
+    const auto *monitor = focusedMonitor(context_.services.hypr);
+    auto tipConfig = tipHost_->surface().layerConfig();
+    tipConfig.output = monitor ? monitor->name : "";
+    tipConfig.anchors = left ? uiui::wayland::AnchorLeft : uiui::wayland::AnchorRight;
+    tipConfig.margins = {0, left ? 0 : kWidth, 0, left ? kWidth : 0};
+    if (tipConfig != tipHost_->surface().layerConfig()) tipHost_->surface().setLayerConfig(tipConfig);
+
     const auto &bubble = bubbles_[size_t(hoveredSlot_)];
     if (bubble.address.starts_with('+')) {
         tipTitle_->setText("다른 창 " + bubble.address.substr(1) + "개 더 보기");
@@ -253,7 +285,7 @@ void EdgeBubblesPanel::showTooltip() {
     }
     const double width = std::min(std::ceil(tipTitle_->intrinsicContentSize().width) + kTipPadding * 2, double(kTipWidth));
     tipTitle_->setFrame({kTipPadding, (kTipHeight - 16) / 2, width - kTipPadding * 2, 16});
-    tipCard_->setFrame({onLeft() ? 0 : kTipWidth - width, bubble.glass->center().y - kTipHeight / 2, width, kTipHeight});
+    tipCard_->setFrame({left ? 0 : kTipWidth - width, bubble.glass->center().y - kTipHeight / 2, width, kTipHeight});
     if (tipHost_->isShown()) return;
     tipCard_->setAlpha(0);
     tipHost_->show();
@@ -263,10 +295,20 @@ void EdgeBubblesPanel::showTooltip() {
 void EdgeBubblesPanel::hideTooltip() {
     tipDelay_.stop();
     hoveredSlot_ = -1;
-    if (tipHost_) tipHost_->hide();
+    if (tipHost_) {
+        const bool wasShown = tipHost_->isShown();
+        tipHost_->hide();
+        if (wasShown) {
+            if (auto *backend = dynamic_cast<uiui::wayland::IprVulkanSurfaceBackend *>(&tipHost_->surface().output())) {
+                backend->vulkanRenderer().releaseDeviceMemory();
+            }
+            ::malloc_trim(0);
+        }
+    }
 }
 
 void EdgeBubblesPanel::setAppearance(bool light) {
+    light_ = light;
     const auto style = light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark;
     if (host_) host_->setAppearance(style);
     if (tipHost_) tipHost_->setAppearance(style);
@@ -281,7 +323,8 @@ void EdgeBubblesPanel::setVisible(bool visible) {
 bool EdgeBubblesPanel::isVisible() const { return host_ && host_->isShown(); }
 
 void EdgeBubblesPanel::shutdown() {
-    if (!host_) return;
+    if (shutDown_) return;
+    shutDown_ = true;
     if (auto *hypr = context_.services.hypr) {
         hypr->changed.disconnect(changedId_);
         hypr->event.disconnect(eventId_);
@@ -289,11 +332,13 @@ void EdgeBubblesPanel::shutdown() {
     if (auto *system = context_.services.system) system->prefsChanged.disconnect(prefsId_);
     if (auto *apps = context_.services.apps) apps->iconThemeChanged.disconnect(iconsId_);
     enabled_ = false;
-    host_->hide();
+    if (host_) host_->hide();
     hideTooltip();
     host_.reset();
     tipHost_.reset();
     root_.reset();
+    tipCard_.reset();
+    tipTitle_.reset();
     bubbles_.clear();
 }
 

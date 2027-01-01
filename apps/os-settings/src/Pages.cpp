@@ -1,9 +1,8 @@
 #include "Pages.h"
 #include "os_shell/compact.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
-#include <iomanip>
-#include <sstream>
 #include <utility>
 
 namespace settings {
@@ -13,9 +12,9 @@ constexpr int kCatchUpMs = 50;
 std::string percentage(double fraction) { return std::to_string(std::lround(fraction * 100)) + "%"; }
 
 std::string number(double value, int places = 1) {
-    std::ostringstream out;
-    out << std::fixed << std::setprecision(places) << value;
-    return out.str();
+    char buffer[32];
+    const auto r = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, places);
+    return {buffer, r.ptr};
 }
 
 std::string duration(int minutes) {
@@ -42,6 +41,8 @@ const char *layoutName(const std::string &layout) {
 } // namespace
 
 Page::Page(Model &model, Section section, Host host) : model_(model), section_(section), host_(std::move(host)) {}
+
+Page::~Page() { model_.cancel(confirmTimer_); }
 
 void Page::viewDidLoad() {
     cards_ = Cards::create();
@@ -70,14 +71,16 @@ void Page::printTargets(const Node &window) const {
 
 void Page::confirm(std::string key, Action apply) {
     const auto version = ++confirmation_;
+    model_.cancel(std::exchange(confirmTimer_, 0));
     if (pending_ == key) {
         pending_.clear();
         apply();
     } else {
         pending_ = std::move(key);
         auto weak = std::weak_ptr(std::static_pointer_cast<Page>(shared_from_this()));
-        model_.after(4000, [weak, version] {
+        confirmTimer_ = model_.after(4000, [weak, version] {
             if (auto page = weak.lock(); page && page->confirmation_ == version) {
+                page->confirmTimer_ = 0;
                 page->pending_.clear();
                 page->refresh();
             }
@@ -236,8 +239,10 @@ void Page::display() {
     const auto glass = cards_->row({"리퀴드 글라스", shown < 25 ? "맑고 투명해요" : shown > 75 ? "짙고 또렷해요" : "표준 유리예요",
                                     symbol("drop.halffull", 13.5), {w, 28}});
     // A drop is narrower than a sun. Both tracks begin and end at the same place
-    const auto spare = [](const char *sun, const char *drop) { return symbol(sun, 14)->size().width - symbol(drop, 14)->size().width; };
-    const double left = spare("sun.min.fill", "drop"), right = spare("sun.max.fill", "drop.fill");
+    static const auto spare = [](const char *sun, const char *drop) {
+        return symbol(sun, 14)->size().width - symbol(drop, 14)->size().width;
+    };
+    static const double left = spare("sun.min.fill", "drop"), right = spare("sun.max.fill", "drop.fill");
     form_.slider(glass, {left, 0, w - figure - 4 - left - right, 28}, "리퀴드 글라스", tint,
                  [this](double value) { model_.setGlassTint(value); }, true, true, "drop", "drop.fill");
     // The number goes back to the default
@@ -627,9 +632,9 @@ void Page::about() {
     std::string all;
     for (const auto &[name, value] : model_.machine) all += name + ": " + value + "\n";
     groupWithButton("기기 정보", "정보 복사", "복사", [this, all] { model_.copy(all); });
-    static const std::map<std::string, const char *> icons{{"모델", "laptopcomputer"}, {"운영체제", "desktopcomputer"},
-                                                           {"커널", "terminal"}, {"컴포지터", "macwindow"},
-                                                           {"메모리", "memorychip"}, {"디스크 (/)", "internaldrive"}};
+    static const std::map<std::string_view, const char *> icons{{"모델", "laptopcomputer"}, {"운영체제", "desktopcomputer"},
+                                                                {"커널", "terminal"}, {"컴포지터", "macwindow"},
+                                                                {"메모리", "memorychip"}, {"디스크 (/)", "internaldrive"}};
     for (const auto &[name, value] : model_.machine) {
         const auto icon = icons.find(name);
         valueRow(icon == icons.end() ? "info.circle" : icon->second, name, value);

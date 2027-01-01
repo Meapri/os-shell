@@ -46,8 +46,13 @@ public:
     uiui::LinuxHost *host(const std::string &output = {}) const;
 
 private:
+    void scheduleTrim();
+    void trimWhenSettled();
+
     ShellContext &context_;
     std::map<std::string, std::unique_ptr<uiui::LinuxHost>> hosts_;
+    uiui::wayland::Timer trimTimer_;
+    int trimTries_ = 0;
     bool light_, visible_ = true;
 };
 

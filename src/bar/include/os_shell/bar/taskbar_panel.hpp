@@ -54,6 +54,9 @@ class TaskbarPanel final : public PanelInterface {
     uiui::LinuxHost &barHost() const;
     uiui::LinuxHost &sensorHost() const;
     uiui::LinuxHost &menuHost() const;
+    uiui::LinuxHost *sensorHostIfCreated() const;
+    uiui::LinuxHost *menuHostIfCreated() const;
+    uint64_t menuRetiredFrames() const;
 
     private:
     struct Impl;

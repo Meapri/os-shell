@@ -16,6 +16,7 @@ class Page final : public uiui::ViewController {
         Action pickBrightness;
     };
     Page(Model &model, Section section, Host host);
+    ~Page() override;
     void refresh();
     void hide() { form_.stopIndicators(); }
     void scrollBy(double points);
@@ -64,6 +65,7 @@ class Page final : public uiui::ViewController {
     Host host_;
     std::string pending_;
     size_t confirmation_ = 0;
+    os_services::Reactor::Id confirmTimer_ = 0;
     Form form_;
     std::shared_ptr<Cards> cards_;
     double inner_ = 0; // of a card, between its margins

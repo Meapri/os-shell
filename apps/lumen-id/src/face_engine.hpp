@@ -50,7 +50,7 @@ public:
     struct Config {
         std::string yunetModelPath = "/usr/share/lumen-id/models/face_detection_yunet_2023mar.onnx";
         std::string sfaceModelPath = "/usr/share/lumen-id/models/face_recognition_sface_2021dec.onnx";
-        int intraOpThreads = 4;
+        int intraOpThreads = 3;
         float detectThreshold = 0.55f; // empty scenes stay below 0.35, faces score 0.8 and more
         float minFacePixels = 40.0f;
         int detectSide = 360; // the frame's longer side is scaled to this before YuNet sees it
@@ -76,6 +76,9 @@ public:
     // Extracts an L2-normalized 128-d SFace embedding from a detected face in `grey`.
     std::optional<Embedding> extractEmbedding(const uint8_t *grey, uint32_t width, uint32_t height,
                                               const DetectedFace &face) const;
+
+    // Releases reusable inference scratch buffers (~5 MB) between scans so idle daemon RSS stays minimal.
+    void trimScratch() const;
 
 private:
     struct Impl;

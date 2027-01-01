@@ -91,6 +91,8 @@ public:
     // Captures the next usable active-IR frame, skipping dark strobe frames.
     // Returns std::nullopt on timeout, error, or cancellation.
     std::optional<IrFrame> captureUsableFrame(int timeoutMs, const std::atomic<bool> *cancel = nullptr);
+    // Reusable-buffer overload: avoids per-frame heap allocations across capture loops.
+    bool captureUsableFrame(int timeoutMs, IrFrame &out, const std::atomic<bool> *cancel = nullptr);
 
 private:
     struct MmapBuffer {

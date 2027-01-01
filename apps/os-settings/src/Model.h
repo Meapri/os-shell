@@ -134,6 +134,7 @@ class Model {
         bool modelsReady = false;
         std::string cameraName;
         std::vector<LumenIdProfile> profiles;
+        bool operator==(const LumenIdState &) const = default;
         bool ready() const { return daemonOnline && cameraAvailable && modelsReady; }
     };
     LumenIdState lumenId;
@@ -162,7 +163,12 @@ class Model {
 
     void refreshSoon();
     // Runs `task` once, later
-    void after(int milliseconds, std::function<void()> task) { local_.after(milliseconds, std::move(task)); }
+    os_services::Reactor::Id after(int milliseconds, std::function<void()> task) {
+        return local_.after(milliseconds, std::move(task));
+    }
+    void cancel(os_services::Reactor::Id id) {
+        if (id) local_.cancel(id);
+    }
 
     private:
     // hanul-ctl and pactl each run for as long as somebody listens. Only the sections that show what they say do,
@@ -178,7 +184,6 @@ class Model {
     void listen();
     void failed(const std::string &what);
     void imeReported(const os_services::ImeState &next);
-    void readImeOnce();
     void ensureAgentStarted();
     void ensureInputsWatched();
     void enterAsync(Section section);
@@ -216,16 +221,20 @@ class Model {
 
     Section section_ = Section::Display;
     bool servicesStarted_ = false, agentStarted_ = false, inputsWatched_ = false;
-    bool refreshPending_ = false, dark_ = false, forcedDark_ = false;
+    bool refreshPending_ = false, entering_ = false, dark_ = false, forcedDark_ = false;
     os_services::BarPrefs initialBarPrefs_;
+    os_services::BarPrefs lastBarPrefs_;
     os_services::BrightnessState initialBrightness_;
     double glassTint_ = kDefaultGlassTint;
     os_services::BatteryState initialBattery_;
     os_services::ImeState ime_;     // as last heard of
     os_services::AudioState audio_;
     std::unique_ptr<Listener> imeListener_, audioListener_;
+    os_services::Reactor::Id lingerTimer_ = 0, imeFirstTimer_ = 0, audioFirstTimer_ = 0;
+    os_services::Reactor::Id codecSwitchTimer_ = 0, imeReturnTimer_ = 0;
     std::string initialDisplaySummary_;
     std::string lastDisplaySummary_;
+    std::string lastLayout_;
     bool wasMaximized_ = false;
     std::optional<bool> wifiWasOn_;
     bool scanAgain_ = false;
@@ -235,6 +244,9 @@ class Model {
     std::string codecCard_, codecName_;
     size_t codecSwitch_ = 0;
     bool agentWasOnline_ = false, imeBusy_ = false;
+    bool fontQueried_ = false, readingImeUnit_ = false, readImeUnitAgain_ = false;
+    bool readingWindowOptions_ = false, readingLumenId_ = false, readLumenIdAgain_ = false;
+    bool askingBridge_ = false, askingA11y_ = false;
     std::string imeModeToRestore_;
     size_t imeRestart_ = 0;
     std::set<std::string> chosenOptions_; // "snap", "resize": changed here, so kept over a reload

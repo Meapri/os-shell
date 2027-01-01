@@ -41,8 +41,9 @@ uiui::Font font(const Type &type) {
 }
 
 void round(const Node &view, double radius) {
-    view->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
-    view->layer()->setCornerRadius(radius);
+    auto layer = view->layer();
+    if (layer->cornerCurve() != ipr::CornerCurve::Continuous) layer->setCornerCurve(ipr::CornerCurve::Continuous);
+    if (layer->cornerRadius() != radius) layer->setCornerRadius(radius);
 }
 
 double scaleOf(const View &view) {
@@ -66,13 +67,24 @@ Picture outline(ipr::Size size, double radius, double displayScale) {
 }
 
 Picture symbol(std::string_view name, double size) {
-    static std::map<std::pair<std::string, double>, Picture> cache;
-    const auto key = std::pair{std::string(name), size};
-    if (auto found = cache.find(key); found != cache.end()) return found->second;
+    struct KeyLess {
+        using is_transparent = void;
+        bool operator()(const std::pair<std::string, double> &a, const std::pair<std::string, double> &b) const {
+            return a.first != b.first ? a.first < b.first : a.second < b.second;
+        }
+        bool operator()(const std::pair<std::string, double> &a, const std::pair<std::string_view, double> &b) const {
+            return a.first != b.first ? a.first < b.first : a.second < b.second;
+        }
+        bool operator()(const std::pair<std::string_view, double> &a, const std::pair<std::string, double> &b) const {
+            return a.first != b.first ? a.first < b.first : a.second < b.second;
+        }
+    };
+    static std::map<std::pair<std::string, double>, Picture, KeyLess> cache;
+    if (auto found = cache.find(std::pair{name, size}); found != cache.end()) return found->second;
     auto image = uiui::Image::systemNamed(
         name, uiui::ImageSymbolConfiguration::withPointSize(size, uiui::ImageSymbolWeight::Medium));
     if (image) image = image->withRenderingMode(uiui::ImageRenderingMode::AlwaysTemplate);
-    return cache.emplace(key, image).first->second;
+    return cache.emplace(std::pair{std::string(name), size}, image).first->second;
 }
 
 Picture windowGlyph(WindowGlyph kind, double displayScale) {

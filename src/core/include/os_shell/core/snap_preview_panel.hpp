@@ -42,13 +42,20 @@ public:
     void shutdown() override;
 
     uiui::LinuxHost *host() const { return host_.get(); }
+    uint64_t retiredFrames() const { return retiredFrames_; }
 
 private:
     class RootView;
+    void ensureHost();
+
     ShellContext &context_;
     std::unique_ptr<uiui::LinuxHost> host_;
     std::shared_ptr<RootView> root_;
+    os_services::Insets reserved_;
     std::string zone_ = "none";
+    uint64_t retiredFrames_ = 0;
+    bool light_ = true;
+    bool shutDown_ = false;
 };
 
 } // namespace os_shell::core

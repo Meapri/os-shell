@@ -39,7 +39,9 @@ public:
     void disconnect(int id) {
         handlers_.remove_if([id](const Entry& e) { return e.id == id; });
     }
+    bool empty() const { return handlers_.empty(); }
     void emit(Args... args) const {
+        if (handlers_.empty()) return;
         const std::vector<Entry> snapshot(handlers_.begin(), handlers_.end());
         for (const Entry& e : snapshot) {
             const bool connected = &e == &snapshot.front()

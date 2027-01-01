@@ -13,6 +13,7 @@
 #include "UiUi/Views/CollectionViewCompositionalLayout/CollectionViewCompositionalLayout.h"
 #include "UiUi/Views/CollectionViewDiffableDataSource/CollectionViewDiffableDataSource.h"
 
+#include <malloc.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
@@ -65,6 +66,10 @@ public:
         name_->setText(item.entry.title);
     }
     void setMore(bool shown) { more_->setHidden(!shown); }
+    void prepareForReuse() override {
+        CollectionViewCell::prepareForReuse();
+        icon_->setImage(nullptr);
+    }
 
 private:
     void prepare() {
@@ -116,6 +121,10 @@ public:
         detail_->setFrame({x, 21, width, 15});
     }
     void setMore(bool shown) { more_->setHidden(!shown); }
+    void prepareForReuse() override {
+        CollectionViewCell::prepareForReuse();
+        icon_->setImage(nullptr);
+    }
 
 private:
     void prepare() {
@@ -517,6 +526,7 @@ struct StartMenuPanel::Impl {
     std::unique_ptr<PanelSurface> surface_;
     std::unique_ptr<wayland::Timer> deadline_;
     Connections connections_;
+    uint64_t retiredFrames_ = 0;
 
     bool visible() const { return visible_ && surface_ && surface_->isPresented(); }
     bool searching() const { return view_ == Shown::Search; }
@@ -548,15 +558,20 @@ struct StartMenuPanel::Impl {
         surface_->setAppearance(light_);
         surface_->onHidden = surface_->onClosed = [this] {
             visible_ = false;
-            deadline_->stop();
-            page_->reset();
-            // A spinner of a menu nobody sees would keep the process awake
-            page_->load({}, true);
+            if (deadline_) deadline_->stop();
+            if (page_) {
+                page_->reset();
+                // A spinner of a menu nobody sees would keep the process awake
+                page_->load({}, true);
+            }
             std::unordered_set<std::string> keep;
-            if (const auto *apps = context_.services.apps)
+            if (auto *apps = context_.services.apps) {
                 keep.insert(apps->pinnedIds().begin(), apps->pinnedIds().end());
+                apps->icons().trimImages();
+            }
             icons_.pruneExcept(keep);
         };
+        surface_->onIdle = [this] { teardown(); };
         if (auto *apps = context_.services.apps) {
             const auto refresh = [this] {
                 icons_.clear();
@@ -621,7 +636,7 @@ struct StartMenuPanel::Impl {
         anchor_->addInteraction(menu_);
         menuEnd_->onEnd = [this] {
             // The menu took the keyboard; the field gets it back when the menu let go
-            surface_->post([this] {
+            if (surface_) surface_->post([this] {
                 if (visible()) focusField();
             });
         };
@@ -680,6 +695,7 @@ struct StartMenuPanel::Impl {
     // What the chosen app can do besides opening, right above the field
     void showWords(const std::string &id) {
         if (wordsOf_ == id) return;
+        const bool hadWords = !words_.empty();
         wordsOf_ = id;
         word_.reset();
         for (const auto &word : words_) word.button->removeFromSuperview();
@@ -701,7 +717,7 @@ struct StartMenuPanel::Impl {
                 add(action.name, [this, id, key = action.id] { launch(id, os_services::LaunchMode::Default, key); });
         }
         wordsView_->setBounds({0, 0, kStartWidth, words_.empty() ? 0 : kWordHeight});
-        layout();
+        if (hadWords != !words_.empty()) layout();
     }
 
     void chosen(size_t index) {
@@ -717,7 +733,16 @@ struct StartMenuPanel::Impl {
         page_->setElsewhere(word_.has_value());
     }
 
-    bool hasPins() const { return context_.services.apps && !pinned(*context_.services.apps).empty(); }
+    bool hasPins() const {
+        const auto *apps = context_.services.apps;
+        if (!apps) return false;
+        for (const auto &id : apps->pinnedIds()) {
+            const auto *app = apps->byId(id);
+            if (!app || app->noDisplay) app = apps->forWindowClass(id);
+            if (app && !app->noDisplay) return true;
+        }
+        return false;
+    }
 
     std::vector<Item> content() const {
         const auto *apps = context_.services.apps;
@@ -787,7 +812,7 @@ struct StartMenuPanel::Impl {
         clear_->settle();
         turn_->settle();
         setFieldSymbol(*field_, surface_->displayScale());
-        field_->setText("");
+        if (!field_->displayText().empty()) field_->setText("");
         updateTasks();
         visible_ = true;
         all_ = all;
@@ -828,12 +853,37 @@ struct StartMenuPanel::Impl {
             },
             // Runs inside a frame, which is no time to take its surface away
             [this, generation, alive = std::weak_ptr(alive_)](bool) {
-                if (const auto living = alive.lock(); !living || !*living) return;
+                if (const auto living = alive.lock(); !living || !*living || !surface_) return;
                 surface_->post([this, generation] {
                     if (generation == generation_) hideNow();
                 });
             }
         );
+    }
+
+    void teardown() {
+        if (!surface_ || visible_) return;
+        auto oldSurface = std::move(surface_);
+        retiredFrames_ += oldSurface->host().surface().stats().presents;
+        connections_.clear();
+        if (deadline_) deadline_->stop();
+        deadline_.reset();
+        words_.clear();
+        wordsOf_.clear();
+        word_.reset();
+        system_.clear();
+        page_.reset();
+        field_.reset();
+        clear_.reset();
+        turn_.reset();
+        heading_.reset();
+        anchor_.reset();
+        wordsView_.reset();
+        menu_.reset();
+        body_.reset();
+        glass_ = {};
+        oldSurface.reset();
+        ::malloc_trim(0);
     }
 
     void hideNow() {
@@ -1030,5 +1080,6 @@ void StartMenuPanel::shutdown() { impl_.reset(); }
 uiui::LinuxHost *StartMenuPanel::host() const {
     return impl_ && impl_->surface_ ? &impl_->surface_->host() : nullptr;
 }
+uint64_t StartMenuPanel::retiredFrames() const { return impl_ ? impl_->retiredFrames_ : 0; }
 
 } // namespace os_shell

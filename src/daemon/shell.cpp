@@ -368,33 +368,46 @@ std::string Shell::status() {
     static constexpr const char *kGlass[] = {"unavailable", "idle", "preparing", "active", "fallback"};
     Json surfaces = Json::object();
     int64_t frames = 0;
-    const auto add = [&](const char *name, const uiui::LinuxHost *host) {
+    const auto add = [&](const char *name, const uiui::LinuxHost *host, uint64_t retired = 0) {
         if (!host) return;
         const auto &surface = host->surface();
-        frames += int64_t(surface.stats().presents);
+        const int64_t total = int64_t(retired + surface.stats().presents);
+        frames += total;
         Json entry = Json::object();
-        entry.set("frames", int64_t(surface.stats().presents));
+        entry.set("frames", total);
         entry.set("mapped", surface.isMapped());
         entry.set("glass", kGlass[int(surface.glass().state())]);
         // The theme, or what the glass has behind it
         entry.set("appearance", host->effectiveAppearance() == uiui::UserInterfaceStyle::Dark ? "dark" : "light");
         surfaces.set(name, std::move(entry));
     };
+    // Report lazy/torn-down surfaces without instantiating their Wayland/Vulkan hosts during status queries.
+    const auto addLazy = [&](const char *name, const uiui::LinuxHost *host, uint64_t retired = 0) {
+        if (host) return add(name, host, retired);
+        const int64_t total = int64_t(retired);
+        frames += total;
+        Json entry = Json::object();
+        entry.set("frames", total);
+        entry.set("mapped", false);
+        entry.set("glass", kGlass[0]);
+        entry.set("appearance", context_->isLight() ? "light" : "dark");
+        surfaces.set(name, std::move(entry));
+    };
     auto &p = *panels_;
     add("wallpaper", p.wallpaper.host());
     add("bar", &p.taskbar.barHost());
-    add("barSensor", &p.taskbar.sensorHost());
-    add("barMenu", &p.taskbar.menuHost());
-    add("osd", p.osd.host());
-    add("bubbles", p.bubbles.host());
-    add("snapPreview", p.snap.host());
-    add("startMenu", p.start.host());
-    add("launcher", p.launcher.host());
-    add("controlCenter", p.control.host());
-    add("notifications", p.toasts.host());
-    add("sessionMenu", p.session.host());
-    add("spatialRing", &p.ring.host());
-    add("overview", &p.overview.host());
+    addLazy("barSensor", p.taskbar.sensorHostIfCreated());
+    addLazy("barMenu", p.taskbar.menuHostIfCreated(), p.taskbar.menuRetiredFrames());
+    addLazy("osd", p.osd.host(), p.osd.retiredFrames());
+    addLazy("bubbles", p.bubbles.host());
+    addLazy("snapPreview", p.snap.host(), p.snap.retiredFrames());
+    addLazy("startMenu", p.start.host(), p.start.retiredFrames());
+    addLazy("launcher", p.launcher.host(), p.launcher.retiredFrames());
+    addLazy("controlCenter", p.control.host(), p.control.retiredFrames());
+    addLazy("notifications", p.toasts.host());
+    addLazy("sessionMenu", p.session.host(), p.session.retiredFrames());
+    addLazy("spatialRing", p.ring.hostIfCreated(), p.ring.retiredFrames());
+    addLazy("overview", p.overview.hostIfCreated(), p.overview.retiredFrames());
     const auto quick = p.quick.snapshot();
     const auto hub = p.hub.snapshot();
     const auto addAgent = [&](const char *name, uint64_t presents, bool onScreen) {

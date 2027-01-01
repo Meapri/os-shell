@@ -1,12 +1,16 @@
 #include "os_shell/core/wallpaper_panel.hpp"
 
+#include "Vulkan/LayerRenderer.h"
 #include "os_services/paths.hpp"
 #include "os_shell/core/cover_image.hpp"
 #include "stripes.hpp"
 
+#include <malloc.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -245,12 +249,38 @@ bool renderWallpaper(std::span<uint8_t> bgra, int width, int height, int stride,
 
 // ---- Panel ----
 
-WallpaperPanel::WallpaperPanel(ShellContext &context) : context_(context), light_(context.isLight()) {
+WallpaperPanel::WallpaperPanel(ShellContext &context)
+    : context_(context), trimTimer_(context.app.loop(), [this] { trimWhenSettled(); }), light_(context.isLight()) {
     syncOutputs();
 }
 
 WallpaperPanel::~WallpaperPanel() {
     shutdown();
+}
+
+void WallpaperPanel::scheduleTrim() {
+    trimTries_ = 0;
+    trimTimer_.start(std::chrono::milliseconds(120));
+}
+
+void WallpaperPanel::trimWhenSettled() {
+    if (!visible_ || hosts_.empty()) return;
+    for (const auto &[name, host] : hosts_) {
+        if (!host) continue;
+        const auto &surface = host->surface();
+        if (!surface.isMapped() || surface.output().hasPendingWork() || host->windowScene()->hasPendingUpdates()) {
+            if (trimTries_++ < 25) trimTimer_.start(std::chrono::milliseconds(120));
+            return;
+        }
+    }
+    // Wallpaper is static once presented to the compositor; release CPU nativeBitmap_ (9+ MiB) and Vulkan transient caches.
+    for (const auto &[name, host] : hosts_) {
+        if (!host) continue;
+        if (auto *backend = dynamic_cast<uiui::wayland::IprVulkanSurfaceBackend *>(&host->surface().output())) {
+            backend->vulkanRenderer().releaseDeviceMemory();
+        }
+    }
+    ::malloc_trim(0);
 }
 
 void WallpaperPanel::syncOutputs() {
@@ -285,6 +315,7 @@ void WallpaperPanel::syncOutputs() {
         // Also one that the compositor closed when its output went away for a moment
         if (visible_) host->show();
     }
+    if (visible_ && !hosts_.empty()) scheduleTrim();
 }
 
 void WallpaperPanel::setAppearance(bool lightMode) {
@@ -292,14 +323,28 @@ void WallpaperPanel::setAppearance(bool lightMode) {
     for (const auto &[name, host] : hosts_) {
         host->setAppearance(lightMode ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
     }
+    if (visible_ && !hosts_.empty()) scheduleTrim();
 }
 
 void WallpaperPanel::setVisible(bool visible) {
     visible_ = visible;
-    for (const auto &[name, host] : hosts_) visible ? host->show() : host->hide();
+    trimTimer_.stop();
+    for (const auto &[name, host] : hosts_) {
+        if (visible) {
+            host->show();
+        } else {
+            host->hide();
+            if (auto *backend = dynamic_cast<uiui::wayland::IprVulkanSurfaceBackend *>(&host->surface().output())) {
+                backend->vulkanRenderer().releaseDeviceMemory();
+            }
+        }
+    }
+    if (visible && !hosts_.empty()) scheduleTrim();
+    else ::malloc_trim(0);
 }
 
 void WallpaperPanel::shutdown() {
+    trimTimer_.stop();
     hosts_.clear();
 }
 

@@ -32,6 +32,8 @@ class SpatialRingPanel final : public PanelInterface {
     // On the output, in points
     PointD center() const;
     uiui::LinuxHost &host() const;
+    uiui::LinuxHost *hostIfCreated() const;
+    uint64_t retiredFrames() const;
 
     private:
     struct Impl;

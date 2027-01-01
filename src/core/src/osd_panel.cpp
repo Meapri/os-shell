@@ -1,5 +1,7 @@
 #include "os_shell/core/osd_panel.hpp"
 
+#include <malloc.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -26,11 +28,16 @@ OsdPanel::OsdPanel(ShellContext &context)
     : context_(context), timer_(context.app.loop(), [this] {
           if (leaving_) setVisible(false);
           else dismiss();
-      }) {
+      }), light_(context.isLight()) {}
+
+OsdPanel::~OsdPanel() { shutdown(); }
+
+void OsdPanel::ensureHost() {
+    if (host_ || shutDown_) return;
     auto config = uiui::wayland::panels::osd({kWidth, kHeight});
     config.exclusiveZone = -1; // measured from the screen, not from what the bar reserves
     config.margins.bottom = bottomMargin({});
-    host_ = uiui::LinuxHost::createPanel(context.app, config, context.makeBackend(), [this] {
+    host_ = uiui::LinuxHost::createPanel(context_.app, config, context_.makeBackend(), [this] {
         auto root = std::make_shared<View>();
         card_ = makeCompositorGlassCard(kMiddle);
         card_->setFrame({0, 0, kWidth, kHeight});
@@ -58,14 +65,16 @@ OsdPanel::OsdPanel(ShellContext &context)
     });
     host_->surface().setInputRegion(std::vector<uiui::wayland::Rect>{});
     host_->setAdaptiveAppearance(true);
-    setAppearance(context.isLight());
+    host_->setAppearance(light_ ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
 }
 
-OsdPanel::~OsdPanel() { shutdown(); }
-
 void OsdPanel::showOsd(const std::string &symbol, const std::string &label, double value, bool muted) {
+    ensureHost();
     if (!host_) return;
     symbol_ = symbol;
+    lastLabel_ = label;
+    lastValue_ = value;
+    lastMuted_ = muted;
     // Nothing is heard: the line is empty, whatever the volume is set to. The symbol tells it from 0.
     const double level = !muted && std::isfinite(value) ? std::clamp(value, 0.0, 1.0) : 0;
     const auto image = symbolImage(symbol, kSymbol);
@@ -110,22 +119,41 @@ void OsdPanel::dismiss() {
 }
 
 void OsdPanel::setAppearance(bool light) {
+    light_ = light;
     if (host_) host_->setAppearance(light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
 }
 
 void OsdPanel::setVisible(bool visible) {
-    if (!host_) return;
-    if (visible) return icon_->image() || !title_->text().empty() ? reveal() : showOsd(symbol_, "음량", 0, false);
+    if (visible) {
+        ensureHost();
+        if (!host_) return;
+        return icon_->image() || !title_->text().empty() ? reveal() : showOsd(symbol_, lastLabel_, lastValue_, lastMuted_);
+    }
     timer_.stop();
     leaving_ = false;
+    if (!host_) return;
+    retiredFrames_ += host_->surface().stats().presents;
     host_->hide();
+    host_.reset();
+    card_.reset();
+    icon_.reset();
+    title_.reset();
+    readout_.reset();
+    level_.reset();
+    ::malloc_trim(0);
 }
 
 bool OsdPanel::isVisible() const { return host_ && host_->isShown(); }
 
 void OsdPanel::shutdown() {
+    shutDown_ = true;
     setVisible(false);
     host_.reset();
+    card_.reset();
+    icon_.reset();
+    title_.reset();
+    readout_.reset();
+    level_.reset();
 }
 
 } // namespace os_shell::core

@@ -31,8 +31,9 @@ public:
     // Drops the surface and every subscription. The panel cannot be opened again.
     void shutdown() override;
 
-    // For placement and tests; null after shutdown().
+    // For placement and tests; null while closed or after shutdown().
     uiui::LinuxHost *host() const;
+    uint64_t retiredFrames() const;
 
 private:
     struct Impl;

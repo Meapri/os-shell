@@ -46,6 +46,7 @@ struct SysInternal {
     bool audioInitialized = false;
     uint8_t audioMask = kAudioBoth;
     uint8_t audioWriteMask = 0;
+    Reactor::Id batteryTimer = 0;
 };
 
 std::mutex gSysMutex;
@@ -173,6 +174,7 @@ SystemControlService::SystemControlService(Options options)
 }
 
 SystemControlService::~SystemControlService() {
+    reactor_.cancel(sysState(this).batteryTimer);
     system_.close();
     reactor_.unwatch(brightnessWatch_);
     if (brightnessFd_ >= 0) close(brightnessFd_);
@@ -822,11 +824,19 @@ void SystemControlService::connectSystemBus() {
         readNetworkSoon(250);
         return true;
     });
+    const auto readBatterySoon = [this] {
+        auto& st = sysState(this);
+        if (st.batteryTimer) return;
+        st.batteryTimer = reactor_.after(60, [this] {
+            sysState(this).batteryTimer = 0;
+            readBattery();
+        });
+    };
     const std::string changedRule = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',";
     system_.match(changedRule + "sender='org.freedesktop.UPower',path='/org/freedesktop/UPower/devices/DisplayDevice'",
-                  [this](sd_bus_message*) { readBattery(); });
+                  [readBatterySoon](sd_bus_message*) { readBatterySoon(); });
     system_.match(changedRule + "sender='org.freedesktop.UPower',path='/org/freedesktop/UPower'",
-                  [this](sd_bus_message*) { readBattery(); }); // plugged in or out
+                  [readBatterySoon](sd_bus_message*) { readBatterySoon(); }); // plugged in or out
     // Only the manager object. Access points report every change in signal strength.
     system_.match(changedRule + "sender='org.freedesktop.NetworkManager',path='/org/freedesktop/NetworkManager'",
                   [this](sd_bus_message* m) {

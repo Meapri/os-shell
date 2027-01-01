@@ -9,6 +9,8 @@
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "Vulkan/LayerRenderer.h"
 
+#include <malloc.h>
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -260,8 +262,14 @@ std::shared_ptr<Badge> Badge::create() {
 }
 
 void Badge::show(const std::string &text, PointD center) {
+    const bool hide = text.empty();
+    if (isHidden() == hide && label_->text() == text && lastCenter_ == center) {
+        return;
+    }
+    lastCenter_ = center;
     setText(*label_, text);
-    setHidden(text.empty());
+    if (isHidden() != hide) setHidden(hide);
+    if (hide) return;
     const double width = std::max(kHeight, textWidth(*label_) + 7);
     View::performWithoutAnimation([&] {
         place(*this, {snap(center.x - width / 2), snap(center.y - kHeight / 2), width, kHeight});
@@ -629,10 +637,21 @@ void Overlay::hide() {
         onWillHide();
     }
     if (host_) {
+        retiredFrames_ += host_->surface().stats().presents;
         host_->hide();
     }
     if (onHidden) {
         onHidden();
+    }
+    if (host_) {
+        // Release the Vulkan LayerRenderer, pipelines, and Window while the overlay is closed;
+        // root_ stays alive so listeners and MenuPopup's card can re-mount on the next open().
+        auto oldHost = std::move(host_);
+        if (root_) {
+            root_->removeFromSuperview();
+        }
+        oldHost.reset();
+        ::malloc_trim(0);
     }
     if (after_) {
         afterTimer_.start(std::chrono::milliseconds(20));

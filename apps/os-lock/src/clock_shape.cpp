@@ -7,6 +7,7 @@
 #include <array>
 #include <bitset>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -166,23 +167,47 @@ const Zero &zero() {
 }
 
 // The outline of one digit, kMargin from the left and the top, in samples. Returns how wide it is.
-double outlineOf(cairo_t *cr, char character, double stroke) {
+struct CachedOutline {
+    Path path;
+    double width = 0;
+};
+
+// Build and cache the rounded vector outline once per glyph so minute ticks replay the path directly without
+// re-running Fontconfig/Cairo text_path and de Casteljau corner rounding.
+const CachedOutline &cachedOutlineOf(char character, double stroke) {
+    static std::mutex mutex;
+    static std::map<std::pair<char, int>, CachedOutline> cache;
+    const int strokeKey = character == ':' ? int(std::lround(stroke * 1000.0)) : 0;
+    const std::lock_guard lock(mutex);
+    if (const auto found = cache.find({character, strokeKey}); found != cache.end()) return found->second;
+
+    const Surface probe(cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1));
+    const Context cr(cairo_create(probe.get()));
     const auto &all = zero();
+    double width = 0;
     if (character == ':') {
         const double radius = kDot * stroke / 2 * kFine;
         for (const double share : {0.25, 0.75}) {
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, kMargin * kFine + radius, kMargin * kFine + share * all.height, radius, 0, 2 * M_PI);
+            cairo_new_sub_path(cr.get());
+            cairo_arc(cr.get(), kMargin * kFine + radius, kMargin * kFine + share * all.height, radius, 0, 2 * M_PI);
         }
-        return 2 * radius + 2 * kMargin * kFine;
+        width = 2 * radius + 2 * kMargin * kFine;
+    } else {
+        const char text[] = {character, 0};
+        selectFont(cr.get(), kPointSize * kFine);
+        const auto extents = extentsOf(cr.get(), text);
+        cairo_move_to(cr.get(), kMargin * kFine - extents.x_bearing, kMargin * kFine - all.top);
+        cairo_text_path(cr.get(), text);
+        roundCorners(cr.get(), kCorner * kFine);
+        width = extents.width + 2 * kMargin * kFine;
     }
-    const char text[] = {character, 0};
-    selectFont(cr, kPointSize * kFine);
-    const auto extents = extentsOf(cr, text);
-    cairo_move_to(cr, kMargin * kFine - extents.x_bearing, kMargin * kFine - all.top);
-    cairo_text_path(cr, text);
-    roundCorners(cr, kCorner * kFine);
-    return extents.width + 2 * kMargin * kFine;
+    return cache.emplace(std::pair{character, strokeKey}, CachedOutline{Path(cairo_copy_path(cr.get())), width}).first->second;
+}
+
+double outlineOf(cairo_t *cr, char character, double stroke) {
+    const auto &cached = cachedOutlineOf(character, stroke);
+    cairo_append_path(cr, cached.path.get());
+    return cached.width;
 }
 
 // A point of the outline, in points, the way into the digit from there, and the largest circle inside that touches it
@@ -190,12 +215,12 @@ struct Edge {
     Point at, in, middle, across; // `across`: where the circle touches the other side
     double radius = 0;
 };
-std::vector<Edge> edgesOf(char character) {
+
+// Samples the rounded glyph outline without computing O(N^2) medial-axis radii (used by both solid metrics and edgesOf).
+std::vector<Edge> outlineSamplesOf(char character) {
     constexpr double kStep = .9;
-    const Surface probe(cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1));
-    const Context context(cairo_create(probe.get()));
-    outlineOf(context.get(), character, 0);
-    const Path path(cairo_copy_path(context.get()));
+    const auto &cached = cachedOutlineOf(character, 0);
+    const auto *path = cached.path.get();
     std::vector<Edge> edges;
     Point at, start;
     const auto follow = [&](const Curve &s) {
@@ -223,6 +248,11 @@ std::vector<Edge> edgesOf(char character) {
         case CAIRO_PATH_CLOSE_PATH: lineTo(start); break;
         }
     }
+    return edges;
+}
+
+std::vector<Edge> edgesOf(char character) {
+    auto edges = outlineSamplesOf(character);
     for (auto &edge : edges) {
         double radius = 1e9;
         for (const auto &other : edges) {
@@ -501,7 +531,7 @@ ClockSolidLayout clockSolidLayout(std::string_view time) {
                 for (double a = 0; a < 2 * M_PI; a += .03) seen(kMargin + r + r * std::cos(a), y + r * std::sin(a));
             }
         } else {
-            const auto edges = edgesOf(character);
+            const auto edges = outlineSamplesOf(character);
             for (const auto &edge : edges) digit.width = std::max(digit.width, edge.at.x - kMargin);
             for (const auto &edge : edges) seen(edge.at.x, edge.at.y);
         }
@@ -523,8 +553,9 @@ ClockSolidLayout clockSolidLayout(std::string_view time) {
 
 bool renderClockSolid(const ClockSolidLayout &layout, double scale, std::vector<uint8_t> &bgra, int width, int height, int stride) {
     if (width <= 0 || height <= 0 || stride < width * 4) return false;
-    if (bgra.size() < size_t(height) * size_t(stride)) bgra.assign(size_t(height) * size_t(stride), 0);
-    else std::fill(bgra.begin(), bgra.end(), 0);
+    const size_t bytes = size_t(height) * size_t(stride);
+    if (bgra.size() < bytes) bgra.resize(bytes);
+    std::memset(bgra.data(), 0, bgra.size());
     const Surface surface(cairo_image_surface_create_for_data(bgra.data(), CAIRO_FORMAT_ARGB32, width, height, stride));
     const Context cr(cairo_create(surface.get()));
     cairo_set_antialias(cr.get(), CAIRO_ANTIALIAS_BEST);

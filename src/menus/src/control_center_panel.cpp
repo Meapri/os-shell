@@ -22,6 +22,7 @@
 #include "UiUi/Views/Slider/Slider.h"
 #include "UiUi/Views/Switch/Switch.h"
 
+#include <malloc.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
@@ -461,6 +462,11 @@ struct ControlCenterPanel::Impl {
     os_services::SystemControlService *system() const { return context_.services.system; }
     os_services::NotificationService *notifications() const { return context_.services.notifications; }
     os_services::MprisService *media() const { return context_.services.mpris; }
+    os_services::IconResolver &iconResolver() {
+        if (auto *apps = context_.services.apps) return apps->icons();
+        if (!fallbackIcons_) fallbackIcons_ = std::make_unique<os_services::IconResolver>();
+        return *fallbackIcons_;
+    }
     bool visible() const { return surface_ && surface_->isPresented() && !leaving_; }
 
     // The surface has the room of the tallest sheet; the sheet itself lies at the end where the bar is
@@ -494,7 +500,12 @@ struct ControlCenterPanel::Impl {
             clock_->stop();
             endPage();
         };
-        surface_->onHidden = [this] { resetNavigation(); };
+        surface_->onHidden = [this] {
+            resetNavigation();
+            if (auto *apps = context_.services.apps) apps->icons().trimImages();
+            else fallbackIcons_.reset();
+        };
+        surface_->onIdle = [this] { teardown(); };
 
         // Pages that slide past end at the sheet's own corners
         body_ = put(*glass_.body, make_shared<View>(), {});
@@ -559,9 +570,57 @@ struct ControlCenterPanel::Impl {
         const unsigned turn = ++turn_;
         View::animate(seconds, 0, AnimationOptions(AnimationCurve::EaseOut, 1, false, false, false, true), [this, there] { stand(there); },
                       [this, there, turn, life = std::weak_ptr(lifetime_)](bool) {
-                          if (life.expired() || there || turn != turn_) return;
+                          if (life.expired() || there || turn != turn_ || !goneTimer_) return;
                           goneTimer_->start(1ns); // not while a frame is being made
                       });
+    }
+
+    void teardown() {
+        if (!surface_ || visible() || leaving_) return;
+        auto oldSurface = std::move(surface_);
+        retiredFrames_ += oldSurface->host().surface().stats().presents;
+        connections_.clear();
+        endPage();
+        if (busyTimer_) busyTimer_->stop();
+        busyTimer_.reset();
+        if (goneTimer_) goneTimer_->stop();
+        goneTimer_.reset();
+        if (clock_) clock_->stop();
+        clock_.reset();
+        outputs_.reset();
+        detail_.reset();
+        nav_.reset();
+        home_.reset();
+        scroll_.reset();
+        body_.reset();
+        glass_ = {};
+        lines_ = {};
+        links_ = {};
+        sliders_ = {};
+        percent_.reset();
+        time_.reset();
+        song_.reset();
+        artist_.reset();
+        settings_.reset();
+        session_.reset();
+        theme_.reset();
+        mute_.reset();
+        outputsButton_.reset();
+        previous_.reset();
+        play_.reset();
+        next_.reset();
+        charge_.reset();
+        position_.reset();
+        segments_.reset();
+        note_.reset();
+        cover_.reset();
+        profiles_.clear();
+        artUrl_.clear();
+        focus_ = -1;
+        moving_ = false;
+        pendingBack_ = false;
+        oldSurface.reset();
+        ::malloc_trim(0);
     }
 
     void gone() {
@@ -831,7 +890,7 @@ struct ControlCenterPanel::Impl {
                 artUrl_ = player->artUrl;
                 const double scale = surface_->displayScale();
                 const bool local = artUrl_.starts_with("file://") || artUrl_.starts_with("/");
-                cover_->setImage(local ? imageOf(icons_.load(artUrl_, int(std::ceil(kMedia * scale))), scale) : nullptr);
+                cover_->setImage(local ? imageOf(iconResolver().load(artUrl_, int(std::ceil(kMedia * scale))), scale) : nullptr);
                 cover_->setHidden(!cover_->image());
                 note_->setHidden(bool(cover_->image()));
             }
@@ -1164,7 +1223,7 @@ struct ControlCenterPanel::Impl {
                 entry.detail = std::string(menus::trimmed(note.body));
                 entry.value = (note.summary.empty() || note.appName.empty() ? "" : menus::oneLine(note.appName) + " · ") + menus::ago(note.receivedMs, now);
                 entry.symbol = "bell";
-                entry.picture = imageOf(os_services::NotificationService::icon(note, int(std::ceil(20 * scale)), icons_), scale);
+                entry.picture = imageOf(os_services::NotificationService::icon(note, int(std::ceil(20 * scale)), iconResolver()), scale);
                 // Not from inside the line that goes away with it
                 entry.remove = [this, service, id = note.id] { surface_->post([service, id] { service->remove(id); }); };
                 if (!note.closed && note.hasDefaultAction) {
@@ -1188,7 +1247,7 @@ struct ControlCenterPanel::Impl {
     std::unique_ptr<menus::AudioOutputs> outputs_;
     std::unique_ptr<wl::Timer> busyTimer_, goneTimer_, clock_;
     menus::Connections connections_;
-    os_services::IconResolver icons_;
+    std::unique_ptr<os_services::IconResolver> fallbackIcons_;
 
     menus::Glass glass_;
     shared_ptr<View> body_;
@@ -1210,6 +1269,7 @@ struct ControlCenterPanel::Impl {
     std::string artUrl_;
     int focus_ = -1;
     unsigned turn_ = 0;
+    uint64_t retiredFrames_ = 0;
     bool battery_ = false, leaving_ = false, moving_ = false, pendingBack_ = false, networkOn_ = false;
 };
 
@@ -1228,5 +1288,6 @@ void ControlCenterPanel::setVisible(bool visible) { if (visible) open(); else cl
 bool ControlCenterPanel::isVisible() const { return impl_ && impl_->visible(); }
 void ControlCenterPanel::shutdown() { impl_.reset(); }
 uiui::LinuxHost *ControlCenterPanel::host() const { return impl_ && impl_->surface_ ? &impl_->surface_->host() : nullptr; }
+uint64_t ControlCenterPanel::retiredFrames() const { return impl_ ? impl_->retiredFrames_ : 0; }
 
 } // namespace os_shell

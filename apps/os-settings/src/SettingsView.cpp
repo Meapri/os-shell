@@ -96,66 +96,113 @@ void SettingsView::attach(LinuxHost &host, Action close) {
 }
 
 void SettingsView::viewWillLayoutSubviews() {
-    const Theme t(model_.dark());
+    const bool dark = model_.dark();
     const auto size = view()->bounds().size;
-    const double hair = 1 / std::max(1., traitCollection().displayScale);
-    // Everything the SDK would draw in its blue is drawn in ink
-    view()->setTintColor(t.ink);
-    view()->setBackgroundColor(t.canvas);
-    side_->setFrame({0, 0, kSide, size.height});
-    side_->setBackgroundColor(t.side);
-    rule_->setFrame({kSide - hair, 0, hair, size.height});
-    rule_->setBackgroundColor(t.rule);
-    sideDrag_->setFrame({0, 0, kSide, kTop});
-    sections_->view()->setFrame({0, kTop, kSide - hair, std::max(0., size.height - kTop)});
-    sections_->setTheme(t);
+    const double scale = std::max(1., traitCollection().displayScale);
+    const bool themeChanged = !chromeLaidOut_ || chromeDark_ != dark;
+    const bool geomChanged = !chromeLaidOut_ || chromeSize_ != size || chromeScale_ != scale;
+    if (themeChanged || geomChanged) {
+        const Theme t(dark);
+        const double hair = 1 / scale;
+        if (themeChanged) {
+            // Everything the SDK would draw in its blue is drawn in ink
+            view()->setTintColor(t.ink);
+            view()->setBackgroundColor(t.canvas);
+            side_->setBackgroundColor(t.side);
+            rule_->setBackgroundColor(t.rule);
+            sections_->setTheme(t);
+        }
+        if (geomChanged) {
+            side_->setFrame({0, 0, kSide, size.height});
+            rule_->setFrame({kSide - hair, 0, hair, size.height});
+            sideDrag_->setFrame({0, 0, kSide, kTop});
+            sections_->view()->setFrame({0, kTop, kSide - hair, std::max(0., size.height - kTop)});
+        }
+        chromeLaidOut_ = true;
+        chromeDark_ = dark;
+        chromeSize_ = size;
+        chromeScale_ = scale;
+    }
+    if (geomChanged || chromePage_ != page_.get()) {
+        chromePage_ = page_.get();
+        page_->view()->setFrame({kSide, kTop, std::max(0., size.width - kSide), std::max(0., size.height - kTop)});
+    }
     layoutHeader();
-    page_->view()->setFrame({kSide, kTop, std::max(0., size.width - kSide), std::max(0., size.height - kTop)});
 }
 
 void SettingsView::layoutHeader() {
-    const Theme t(model_.dark());
+    const bool dark = model_.dark();
     const double width = view()->bounds().size.width;
     const double scale = std::max(1., traitCollection().displayScale);
     // Match GTK4, Dolphin, and window-buttons.so exactly: 24pt circular buttons, 37pt pitch, 12pt from edge, centered in 38pt top strip.
     const bool left = model_.barPrefs().windowControlsCorner == "left";
-    const std::array<WindowGlyph, 3> glyphs{
-        WindowGlyph::Minimize,
-        model_.windowMaximized() ? WindowGlyph::Restore : WindowGlyph::Maximize,
-        WindowGlyph::Close,
-    };
-    const Color fg = Color::withWhite(t.dark ? 1.f : 0.f);
-    const Color rest = fg.withAlphaComponent(0.10f);
-    const Color hover = fg.withAlphaComponent(0.15f);
-    const Color press = fg.withAlphaComponent(0.30f);
-    const auto centerX = [&](size_t i) {
-        // i: 0=minimize, 1=maximize, 2=close
-        const int fromClose = i == 2 ? 0 : i == 1 ? 1 : 2;
-        const double x = kWinMargin + kWinButton / 2 + fromClose * kWinPitch;
-        return left ? x : width - x;
-    };
-    for (size_t i = 0; i < 3; ++i) {
-        const auto &button = windowButtons_[i];
-        button->setFrame({centerX(i) - kWinButton / 2, kWinY, kWinButton, kWinButton});
-        round(button, kWinButton / 2);
-        button->setContent("", type::label, t.ink, windowGlyph(glyphs[i], scale));
-        button->setFills(rest, hover, press);
-    }
-    name_->setFrame({24, 17, kSide - 48, type::side.line});
-    name_->setTextAlignment(left ? TextAlignment::Right : TextAlignment::Left);
-    name_->setTextColor(t.ink);
+    const bool maximized = model_.windowMaximized();
+    const std::string title = infoOf(current_).title;
+    const std::string summary = page_->summary();
 
-    const double block = kWinMargin + kWinButton + 2 * kWinPitch + 12;
-    const double end = left ? width - 24 : width - block;
-    const std::string title = infoOf(current_).title, summary = page_->summary();
-    const double w = textWidth(title, type::title), x = kTitle + w + 12;
-    title_->setText(title);
-    title_->setTextColor(t.ink);
-    title_->setFrame({kTitle, 14, w, type::title.line});
-    summary_->setText(summary);
-    summary_->setTextColor(t.sub);
-    summary_->setFrame({x, 21, std::max(0., end - x), type::label.line});
-    drag_->setFrame({kSide, 0, std::max(0., end - kSide), kTop});
+    const bool buttonsDirty = !headerLaidOut_ || headerWidth_ != width || headerScale_ != scale ||
+                              headerDark_ != dark || headerLeft_ != left || headerMax_ != maximized;
+    const bool nameDirty = !headerLaidOut_ || headerDark_ != dark || headerLeft_ != left;
+    const bool titleDirty = !headerLaidOut_ || headerWidth_ != width || headerDark_ != dark ||
+                            headerLeft_ != left || headerTitle_ != title || headerSummary_ != summary;
+    if (!buttonsDirty && !nameDirty && !titleDirty) return;
+
+    const Theme t(dark);
+    if (buttonsDirty) {
+        const std::array<WindowGlyph, 3> glyphs{
+            WindowGlyph::Minimize,
+            maximized ? WindowGlyph::Restore : WindowGlyph::Maximize,
+            WindowGlyph::Close,
+        };
+        const Color fg = Color::withWhite(t.dark ? 1.f : 0.f);
+        const Color rest = fg.withAlphaComponent(0.10f);
+        const Color hover = fg.withAlphaComponent(0.15f);
+        const Color press = fg.withAlphaComponent(0.30f);
+        const auto centerX = [&](size_t i) {
+            // i: 0=minimize, 1=maximize, 2=close
+            const int fromClose = i == 2 ? 0 : i == 1 ? 1 : 2;
+            const double x = kWinMargin + kWinButton / 2 + fromClose * kWinPitch;
+            return left ? x : width - x;
+        };
+        for (size_t i = 0; i < 3; ++i) {
+            const auto &button = windowButtons_[i];
+            const ipr::Rect frame{centerX(i) - kWinButton / 2, kWinY, kWinButton, kWinButton};
+            if (frameOf(*button) != frame) button->setFrame(frame);
+            round(button, kWinButton / 2);
+            button->setContent("", type::label, t.ink, windowGlyph(glyphs[i], scale));
+            button->setFills(rest, hover, press);
+        }
+    }
+    if (nameDirty) {
+        if (!headerLaidOut_) name_->setFrame({24, 17, kSide - 48, type::side.line});
+        name_->setTextAlignment(left ? TextAlignment::Right : TextAlignment::Left);
+        name_->setTextColor(t.ink);
+    }
+    if (titleDirty) {
+        const double block = kWinMargin + kWinButton + 2 * kWinPitch + 12;
+        const double end = left ? width - 24 : width - block;
+        if (!headerLaidOut_ || headerTitle_ != title) {
+            headerTitleWidth_ = textWidth(title, type::title);
+            title_->setText(title);
+            title_->setFrame({kTitle, 14, headerTitleWidth_, type::title.line});
+        }
+        if (!headerLaidOut_ || headerDark_ != dark) {
+            title_->setTextColor(t.ink);
+            summary_->setTextColor(t.sub);
+        }
+        const double x = kTitle + headerTitleWidth_ + 12;
+        if (!headerLaidOut_ || headerSummary_ != summary) summary_->setText(summary);
+        summary_->setFrame({x, 21, std::max(0., end - x), type::label.line});
+        drag_->setFrame({kSide, 0, std::max(0., end - kSide), kTop});
+    }
+    headerLaidOut_ = true;
+    headerDark_ = dark;
+    headerLeft_ = left;
+    headerMax_ = maximized;
+    headerWidth_ = width;
+    headerScale_ = scale;
+    headerTitle_ = title;
+    headerSummary_ = summary;
 }
 
 void SettingsView::showPage() {
@@ -186,7 +233,11 @@ void SettingsView::show(Section section) {
 }
 
 void SettingsView::refresh() {
-    if (host_) host_->setAppearance(model_.dark() ? UserInterfaceStyle::Dark : UserInterfaceStyle::Light);
+    const bool dark = model_.dark();
+    if (host_ && lastAppearanceDark_ != dark) {
+        lastAppearanceDark_ = dark;
+        host_->setAppearance(dark ? UserInterfaceStyle::Dark : UserInterfaceStyle::Light);
+    }
     if (isViewLoaded()) view()->setNeedsLayout();
     page_->refresh();
     if (question_ && question_->isViewLoaded()) question_->view()->setNeedsLayout();

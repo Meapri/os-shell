@@ -1,5 +1,7 @@
 #include "os_shell/core/snap_preview_panel.hpp"
 
+#include <malloc.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -92,7 +94,12 @@ private:
     const std::shared_ptr<GlassCard> sheet_ = makeCompositorGlassCard(kRadius);
 };
 
-SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context) {
+SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context), light_(context.isLight()) {}
+
+SnapPreviewPanel::~SnapPreviewPanel() { shutdown(); }
+
+void SnapPreviewPanel::ensureHost() {
+    if (host_ || shutDown_) return;
     using namespace uiui::wayland;
     const LayerConfig config{
         .nameSpace = "os-snap-preview",
@@ -103,8 +110,9 @@ SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context) {
         .exclusiveZone = -1,
         .margins = {},
     };
-    host_ = uiui::LinuxHost::createPanel(context.app, config, context.makeBackend(), [this] {
+    host_ = uiui::LinuxHost::createPanel(context_.app, config, context_.makeBackend(), [this] {
         root_ = std::make_shared<RootView>();
+        root_->reserved = reserved_;
         root_->build();
         auto controller = std::make_shared<uiui::ViewController>();
         controller->setView(root_);
@@ -112,20 +120,25 @@ SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context) {
     });
     host_->surface().setInputRegion(std::vector<Rect>{});
     host_->setAdaptiveAppearance(true);
-    setAppearance(context.isLight());
+    host_->setAppearance(light_ ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
 }
 
-SnapPreviewPanel::~SnapPreviewPanel() { shutdown(); }
-
 void SnapPreviewPanel::setZone(const std::string &name) {
-    if (!host_) return;
     const auto *next = findZone(name);
     if (!next) {
         zone_ = "none";
-        root_->zone = nullptr;
-        host_->hide();
+        if (root_) root_->zone = nullptr;
+        if (host_) {
+            retiredFrames_ += host_->surface().stats().presents;
+            host_->hide();
+            host_.reset();
+            root_.reset();
+            ::malloc_trim(0);
+        }
         return;
     }
+    ensureHost();
+    if (!host_) return;
     const auto *system = context_.services.system;
     const bool left = system && system->barPrefs().edge == "right";
     auto config = host_->surface().layerConfig();
@@ -141,12 +154,14 @@ void SnapPreviewPanel::setZone(const std::string &name) {
 }
 
 void SnapPreviewPanel::setReserved(os_services::Insets insets) {
+    reserved_ = insets;
     if (!root_) return;
     root_->reserved = insets;
     if (isVisible()) root_->setNeedsLayout();
 }
 
 void SnapPreviewPanel::setAppearance(bool light) {
+    light_ = light;
     if (host_) host_->setAppearance(light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark);
 }
 
@@ -157,6 +172,7 @@ void SnapPreviewPanel::setVisible(bool visible) {
 bool SnapPreviewPanel::isVisible() const { return host_ && host_->isShown(); }
 
 void SnapPreviewPanel::shutdown() {
+    shutDown_ = true;
     setVisible(false);
     host_.reset();
     root_.reset();

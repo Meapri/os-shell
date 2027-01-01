@@ -4,6 +4,7 @@
 #include "os_shell/glass.hpp"
 #include "panel_surface.hpp"
 
+#include <malloc.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include <array>
@@ -51,7 +52,10 @@ double cancelTop(size_t armed) { return topOf(armed == 2 ? 3 : armed - 1); }
 } // namespace
 
 struct SessionMenuPanel::Impl {
-    explicit Impl(ShellContext &context) : context_(context) {}
+    explicit Impl(ShellContext &context) : context_(context) {
+        if (auto *system = context_.services.system)
+            connections_.on(system->failed, [this](const std::string &reason) { failed(reason); });
+    }
 
     void build(View &root) {
         glass_ = menus::makeGlass();
@@ -180,11 +184,11 @@ struct SessionMenuPanel::Impl {
             surface_->host().setKeyHandler([this](const auto &input) { return key(input); });
             surface_->onHidden = [this] {
                 armed_.reset();
-                for (const auto &button : buttons_) button->settle();
+                for (const auto &button : buttons_)
+                    if (button) button->settle();
             };
+            surface_->onIdle = [this] { teardown(); };
             if (appearance_) surface_->setAppearance(*appearance_);
-            if (auto *system = context_.services.system)
-                connections_.on(system->failed, [this](const std::string &reason) { failed(reason); });
         }
         selected_.reset();
         armed_.reset();
@@ -194,6 +198,18 @@ struct SessionMenuPanel::Impl {
         View::performWithoutAnimation([this] { glass_.sheet->setAlpha(0); });
         surface_->present();
         menus::ease(.16, [this] { glass_.sheet->setAlpha(1); });
+    }
+
+    void teardown() {
+        if (!surface_ || visible()) return;
+        auto oldSurface = std::move(surface_);
+        retiredFrames_ += oldSurface->host().surface().stats().presents;
+        title_.reset();
+        outcome_.reset();
+        buttons_ = {};
+        glass_ = {};
+        oldSurface.reset();
+        ::malloc_trim(0);
     }
 
     void close() {
@@ -212,6 +228,7 @@ struct SessionMenuPanel::Impl {
     std::array<std::shared_ptr<PanelButton>, choices.size() + 1> buttons_; // and the one that cancels
     std::unique_ptr<menus::PanelSurface> surface_;
     menus::Connections connections_;
+    uint64_t retiredFrames_ = 0;
 };
 
 SessionMenuPanel::SessionMenuPanel(ShellContext &context) : impl_(std::make_unique<Impl>(context)) {}
@@ -229,6 +246,7 @@ void SessionMenuPanel::setAppearance(bool light) {
 uiui::LinuxHost *SessionMenuPanel::host() const {
     return impl_ && impl_->surface_ ? &impl_->surface_->host() : nullptr;
 }
+uint64_t SessionMenuPanel::retiredFrames() const { return impl_ ? impl_->retiredFrames_ : 0; }
 void SessionMenuPanel::shutdown() { impl_.reset(); }
 
 } // namespace os_shell

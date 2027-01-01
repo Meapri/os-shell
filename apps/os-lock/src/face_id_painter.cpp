@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 #include <vector>
 
@@ -39,13 +40,18 @@ void setColor(cairo_t *cr, Rgb color, double alpha) {
 
 // ---- The glyph, in units of half its extent ----
 
-// Turned by yaw and pitch, and seen from not too far away
-Point project(double x, double y, double z, double yaw, double pitch) {
-    const double x1 = x * std::cos(yaw) + z * std::sin(yaw), z1 = z * std::cos(yaw) - x * std::sin(yaw);
-    const double y1 = y * std::cos(pitch) + z1 * std::sin(pitch), z2 = z1 * std::cos(pitch) - y * std::sin(pitch);
-    const double near = 6.5 / (6.5 - z2);
-    return {x1 * near, y1 * near};
-}
+// Turned by yaw and pitch, and seen from not too far away. Precomputes the four trig terms once per ring/face.
+struct Projector {
+    double cy, sy, cp, sp;
+    Projector(double yaw, double pitch)
+        : cy(std::cos(yaw)), sy(std::sin(yaw)), cp(std::cos(pitch)), sp(std::sin(pitch)) {}
+    Point operator()(double x, double y, double z) const {
+        const double x1 = x * cy + z * sy, z1 = z * cy - x * sy;
+        const double y1 = y * cp + z1 * sp, z2 = z1 * cp - y * sp;
+        const double near = 6.5 / (6.5 - z2);
+        return {x1 * near, y1 * near};
+    }
+};
 
 constexpr double kBracketRadius = 0.50, kBracketGap = 0.40;
 
@@ -68,14 +74,40 @@ Point bracketPoint(double t, double closed) {
 void addBrackets(cairo_t *cr, double size, double closed, double yaw, double pitch) {
     constexpr double kOpenSpan = 1 - kBracketGap / (1 - kBracketRadius + kBracketRadius * pi / 4);
     constexpr int kSteps = 28;
-    const double span = mix(kOpenSpan, 1, closed);
+    constexpr std::array<std::pair<double, double>, 4> kTurns = {{{1.0, 0.0}, {0.0, 1.0}, {-1.0, 0.0}, {0.0, -1.0}}};
+    static const auto kOpenCurve = [] {
+        std::array<Point, kSteps + 1> pts{};
+        for (int step = 0; step <= kSteps; ++step) pts[size_t(step)] = bracketPoint(kOpenSpan * (2.0 * step / kSteps - 1), 0.0);
+        return pts;
+    }();
+    static const auto kClosedCurve = [] {
+        std::array<Point, kSteps + 1> pts{};
+        for (int step = 0; step <= kSteps; ++step) pts[size_t(step)] = bracketPoint(2.0 * step / kSteps - 1, 1.0);
+        return pts;
+    }();
+
+    std::array<Point, kSteps + 1> localCurve;
+    const Point *curve = nullptr;
+    if (closed == 0.0) {
+        curve = kOpenCurve.data();
+    } else if (closed == 1.0) {
+        curve = kClosedCurve.data();
+    } else {
+        const double span = mix(kOpenSpan, 1, closed);
+        for (int step = 0; step <= kSteps; ++step) {
+            localCurve[size_t(step)] = bracketPoint(span * (2.0 * step / kSteps - 1), closed);
+        }
+        curve = localCurve.data();
+    }
+
+    const Projector proj(yaw, pitch);
     cairo_new_path(cr);
     for (int corner = 0; corner < 4; ++corner) {
-        const double turn = corner * pi / 2, c = std::round(std::cos(turn)), s = std::round(std::sin(turn));
+        const auto [c, s] = kTurns[size_t(corner)];
         if (closed < 0.995) cairo_new_sub_path(cr);
         for (int step = 0; step <= kSteps; ++step) {
-            const Point p = bracketPoint(span * (2.0 * step / kSteps - 1), closed);
-            const Point q = project((p.x * c - p.y * s) * size, (p.x * s + p.y * c) * size, 0, yaw, pitch);
+            const Point p = curve[size_t(step)];
+            const Point q = proj((p.x * c - p.y * s) * size, (p.x * s + p.y * c) * size, 0);
             cairo_line_to(cr, q.x, q.y);
         }
     }
@@ -86,8 +118,9 @@ void addFace(cairo_t *cr, const FaceIdPose &pose) {
     // The nose is closest to the viewer, so it moves the most
     constexpr double kEyes = 0.30, kNose = 0.42, kMouth = 0.34;
     const double size = 0.62 + 0.38 * pose.face;
+    const Projector proj(pose.yaw, pose.pitch);
     const auto at = [&](double x, double y, double z) {
-        return project(x * size, y * size, z, pose.yaw, pose.pitch);
+        return proj(x * size, y * size, z);
     };
     const auto move = [&](Point p) { cairo_move_to(cr, p.x, p.y); };
     const auto line = [&](Point p) { cairo_line_to(cr, p.x, p.y); };
@@ -174,7 +207,9 @@ public:
     ipr::Size pixelSize() const override { return {double(size_), double(size_)}; }
     bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
         if (contentSize != pixelSize() || width < size_t(size_) || height < size_t(size_)) return false;
-        pixels.assign(width * height * 4, 0);
+        const size_t bytes = width * height * 4;
+        pixels.resize(bytes);
+        std::memset(pixels.data(), 0, bytes);
         const Surface surface(cairo_image_surface_create_for_data(pixels.data(), CAIRO_FORMAT_ARGB32, size_, size_, int(width * 4)));
         const Context context(cairo_create(surface.get()));
         cairo_translate(context.get(), size_ / 2.0, size_ / 2.0);
