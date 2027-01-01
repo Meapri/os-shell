@@ -17,7 +17,7 @@ public:
     ~ClockView() override;
     void assemble();
     void setTime(const std::string &date, const std::string &time);
-    void setMoving(bool moving); // it is drawn faster then, with a plainer rim
+    void setMoving(bool moving); // it is drawn faster then, without the light of the pointer
     void setPointer(ipr::Point at); // in this view: the light on the glass follows it
     const std::string &date() const { return date_->text(); }
     const std::string &time() const { return time_; }

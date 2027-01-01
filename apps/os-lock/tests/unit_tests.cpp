@@ -543,6 +543,12 @@ double luminance(double r, double g, double b) {
 }
 double contrast(double a, double b) { return (std::max(a, b) + .05) / (std::min(a, b) + .05); }
 
+static uiui::TraitCollection traitsOf(uiui::UserInterfaceStyle style) {
+    uiui::TraitCollection traits;
+    traits.userInterfaceStyle = style;
+    return traits;
+}
+
 TEST(what_lies_on_the_wallpaper_can_be_read) {
     // White on the dark silk and on the light one, with its shade over it, where the silk is brightest. The soft shadows
     // behind the date, the name and Lumen ID are left out: they come on top.
@@ -582,7 +588,7 @@ TEST(what_lies_on_the_wallpaper_can_be_read) {
                         const auto *at = &silk[size_t(y * width + x) * 4];
                         const double red = at[2] / 255., green = at[1] / 255., blue = at[0] / 255.;
                         if (place.writing) { // lets the ground through
-                            const auto tone = ShellPalette::secondary.components(uiui::TraitCollection{});
+                            const auto tone = ShellPalette::secondary.components(traitsOf(uiui::UserInterfaceStyle::Dark));
                             const auto over = [&](double ground, double value) { return ground + (value - ground) * tone.alpha; };
                             ink = luminance(over(red, tone.red), over(green, tone.green), over(blue, tone.blue));
                         }
@@ -596,6 +602,42 @@ TEST(what_lies_on_the_wallpaper_can_be_read) {
             }
         }
     }
+}
+
+TEST(glass_is_as_light_as_what_lies_behind) {
+    constexpr int kWidth = 64, kHeight = 40;
+    const auto of = [](uint8_t blue, uint8_t green, uint8_t red) {
+        std::vector<uint8_t> picture;
+        for (int i = 0; i < kWidth * kHeight; ++i) picture.insert(picture.end(), {blue, green, red, 255});
+        return perceivedBrightness(picture, kWidth, kHeight, kWidth * 4);
+    };
+    CHECK(std::abs(of(0, 0, 0)) < .001 && std::abs(of(255, 255, 255) - 1) < .001);
+    CHECK(std::abs(of(128, 128, 128) - 128 / 255.) < .001); // a grey is its own value
+    CHECK(std::abs(of(0, 0, 255) - std::sqrt(.2126)) < .001);
+    const char *const set = std::getenv("OS_SHELL_WALLPAPER");
+    const std::optional<std::string> before = set ? std::optional<std::string>(set) : std::nullopt;
+    setenv("OS_SHELL_WALLPAPER", "silk", 1); // not the picture of whoever runs this
+    for (const bool light : {true, false}) {
+        SilkPrefetch silk;
+        const float shade = SilkShade{}.of(light);
+        silk.start(192, 120, light, shade);
+        const auto brightness = silk.brightness(192, 120, light, shade);
+        REQUIRE(brightness);
+        CHECK_EQ(*brightness > kLightGlassAbove, light);
+        CHECK(!silk.brightness(192, 120, !light, shade)); // another picture
+        std::vector<uint8_t> pixels;
+        CHECK(silk.take(192, 120, light, shade, pixels) && perceivedBrightness(pixels, 192, 120, 192 * 4) == *brightness);
+    }
+    before ? setenv("OS_SHELL_WALLPAPER", before->c_str(), 1) : unsetenv("OS_SHELL_WALLPAPER");
+}
+
+TEST(ink_follows_the_glass) {
+    const auto light = traitsOf(uiui::UserInterfaceStyle::Light), dark = traitsOf(uiui::UserInterfaceStyle::Dark);
+    for (const auto &ink : {ShellPalette::primary, ShellPalette::secondary}) {
+        CHECK(ink.components(light).red == 0 && ink.components(dark).red == 1);
+        CHECK(!os_shell::isWhiteInk(ink, light) && os_shell::isWhiteInk(ink, dark)); // only white has a shadow
+    }
+    CHECK(ShellPalette::paper.components(light).red > .9f && ShellPalette::paper.components(dark).red < .1f);
 }
 
 // ---- Power ----

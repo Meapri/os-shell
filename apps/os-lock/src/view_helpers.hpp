@@ -4,6 +4,7 @@
 #include "UiUi/Views/ImageView/ImageView.h"
 #include "UiUi/Views/Label/Label.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
+#include "os_shell/ink.hpp"
 
 #include <functional>
 #include <memory>
@@ -13,19 +14,31 @@
 
 namespace os_lock {
 
-// White on the shaded wallpaper, light or dark, as on a phone: the shell's own tones (os_shell::core::tone) on dark glass.
+// The shell's own tones (os_shell::core::tone, menus::tone): black on light glass, and white on dark glass and straight on the
+// shaded wallpaper. One object per color, since views compare dynamic ones by identity.
 namespace ShellPalette {
-inline uiui::Color white(float alpha) { return uiui::Color(1, 1, 1, alpha); }
+inline uiui::Color onGlass(uiui::Color light, uiui::Color dark) {
+    return uiui::Color::dynamic([light = std::move(light), dark = std::move(dark)](const uiui::TraitCollection &traits) {
+        return traits.userInterfaceStyle == uiui::UserInterfaceStyle::Dark ? dark : light;
+    });
+}
+inline uiui::Color ink(float onLight, float onDark) { return onGlass(uiui::Color(0, 0, 0, onLight), uiui::Color(1, 1, 1, onDark)); }
 
-inline const uiui::Color primary = white(1), secondary = white(0.86f);
-inline const uiui::Color faint = white(0.06f), pressed = white(0.18f);
-// A filled button, and the sign on it
-inline const uiui::Color solid = white(0.70f), paper = uiui::Color(0.07f, 0.07f, 0.07f);
-inline const uiui::Color amber = uiui::Color(1.0f, 0.624f, 0.039f), red = uiui::Color(1.0f, 0.271f, 0.227f);
+inline const uiui::Color primary = ink(0.70f, 1), secondary = ink(0.70f, 0.86f);
+inline const uiui::Color faint = ink(0.08f, 0.06f), pressed = ink(0.16f, 0.18f);
+// A filled button, the same under the pointer and pressed, and the sign on it
+inline const uiui::Color solid = ink(0.70f, 0.70f), solidHovered = ink(0.78f, 0.80f), solidPressed = ink(0.58f, 0.55f);
+inline const uiui::Color paper = onGlass(uiui::Color(0.96f, 0.96f, 0.96f), uiui::Color(0.07f, 0.07f, 0.07f));
+// Caps Lock: amber writing cannot be read on light glass, so there the glass has the color
+inline const uiui::Color warning = onGlass(uiui::Color(0, 0, 0, 0.70f), uiui::Color(1.0f, 0.87f, 0.58f));
+inline const uiui::Color warningFill = onGlass(uiui::Color(1, 0.62f, 0.04f, 0.40f), uiui::Color(1, 0.62f, 0.04f, 0.05f));
 } // namespace ShellPalette
 
+// On glass: white ink has the shell's soft shadow there, black ink has none
 std::shared_ptr<uiui::Label> makeLabel(double pointSize, uiui::FontWeight weight, uiui::Color color,
                                        uiui::TextAlignment alignment = uiui::TextAlignment::Left);
+// Straight on the wallpaper, which may be as bright as the writing: with a deeper shadow than on glass
+std::shared_ptr<uiui::Label> makeWallpaperLabel(double pointSize, uiui::FontWeight weight, uiui::Color color);
 
 // Without it UiUi only tells of the pointer where it draws it itself
 class HoverRecognizer final : public uiui::HoverGestureRecognizer {
@@ -75,7 +88,7 @@ template <typename View, typename... Arguments> std::shared_ptr<View> makeView(A
 
 // An SF symbol in one color, centered in a box on whole pixels. It is drawn again when the display scale changes, and may be
 // made before there is a display: the controller exists before its host does.
-class SymbolView final : public uiui::ImageView {
+class SymbolView final : public os_shell::InkImageView {
 public:
     SymbolView(std::string name, double pointSize, uiui::Color color,
                uiui::ImageSymbolWeight weight = uiui::ImageSymbolWeight::Medium);
@@ -105,18 +118,15 @@ double parseGlassTint(std::string_view text);
 // The same for all the glass of this process, which then lives on with it. Once, before the first glass.
 void followGlassTint();
 
-// The same glass as the shell's, drawn by UiUi: it lies over the wallpaper of the same scene.
+// The same glass as the shell's, drawn by UiUi: it lies over the wallpaper of the same scene. Light or dark as its traits are
+// (LockScreenView::setLightGlass), and the ink on it with it.
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius);
 
 // A photo as a circle of `diameter` points: its middle, drawn for the very pixels it is shown on, with a smooth
 // edge. A corner radius would cut it in steps.
 std::shared_ptr<const uiui::Image> roundPhoto(std::shared_ptr<const uiui::Image> photo, double diameter, double displayScale);
 
-// Keeps text that lies directly on the wallpaper apart from the folds behind it
 void addSoftShadow(uiui::View &view, double radius, double offset, float opacity);
-
-// The shadow of white ink on glass, the shell's
-void addInkShadow(uiui::View &view);
 
 // From where it is on screen now
 void fade(const std::shared_ptr<uiui::View> &view, double alpha, double duration);

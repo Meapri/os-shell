@@ -27,6 +27,33 @@ constexpr double kSmooth = 1;
 constexpr double kReach = 20, kReachMoving = 8;
 constexpr double kRimFade = 0.2;
 
+// The digits are of the glass of the password's capsule, but that is made for a sheet, and a stroke is all rim: what is as wide as
+// its blur would be a flat grey. So these are the capsule's numbers by the share that a stroke takes of each.
+constexpr double kBlur = 0.25; // what lies behind stays a picture, bent by the lens
+constexpr double kLift = 0.8; // of black towards white: less of it leaves the colors their depth
+constexpr double kWhite = 1.15;
+// A bevel the light falls on from the upper left, and less of it from inside the edge across
+constexpr double kBevel = 5, kBevelAcross = 2.5, kBevelLight = 0.7, kBevelLightAcross = 0.5;
+constexpr double kBevelAngle = -0.6;
+// Wide and faint, as below the panels: a narrow one would be a dark line around every stroke. What kReachMoving cuts off of it
+// while they move is 2 % black.
+constexpr double kShadow = 0.2, kShadowRadius = 10, kShadowDrop = 3;
+constexpr double kGlow = 0.6; // of the face along the rim, in place of the dark pixel around a sheet
+
+ipr::SDFKeyFillHighlightEffect bevel() {
+    ipr::SDFKeyFillHighlightEffect light;
+    light.keyHeight = kBevel;
+    light.keyAngle = kBevelAngle;
+    light.keySpread = 1.4;
+    light.keyAmount = kBevelLight;
+    light.fillHeight = kBevelAcross;
+    light.fillAngle = kBevelAngle + std::numbers::pi;
+    light.fillSpread = 1.1;
+    light.fillAmount = kBevelLightAcross;
+    light.curvature = 0.75;
+    return light;
+}
+
 // The light of the pointer on the edge: a line all along it, which a mask leaves only where the light reaches
 ipr::SDFKeyFillHighlightEffect pointerLine() {
     ipr::SDFKeyFillHighlightEffect line;
@@ -85,7 +112,7 @@ struct ClockView::Digits {
         rim->addSublayer(rimOutline);
         line->addSublayer(lineOutline);
         parent.addSublayer(layers.backdropStage());
-        above.addSublayer(layers.highlightStage());
+        parent.addSublayer(layers.highlightStage());
         nearLight->setType(ipr::GradientType::Radial);
         nearLight->setNoiseScale(0);
         lineStage->addSublayer(line);
@@ -126,8 +153,7 @@ struct ClockView::Digits {
     void draw(const ClockShape &shape, double scale) {
         size = {shape.width, shape.height};
         useShellGlass();
-        // The glass of the password's capsule, only the light one: dark digits can be read neither on a bright picture nor on
-        // the dark silk. The lens is as wide as a stroke takes, and all of the blur is there where it ends.
+        // Only the light glass: dark digits can be read neither on a bright picture nor on the dark silk
         glass::GlassConfiguration config;
         config.variant = glass::GlassVariant::Regular;
         config.userInterfaceStyle = uiui::UserInterfaceStyle::Light;
@@ -138,13 +164,25 @@ struct ClockView::Digits {
         const double rawTint = std::clamp(uiui::detail::GlobalState::shared().glassTintAmount(), 0.0, 1.0);
         config.tintAmount = rawTint < 0.5 ? kMinClockTint + (0.5 - kMinClockTint) * (rawTint / 0.5) : rawTint;
         auto material = glass::GlassMaterialProvider::resolve(config);
+        // One lens from either edge to the middle of the stroke, where the two meet without a seam
         const double stroke = std::max(shape.stroke, 16.0);
-        material.innerRefractionAmount = -stroke / 2;
-        material.innerRefractionHeight = material.blurFillRampDepth = stroke / 4;
+        material.innerRefractionAmount = -stroke;
+        material.innerRefractionHeight = material.blurFillRampDepth = stroke / 2;
         material.blurDistance = -stroke / 2;
-        // Without the dark line around a glass, one pixel wide: hardly seen on a panel, it would draw every digit in gray
-        material.lightingAmount = 0;
+        material.blurRadius *= kBlur;
+        material.blurFillRadius *= kBlur;
+        material.faceBlack *= kLift;
+        material.faceFillOpacity *= kWhite;
+        material.lightingAmount = kGlow;
+        material.lightingHeight = stroke / 3;
+        material.lightingOffset = 0;
+        material.lightingColorBias = 0.25;
+        material.shadowColor = {0, 0, 0, 1};
+        material.shadowOpacity = kShadow;
+        material.shadowRadius = kShadowRadius;
+        material.shadowOffset = kShadowDrop;
         layers.apply(material);
+        rim->setEffect(bevel()); // in place of the line around a sheet
         layers.setDisplayScale(scale);
 
         const ipr::Rect extent{-kReach, -kReach, shape.width + 2 * kReach, shape.height + 2 * kReach}, inside{0, 0, extent.size.width, extent.size.height};
@@ -182,7 +220,7 @@ struct ClockView::Digits {
 
 ClockView::ClockView() : glass_(std::make_shared<uiui::View>()), rim_(std::make_shared<uiui::View>()) {
     setUserInteractionEnabled(false);
-    date_ = makeLabel(20, uiui::FontWeight::Semibold, ShellPalette::secondary, uiui::TextAlignment::Center);
+    date_ = makeWallpaperLabel(20, uiui::FontWeight::Semibold, ShellPalette::primary);
 }
 
 ClockView::~ClockView() = default;
@@ -227,7 +265,6 @@ void ClockView::layoutSubviews() {
     View::layoutSubviews();
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
     date_->setFrame(snapped({0, 0, bounds().size.width, kDateHeight}, *this));
-    addSoftShadow(*date_, 6, 1, 0.30f);
     const auto shape = clockShape(time_);
     const auto area = snapped({(bounds().size.width - shape.width) / 2, kDateHeight + 14, shape.width, shape.height}, *this);
     glass_->setFrame(area);

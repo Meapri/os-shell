@@ -13,8 +13,8 @@ constexpr double kGlyph = 18.5, kButtonGlyph = 11.4; // half their extents
 constexpr double kButtonInk = 0.86;
 constexpr double kTarget = 44;       // what can be clicked
 constexpr double kInvisible = 0.1;   // device pixels
-constexpr double kShadow = 3;
-constexpr float kShadowOpacity = 0.4f;
+constexpr double kShadow = 2;
+constexpr float kShadowOpacity = 0.95f;
 constexpr auto kFrame = std::chrono::nanoseconds(16'666'667);
 
 const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);

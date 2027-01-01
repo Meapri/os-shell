@@ -3,12 +3,37 @@
 #include "Scene/ImageContent.h"
 #include "os_shell/core/wallpaper_panel.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <utility>
 #include <vector>
 
 namespace os_lock {
+
+// Sixteen parts, each by the light of its mean color, and the mean of those
+float perceivedBrightness(std::span<const uint8_t> bgra, int width, int height, int stride) {
+    constexpr int kParts = 4, kStep = 4;
+    constexpr double kLight[3]{0.0722, 0.7152, 0.2126}; // blue, green, red
+    double all = 0;
+    for (int part = 0; part < kParts * kParts; ++part) {
+        const int column = part % kParts, row = part / kParts;
+        uint64_t sum[3]{}, count = 0;
+        for (int y = height * row / kParts; y < height * (row + 1) / kParts; y += kStep) {
+            for (int x = width * column / kParts; x < width * (column + 1) / kParts; x += kStep, ++count) {
+                const uint8_t *at = bgra.data() + size_t(y) * size_t(stride) + size_t(x) * 4;
+                for (int c = 0; c < 3; ++c) sum[c] += at[c];
+            }
+        }
+        double light = 0;
+        for (int c = 0; c < 3; ++c) {
+            const double value = double(sum[c]) / (255. * double(std::max<uint64_t>(count, 1)));
+            light += kLight[c] * value * value;
+        }
+        all += std::sqrt(light);
+    }
+    return float(all / (kParts * kParts));
+}
 
 void SilkPrefetch::start(int width, int height, bool light, float shade) {
     clear();
@@ -20,7 +45,14 @@ void SilkPrefetch::start(int width, int height, bool light, float shade) {
     worker_ = std::thread([this, width, height, light, shade] {
         pixels_.resize(size_t(width) * size_t(height) * 4);
         os_shell::core::renderWallpaper(pixels_, width, height, width * 4, light, shade);
+        brightness_ = perceivedBrightness(pixels_, width, height, width * 4);
     });
+}
+
+std::optional<float> SilkPrefetch::brightness(int width, int height, bool light, float shade) {
+    join();
+    if (width != width_ || height != height_ || light != light_ || shade != shade_ || pixels_.empty()) return std::nullopt;
+    return brightness_;
 }
 
 bool SilkPrefetch::take(int width, int height, bool light, float shade, std::vector<uint8_t> &out) {
@@ -106,8 +138,17 @@ void SilkWallpaperView::layoutSubviews() {
     height_ = height;
     light_ = light;
     ++rasterizations_;
+    // Painted now rather than when the renderer asks: the glass over it has to know how bright it is
+    auto painted = std::exchange(prefetch_, nullptr);
+    auto brightness = painted ? painted->brightness(width, height, light, shade_.of(light)) : std::nullopt;
+    if (!brightness) {
+        painted = std::make_shared<SilkPrefetch>();
+        painted->start(width, height, light, shade_.of(light));
+        brightness = painted->brightness(width, height, light, shade_.of(light));
+    }
+    wantsLightGlass_ = *brightness > kLightGlassAbove;
     picture_->setImage(uiui::Image::fromSource(
-        std::make_shared<SilkSource>(width, height, light, shade_.of(light), std::exchange(prefetch_, nullptr)), scale
+        std::make_shared<SilkSource>(width, height, light, shade_.of(light), std::move(painted)), scale
     ));
 }
 

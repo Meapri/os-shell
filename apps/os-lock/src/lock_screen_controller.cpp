@@ -58,13 +58,15 @@ public:
             ring_ = makeGlass(kAvatar / 2);
             ring_->contentView()->addSubview(icon_);
         }
-        name_ = makeLabel(15, uiui::FontWeight::Semibold, ShellPalette::primary, uiui::TextAlignment::Center);
+        name_ = makeWallpaperLabel(15, uiui::FontWeight::Semibold, ShellPalette::primary);
         name_->setText(name);
     }
     void assemble() {
         face_ ? addSubview(face_) : addSubview(ring_);
         addSubview(name_);
     }
+    // The name lies on the wallpaper, and only a circle without a photo is glass
+    std::shared_ptr<uiui::View> glass() const { return ring_; }
 
 protected:
     void layoutSubviews() override {
@@ -99,7 +101,7 @@ public:
         button_ = PressableView::create(kHeight / 2);
         button_->onPrimary = std::move(onClick);
         button_->onHover = [this](bool hovered) { label_->setTextColor(hovered ? ShellPalette::primary : ShellPalette::secondary); };
-        label_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::secondary, uiui::TextAlignment::Center);
+        label_ = makeWallpaperLabel(12.5, uiui::FontWeight::Semibold, ShellPalette::secondary);
         label_->setUserInteractionEnabled(false);
         button_->addSubview(label_);
     }
@@ -153,7 +155,7 @@ public:
             .pressed = ShellPalette::pressed,
         });
         icon_ = makeView<SymbolView>("lock.open.fill", 13.5, ShellPalette::secondary, uiui::ImageSymbolWeight::Medium);
-        label_ = makeLabel(13.5, uiui::FontWeight::Medium, ShellPalette::primary);
+        label_ = makeWallpaperLabel(13.5, uiui::FontWeight::Medium, ShellPalette::primary);
         label_->setText("아무 키나 눌러 시작");
         button_->addSubview(icon_);
         button_->addSubview(label_);
@@ -183,7 +185,6 @@ public:
 
 protected:
     void layoutSubviews() override {
-        addSoftShadow(*label_, 8, 1, 0.42f);
         button_->setFrame({0, 0, kWidth, kHeight});
         const double textW = std::ceil(label_->intrinsicContentSize().width) + 2;
         const double iconW = 16, gap = 7;
@@ -218,12 +219,11 @@ public:
     bool hasRoomForLumenId() const { return expectsLumenId || lumenId->isVisible(); }
 
     void assemble() {
-        message = makeLabel(12.5, uiui::FontWeight::Semibold, uiui::Color(1, 0.68f, 0.66f), uiui::TextAlignment::Center);
-        addSoftShadow(*message, 4, 0, 0.35f);
+        message = makeWallpaperLabel(12.5, uiui::FontWeight::Semibold, uiui::Color(1, 0.84f, 0.82f));
         message->setAlpha(0);
         addSubview(wallpaper);
         for (const auto &view : overlays()) {
-            // The silk alone is light or dark. What lies on it is white, on dark glass.
+            // What lies straight on the wallpaper is white, in the light and the dark. What lies on glass follows that: setLightGlass.
             view->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
             addSubview(view);
         }
@@ -237,12 +237,30 @@ public:
         if (const auto at = recognizer.locationInView(clock)) clock->setPointer(*at);
     }
 
+    // As the desktop's glass would be over this wallpaper, and all of it alike. The digits of the clock are always light.
+    void setLightGlass(bool light) {
+        if (lightGlass == light) return;
+        lightGlass = light;
+        const auto style = light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark;
+        uiui::View::performWithoutAnimation([&] {
+            for (const auto &view : std::initializer_list<std::shared_ptr<uiui::View>>{status, media, profile->glass(), field, power}) {
+                if (view) view->setOverrideUserInterfaceStyle(style);
+            }
+        });
+    }
+    std::optional<bool> lightGlass;
+
     // Everything the desktop does not have
     std::vector<std::shared_ptr<uiui::View>> overlays() const {
         return {clock, status, media, profile, lumenId, field, dismissPill, message, caption, power};
     }
 
 protected:
+    void traitCollectionDidChange(const uiui::TraitCollection &previous) override {
+        View::traitCollectionDidChange(previous);
+        setNeedsLayout(); // the silk may be another one
+    }
+
     void layoutSubviews() override {
         const auto size = bounds().size;
         // Not their frames: the controls may be on their way in or out
@@ -285,6 +303,11 @@ protected:
         centered(*profile, y, ProfileView::kWidth, ProfileView::kHeight);
         y -= 22 + MediaCard::kHeight;
         centered(*media, y, MediaCard::kWidth, MediaCard::kHeight);
+
+        // The wallpaper may still be painted, and only then it is known how bright it is. The rest goes ahead meanwhile.
+        for (const auto &view : overlays()) view->layoutIfNeeded();
+        wallpaper->layoutIfNeeded();
+        if (const auto light = wallpaper->wantsLightGlass()) setLightGlass(*light);
     }
 };
 
@@ -863,6 +886,7 @@ LockScreenController::State LockScreenController::state() const {
         .powerMenu = view.power->isOpen(),
         .failures = impl_->failures,
         .wallpapers = view.wallpaper->rasterizations(),
+        .lightGlass = view.lightGlass.value_or(false),
     };
 }
 

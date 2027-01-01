@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -20,6 +22,11 @@ struct SilkShade {
     float of(bool light) const { return light ? onLight : onDark; }
 };
 
+// How bright a picture is to the eye, 0 to 1: a grey is its own value. As liquid-glass-engine measures what lies behind a card.
+float perceivedBrightness(std::span<const uint8_t> bgra, int width, int height, int stride);
+// Above this the glass of the desktop is light, with black ink, and below dark (toneBand in the engine's core.hpp).
+inline constexpr float kLightGlassAbove = .55f;
+
 // Pre-renders the initial wallpaper on a worker while Vulkan initializes, then moves the buffer out once
 // (zero copy, zero retained CPU RAM).
 class SilkPrefetch {
@@ -32,13 +39,15 @@ public:
     void start(int width, int height, bool light, float shade);
     bool take(int width, int height, bool light, float shade, std::vector<uint8_t> &out);
     void clear();
+    // Of the picture that take() would give. Waits for it.
+    std::optional<float> brightness(int width, int height, bool light, float shade);
 
 private:
     void join();
     std::thread worker_;
     int width_ = 0, height_ = 0;
     bool light_ = false;
-    float shade_ = 0;
+    float shade_ = 0, brightness_ = 0;
     std::vector<uint8_t> pixels_;
 };
 
@@ -49,6 +58,8 @@ public:
     void setPrefetch(std::shared_ptr<SilkPrefetch> prefetch) { prefetch_ = std::move(prefetch); }
     void setShade(SilkShade shade) { shade_ = shade; } // before the first layout
     int rasterizations() const { return rasterizations_; }
+    // Whether glass over it is light: one tone for all of the lock screen. None before the first layout.
+    std::optional<bool> wantsLightGlass() const { return wantsLightGlass_; }
 
 protected:
     void layoutSubviews() override;
@@ -59,6 +70,7 @@ private:
     std::shared_ptr<SilkPrefetch> prefetch_;
     int width_ = 0, height_ = 0, rasterizations_ = 0;
     bool light_ = true;
+    std::optional<bool> wantsLightGlass_;
     SilkShade shade_;
 };
 

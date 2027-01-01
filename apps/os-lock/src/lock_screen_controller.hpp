@@ -119,6 +119,7 @@ public:
         bool light = false, capsLock = false, checking = false, media = false, coolingDown = false, unlocked = false, powerMenu = false;
         int failures = 0; // in a row
         int wallpapers = 0; // times the silk was painted
+        bool lightGlass = false;
     };
     State state() const;
     // The controls that can be clicked, and where their centers are

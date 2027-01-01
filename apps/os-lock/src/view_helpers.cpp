@@ -4,7 +4,6 @@
 #include "Source/Application/Internal/GlobalState.h"
 #include "os_services/paths.hpp"
 #include "os_shell/core/cover_image.hpp"
-#include "os_shell/ink.hpp"
 #include "UiUi/VisualEffects/GlassEffect.h"
 
 #include <algorithm>
@@ -40,17 +39,27 @@ private:
     int side_;
 };
 
+std::shared_ptr<uiui::Label> written(
+    std::shared_ptr<uiui::Label> label, double pointSize, uiui::FontWeight weight, uiui::Color color, uiui::TextAlignment alignment
+) {
+    label->setFont(uiui::Font::systemFont(pointSize, weight));
+    label->setTextColor(std::move(color));
+    label->setTextAlignment(alignment);
+    label->setUserInteractionEnabled(false);
+    return label;
+}
+
 } // namespace
 
 std::shared_ptr<uiui::Label> makeLabel(
     double pointSize, uiui::FontWeight weight, uiui::Color color, uiui::TextAlignment alignment
 ) {
-    auto label = std::make_shared<uiui::Label>();
-    label->setFont(uiui::Font::systemFont(pointSize, weight));
-    label->setTextColor(std::move(color));
-    label->setTextAlignment(alignment);
-    label->setUserInteractionEnabled(false);
-    addInkShadow(*label);
+    return written(std::make_shared<os_shell::InkLabel>(), pointSize, weight, std::move(color), alignment);
+}
+
+std::shared_ptr<uiui::Label> makeWallpaperLabel(double pointSize, uiui::FontWeight weight, uiui::Color color) {
+    auto label = written(std::make_shared<uiui::Label>(), pointSize, weight, std::move(color), uiui::TextAlignment::Center);
+    addSoftShadow(*label, pointSize < 16 ? 2.5 : 3.5, 1, 0.7f); // thin strokes make a thin shadow
     return label;
 }
 
@@ -125,7 +134,6 @@ SymbolView::SymbolView(std::string name, double pointSize, uiui::Color color, ui
 void SymbolView::assemble() {
     setUserInteractionEnabled(false);
     setTintColor(color_);
-    addInkShadow(*this);
     resolve();
 }
 
@@ -142,6 +150,7 @@ void SymbolView::resolve() {
     if (scale_ > 0) configuration.displayScale = scale_;
     const auto image = name_.empty() ? nullptr : uiui::Image::systemNamed(name_, configuration);
     setImage(image ? image->withRenderingMode(uiui::ImageRenderingMode::AlwaysTemplate) : nullptr);
+    os_shell::shadeInk(*this);
     place();
 }
 
@@ -159,7 +168,7 @@ void SymbolView::place() {
 }
 
 void SymbolView::traitCollectionDidChange(const uiui::TraitCollection &previous) {
-    ImageView::traitCollectionDidChange(previous);
+    os_shell::InkImageView::traitCollectionDidChange(previous);
     if (traitCollection().displayScale != scale_) resolve();
 }
 
@@ -180,14 +189,15 @@ void followGlassTint() {
 
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius) {
     useShellGlass();
-    // As lumen-glass draws it below white ink, whatever the theme: everything here is white
     auto glass = std::make_shared<uiui::VisualEffectView>(uiui::GlassEffect::effectWithStyle(uiui::GlassEffectStyle::Regular));
-    glass->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
     glass->setContinuousCornerRadius(radius);
+    // Colors are drawn as they are on it, as in the shell (core::GlassCard)
+    uiui::TraitCollection plain;
+    plain.vibrancy = uiui::UserInterfaceVibrancy::None;
+    plain.userInterfaceRenderingMode = uiui::UserInterfaceRenderingMode::Standard;
+    glass->contentView()->setTraitOverrides(plain);
     return glass;
 }
-
-void addInkShadow(uiui::View &view) { addSoftShadow(view, os_shell::kInkShadowRadius, os_shell::kInkShadowOffset, os_shell::kInkShadowOpacity); }
 
 std::shared_ptr<const uiui::Image> roundPhoto(std::shared_ptr<const uiui::Image> photo, double diameter, double displayScale) {
     const int side = std::max(1, int(std::lround(diameter * displayScale)));

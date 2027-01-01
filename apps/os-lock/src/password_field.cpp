@@ -54,20 +54,17 @@ void PasswordField::updateState() {
     submit_->setHidden(checking_);
     const bool ready = count_ > 0;
     submit_->setUserInteractionEnabled(ready);
-    using uiui::Color;
     if (ready) {
         submit_->setFill({
             .rest = ShellPalette::solid,
-            .hovered = ShellPalette::white(0.80f),
-            .pressed = ShellPalette::white(0.55f),
+            .hovered = ShellPalette::solidHovered,
+            .pressed = ShellPalette::solidPressed,
         });
         arrow_->setTintColor(ShellPalette::paper);
-        arrow_->layer()->setShadowOpacity(0);
     } else {
         const auto quiet = ShellPalette::faint;
         submit_->setFill({.rest = quiet, .hovered = quiet, .pressed = quiet});
         arrow_->setTintColor(ShellPalette::secondary);
-        addInkShadow(*arrow_);
     }
 }
 
