@@ -1,6 +1,7 @@
 #include "clock_view.hpp"
 
 #include "clock_shape.hpp"
+#include "password_field.hpp"
 #include "view_helpers.hpp"
 
 #include "Scene/BackdropLayer.h"
@@ -8,6 +9,7 @@
 #include "Scene/PortalLayer.h"
 #include "Scene/SDFElementLayer.h"
 #include "Scene/SDFLayer.h"
+#include "Source/Application/Internal/GlobalState.h"
 #include "Source/Glass/GlassLayers/GlassLayers.h"
 #include "Source/Glass/GlassMaterialProvider/GlassMaterialProvider.h"
 
@@ -23,26 +25,22 @@ constexpr double kDateHeight = 28;
 constexpr double kSmooth = 1;
 // How far around the digits their shape is worked out, in points.
 constexpr double kReach = 20, kReachMoving = 8;
-
-// The light falls on the edge from the pointer, like on all our glass, and half of it comes out on the other side.
-constexpr double kLineHeight = 0.9;
 constexpr double kRimFade = 0.2;
-ipr::SDFKeyFillHighlightEffect rimLight(double angle) {
-    ipr::SDFKeyFillHighlightEffect light;
-    light.keyColor = {1, 1, 1, 1}, light.fillColor = {1, 1, 1, 0.5f};
-    light.keyHeight = light.fillHeight = kLineHeight;
-    light.keyAngle = angle, light.fillAngle = angle + std::numbers::pi;
-    light.keySpread = light.fillSpread = 0.5 * std::numbers::pi;
-    light.keyAmount = 0.75, light.fillAmount = 0.6;
-    return light;
+
+// The light of the pointer on the edge: a line all along it, which a mask leaves only where the light reaches
+ipr::SDFKeyFillHighlightEffect pointerLine() {
+    ipr::SDFKeyFillHighlightEffect line;
+    line.keyHeight = line.fillHeight = 1.5;
+    line.fillAngle = std::numbers::pi;
+    line.keySpread = line.fillSpread = std::numbers::pi;
+    line.keyAmount = line.fillAmount = 0.5;
+    return line;
 }
 
 // The rules of liquid-glass-engine (compositor/core.cpp, shaders.hpp), all in points from the middle of the digits, y down.
 // Without a pointer the light is far off the top left corner.
 constexpr ipr::Point kRestingLight{-1e4, -1e4};
 constexpr double kLightHeight = 104, kLightStep = 0.5, kLightReach = 200;
-constexpr double kLightTurn = 0.02; // and the angle a light turns by before it is drawn again
-constexpr double kFarLight = 0.6; // what is left of the line away from the pointer: here it is what makes the digits solid
 
 // pointerLight: near the box the light is where the pointer is, and far off it hardly moves any more
 ipr::Point lightFrom(ipr::Point at, ipr::Size box) {
@@ -51,12 +49,6 @@ ipr::Point lightFrom(ipr::Point at, ipr::Size box) {
     const double distance = std::hypot(dx, dy);
     const double kept = distance > exact ? (exact + (reach - exact) * (1 - std::exp((exact - distance) / ease))) / distance : 1;
     return {at.x - dx * (1 - kept), at.y - dy * (1 - kept)};
-}
-
-// towards: the side a phone would have to be tilted to. 0 is up, clockwise.
-double lightAngle(ipr::Point light, ipr::Size box) {
-    const double reach = std::max(box.width / 2, 80.0), x = light.x / reach - 0.22, y = light.y / reach - 0.22;
-    return std::hypot(x, y) > 1e-3 ? std::atan2(x, -y) : -0.25 * std::numbers::pi;
 }
 
 // pointLight: how much of it reaches what is `d` away from it, when the nearest part of the digits is `nearest` away
@@ -72,9 +64,11 @@ namespace glass = uiui::detail::glass;
 // What uiui's GlassGroupView does, for the shape of the digits. That view works out its shape 100 pt around every
 // piece of it: with a few hundred of them the screen would be locked 0.1 s later.
 struct ClockView::Digits {
-    std::shared_ptr<ipr::SDFLayer> outline = std::make_shared<ipr::SDFLayer>(), rim = std::make_shared<ipr::SDFLayer>();
-    std::shared_ptr<ipr::PortalLayer> outlineAgain = std::make_shared<ipr::PortalLayer>();
+    std::shared_ptr<ipr::SDFLayer> outline = std::make_shared<ipr::SDFLayer>(), rim = std::make_shared<ipr::SDFLayer>(),
+                                   line = std::make_shared<ipr::SDFLayer>();
+    std::shared_ptr<ipr::PortalLayer> rimOutline = std::make_shared<ipr::PortalLayer>(), lineOutline = std::make_shared<ipr::PortalLayer>();
     std::shared_ptr<ipr::GradientLayer> nearLight = std::make_shared<ipr::GradientLayer>();
+    std::shared_ptr<ipr::Layer> lineStage = std::make_shared<ipr::Layer>(); // an SDF layer takes no mask
     std::shared_ptr<ipr::Layer> pieces;
     ipr::Size size;
     ipr::Point light = kRestingLight;
@@ -84,24 +78,27 @@ struct ClockView::Digits {
         outline->setCompositesInParent(false);
         outline->setGaussianRadius(kSmooth);
         rim->setGaussianRadius(kSmooth);
+        line->setGaussianRadius(kSmooth);
+        line->setEffect(pointerLine());
         reach(kReach);
         parent.addSublayer(outline);
-        rim->addSublayer(outlineAgain);
-        layers.highlightStage()->setFilters({}); // white light, not the picture made brighter
+        rim->addSublayer(rimOutline);
+        line->addSublayer(lineOutline);
         parent.addSublayer(layers.backdropStage());
         above.addSublayer(layers.highlightStage());
         nearLight->setType(ipr::GradientType::Radial);
         nearLight->setNoiseScale(0);
-        above.setMask(nearLight);
+        lineStage->addSublayer(line);
+        lineStage->setMask(nearLight);
+        above.addSublayer(lineStage);
     }
 
     void reach(double points) { outline->setEffect(ipr::SDFOutputEffect{.maximum = points}); }
 
     // Only what can be seen is drawn again
     void shine(ipr::Point from) {
-        const double turn = std::abs(std::remainder(lightAngle(from, size) - lightAngle(light, size), 2 * std::numbers::pi));
         const bool near = std::min(distance(from), distance(light)) < kLightReach;
-        if (turn < kLightTurn && !(near && std::hypot(from.x - light.x, from.y - light.y) > kLightStep)) return;
+        if (!near || std::hypot(from.x - light.x, from.y - light.y) <= kLightStep) return;
         light = from;
         shine();
     }
@@ -111,13 +108,13 @@ struct ClockView::Digits {
     }
 
     void shine() {
-        rim->setEffect(rimLight(lightAngle(light, size)));
         const double nearest = distance(light);
+        lineStage->setCompositesInParent(nearest < kLightReach);
         constexpr int parts = 12;
         constexpr double reach = 240;
         std::vector<ipr::Color> lit;
         for (int i = 0; i <= parts; ++i) {
-            lit.push_back({1, 1, 1, float(kFarLight + (1 - kFarLight) * litAt(reach * i / parts, nearest))});
+            lit.push_back({1, 1, 1, float(litAt(reach * i / parts, nearest))});
         }
         nearLight->setColors(std::move(lit));
         const auto area = nearLight->bounds().size;
@@ -129,24 +126,24 @@ struct ClockView::Digits {
     void draw(const ClockShape &shape, double scale) {
         size = {shape.width, shape.height};
         useShellGlass();
-        const double stroke = std::max(shape.stroke, 16.0);
+        // The glass of the password's capsule, only the light one: dark digits can be read neither on a bright picture nor on
+        // the dark silk. The lens is as wide as a stroke takes, and all of the blur is there where it ends.
         glass::GlassConfiguration config;
         config.variant = glass::GlassVariant::Regular;
         config.userInterfaceStyle = uiui::UserInterfaceStyle::Light;
-        config.size = {stroke, stroke};
+        config.size = {PasswordField::kHeight, PasswordField::kHeight};
         config.displayScale = scale;
+        // Follow the desktop slider smoothly, but keep a floor below 50% so the digits stay legible even at 0%.
+        constexpr double kMinClockTint = 0.25;
+        const double rawTint = std::clamp(uiui::detail::GlobalState::shared().glassTintAmount(), 0.0, 1.0);
+        config.tintAmount = rawTint < 0.5 ? kMinClockTint + (0.5 - kMinClockTint) * (rawTint / 0.5) : rawTint;
         auto material = glass::GlassMaterialProvider::resolve(config);
-        material.backdropScale = {glass::GlassBackdropScale::Kind::Fixed, 1};
-        // Keep a clean luminous edge instead of an exterior dark outline around thin digit strokes.
-        material.lightingAmount = 0.01;
-        material.lightingSpread = std::numbers::pi;
-        material.lightingHeight = 0.9;
-        material.lightingOffset = 0.3;
-        material.lightingColorBias = 0.06;
-        material.shadowColor = {0, 0, 0, 1};
-        material.shadowOpacity = 0.16;
-        material.shadowRadius = 4.0;
-        material.shadowOffset = 1.5;
+        const double stroke = std::max(shape.stroke, 16.0);
+        material.innerRefractionAmount = -stroke / 2;
+        material.innerRefractionHeight = material.blurFillRampDepth = stroke / 4;
+        material.blurDistance = -stroke / 2;
+        // Without the dark line around a glass, one pixel wide: hardly seen on a panel, it would draw every digit in gray
+        material.lightingAmount = 0;
         layers.apply(material);
         layers.setDisplayScale(scale);
 
@@ -157,9 +154,12 @@ struct ClockView::Digits {
         };
         outline->setFrame(extent);
         rim->setFrame(extent);
-        outlineAgain->setFrame(inside);
+        rimOutline->setFrame(inside);
+        lineStage->setFrame(extent);
+        line->setFrame(inside);
+        lineOutline->setFrame(inside);
         place(*layers.highlightStage(), extent);
-        nearLight->setFrame(extent);
+        nearLight->setFrame(inside);
         shine();
         place(*layers.backdropStage(), {0, 0, shape.width, shape.height});
         static_cast<ipr::BackdropLayer &>(*layers.backdropStage()).setMarginWidth(glass::sdfBackdropMargin(material));
@@ -175,7 +175,8 @@ struct ClockView::Digits {
         }
         if (before) before->removeFromSuperlayer();
         outline->addSublayer(pieces);
-        outlineAgain->setSourceLayer(pieces);
+        rimOutline->setSourceLayer(pieces);
+        lineOutline->setSourceLayer(pieces);
     }
 };
 
