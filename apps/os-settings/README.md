@@ -28,6 +28,7 @@ Exit status 2 for arguments it does not know.
 
 - `~/.config/hypr/config/inputs.lua`: only the value the user changed, only if its key is on exactly one line with a plain literal. Everything else stays byte for byte.
 - `~/.local/state/quickshell-bar-{prefs.json,edge}` and `os-shell-prefs.json`, through `os_services`.
+- `~/.local/state/glass-tint`: how dense the Liquid Glass is, `0.00` to `1.00`. Without the file, or when it holds something else, `0.50`. A running compositor is told through `hyprctl repl`, one call at a time (`GlassTintSender`); without the lumen-glass plugin nothing happens.
 - Layout, Aero Snap and border resizing are set live in Hyprland and end with the session. The app sets them again after a reload while it is open.
 - `systemctl --user enable|disable|restart hanul-ime.service`. It never touches fcitx5.
 - `pactl set-card-profile` for the codec of a Bluetooth headset. WirePlumber remembers it. The list is what PipeWire offers for the connected device (`BluetoothSound`), followed through `pactl subscribe` while the section is open.

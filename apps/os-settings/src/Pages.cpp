@@ -209,6 +209,18 @@ void Page::display() {
     segmentRow("circle.lefthalf.filled", "테마", t.dark ? "지금은 다크로 보고 있어요" : "지금은 스탠다드로 보고 있어요", 152,
                {{"스탠다드", "light"}, {"다크", "dark"}}, t.dark ? "dark" : "light",
                [this](auto &choice) { model_.setDark(choice == "dark"); });
+    // Words that fit beside the slider in the smallest window, so that it lines up with the one for brightness
+    const double tint = model_.glassTint();
+    const auto shown = std::lround(tint * 100);
+    const auto glass = cards_->row({"리퀴드 글라스", shown < 25 ? "맑고 투명해요" : shown > 75 ? "짙고 또렷해요" : "표준 유리예요",
+                                    symbol("drop.halffull", 13.5), {w, 28}});
+    // A drop is narrower than a sun. Both tracks begin and end at the same place
+    const auto spare = [](const char *sun, const char *drop) { return symbol(sun, 14)->size().width - symbol(drop, 14)->size().width; };
+    const double left = spare("sun.min.fill", "drop"), right = spare("sun.max.fill", "drop.fill");
+    form_.slider(glass, {left, 0, w - figure - 4 - left - right, 28}, "리퀴드 글라스", tint,
+                 [this](double value) { model_.setGlassTint(value); }, true, true, "drop", "drop.fill");
+    // The number goes back to the default
+    form_.button(glass, w + 10, 14, "리퀴드 글라스 값", percentage(tint), [this] { model_.setGlassTint(kDefaultGlassTint); }, true);
 
     cards_->group("작업 표시줄");
     const auto &prefs = model_.barPrefs();

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "BluetoothSound.h"
+#include "GlassTint.h"
 #include "InputsConfig.h"
 #include "LineProcess.h"
 #include "LumenIdScan.h"
@@ -52,6 +53,8 @@ class Model {
     const os_services::BatteryState &battery() const { return servicesStarted_ ? system.battery() : initialBattery_; }
     void setDark(bool dark);
     void setBrightness(double value);
+    double glassTint() const { return glassTint_; }
+    void setGlassTint(double value);
     void setBarEdge(const std::string &edge);
     void setBarAutoHide(bool on);
     void setWindowControlsCorner(const std::string &corner);
@@ -185,6 +188,7 @@ class Model {
     os_services::Reactor local_;
     os_services::ProcessRunner processes_{local_};
     os_services::DirWatcher files_{local_};
+    GlassTintSender glassSender_;
     std::unique_ptr<LineProcess> scanProcess_;
     std::vector<std::unique_ptr<LineProcess>> hungUp_; // on their way out
     std::vector<std::unique_ptr<uiui::wayland::EventLoop::Watch>> watches_;
@@ -195,6 +199,7 @@ class Model {
     bool refreshPending_ = false, dark_ = false, forcedDark_ = false;
     os_services::BarPrefs initialBarPrefs_;
     os_services::BrightnessState initialBrightness_;
+    double glassTint_ = kDefaultGlassTint;
     os_services::BatteryState initialBattery_;
     std::string initialDisplaySummary_;
     std::string lastDisplaySummary_;

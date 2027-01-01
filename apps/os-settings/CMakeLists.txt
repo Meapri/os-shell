@@ -13,6 +13,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/OsShellSdk.cmake")
 # Without a window: configuration, IPC and command line
 add_library(os-settings-core STATIC
     src/BluetoothSound.cpp
+    src/GlassTint.cpp
     src/InputsConfig.cpp
     src/LumenIdScan.cpp
     src/Options.cpp

@@ -21,6 +21,8 @@ constexpr auto kKeepLayout = std::chrono::seconds(6);
 constexpr int kAuditLines = 15;
 // A headset sets its stream up again for another codec
 constexpr int kCodecSwitchMs = 8000;
+// Between two changes of the glass while its slider is dragged: about every second frame
+constexpr int kGlassPauseMs = 30;
 
 ProcessOptions plainLocale(int timeoutMs = 15000) {
     ProcessOptions options;
@@ -76,7 +78,13 @@ std::string readSysWord(const std::string &path) {
 }
 } // namespace
 
-Model::Model(uiui::wayland::EventLoop &loop) : loop_(loop) {}
+Model::Model(uiui::wayland::EventLoop &loop)
+    : loop_(loop), glassSender_([this](const std::string &lua, GlassTintSender::Done done) {
+          // Nobody is told when it fails: without the plugin the value waits in its file
+          processes_.run({"hyprctl", "repl", lua}, [this, done = std::move(done)](const ProcessResult &) {
+              local_.after(kGlassPauseMs, done);
+          }, plainLocale(2000));
+      }) {}
 
 Model::~Model() {
     *alive_ = false;
@@ -166,6 +174,7 @@ void Model::prepareInitial(Section section, std::optional<bool> forcedDark,
         case Section::Display: {
             initialBarPrefs_ = BarPrefs::load(paths::stateDir());
             readInitialBrightness();
+            glassTint_ = readGlassTint(glassTintPath());
             for (const auto &out : outputs) {
                 if (out.pixelSize.width > 0 && out.pixelSize.height > 0) {
                     char text[64];
@@ -352,6 +361,7 @@ void Model::enter(Section section, bool initial) {
     if (initial) return;
     startDeferred();
     if (usesInputs(section)) readInputs();
+    if (section == Section::Display) glassTint_ = readGlassTint(glassTintPath());
     enterAsync(section);
 }
 
@@ -377,6 +387,18 @@ void Model::setDark(bool dark) {
 void Model::setBrightness(double value) {
     startDeferred();
     system.setBrightness(value);
+}
+
+void Model::setGlassTint(double value) {
+    startDeferred();
+    value = std::clamp(value, 0., 1.);
+    const bool same = glassTintText(value) == glassTintText(glassTint_);
+    glassTint_ = value;
+    if (!same) {
+        if (!writeGlassTint(glassTintPath(), value)) failure = "리퀴드 글라스 설정을 저장하지 못했어요";
+        glassSender_.set(value);
+    }
+    refreshSoon();
 }
 
 void Model::setBarEdge(const std::string &edge) {

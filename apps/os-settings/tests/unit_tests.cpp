@@ -1,5 +1,6 @@
 // The parts without a window: the inputs.lua patcher, the command line, the single-instance socket.
 #include "BluetoothSound.h"
+#include "GlassTint.h"
 #include "InputsConfig.h"
 #include "LumenIdScan.h"
 #include "Options.h"
@@ -12,6 +13,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -378,9 +380,74 @@ void movesWindowButtons() {
     CHECK(os_services::readFile(real) == "[Settings]\ngtk-decoration-layout=close,minimize,maximize:\n");
     CHECK(std::filesystem::is_symlink(gtk3) && os_services::readFile(gtk4) == os_services::readFile(real));
 }
+
+void keepsGlassTint() {
+    for (const auto &[text, value] : {std::pair{"0.50\n", .5}, {"0.00", 0.}, {"1.00\n", 1.}, {" 0.3 \n", .3}, {"1", 1.}, {".25", .25},
+                                      {"1.70", 1.}, {"-0.20", 0.}, {"", .5}, {"\n", .5}, {"abc", .5}, {"0.7x", .5}, {"0,7", .5},
+                                      {"0.7 0.8", .5}, {"nan", .5}, {"inf", .5}, {"-inf", .5}, {"1e-1", .5}})
+        CHECK(parseGlassTint(text) == value);
+    CHECK(glassTintText(.5) == "0.50" && glassTintText(.734) == "0.73" && glassTintText(-0.) == "0.00");
+    CHECK(glassTintText(2) == "1.00" && glassTintText(-2) == "0.00" && glassTintText(std::nan("")) == "0.50");
+
+    TempDir dir;
+    const std::string folder = dir.path + "/new/state", path = folder + "/glass-tint";
+    const char *before = std::getenv("XDG_STATE_HOME");
+    const std::string old = before ? before : "";
+    setenv("XDG_STATE_HOME", folder.c_str(), 1);
+    CHECK(glassTintPath() == path);
+    unsetenv("XDG_STATE_HOME");
+    CHECK(glassTintPath() == os_services::paths::home() + "/.local/state/glass-tint");
+    if (before) setenv("XDG_STATE_HOME", old.c_str(), 1);
+
+    CHECK(readGlassTint(path) == .5); // no file
+    CHECK(writeGlassTint(path, .256) && os_services::readFile(path) == "0.26\n" && readGlassTint(path) == .26);
+    // Replaced, not written over: a reader that has the old one open keeps all of it
+    struct stat first{}, second{};
+    CHECK(stat(path.c_str(), &first) == 0);
+    std::filesystem::create_hard_link(path, dir.path + "/held");
+    CHECK(writeGlassTint(path, 3) && os_services::readFile(path) == "1.00\n" && stat(path.c_str(), &second) == 0);
+    CHECK(first.st_ino != second.st_ino && os_services::readFile(dir.path + "/held") == "0.26\n");
+    CHECK(std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()) == 1);
+    CHECK(!writeGlassTint(path + "/below-a-file", .5));
+}
+
+void sendsGlassTint() {
+    CHECK(glassTintLua(.5) == "if hl.plugin.lumen_glass then hl.plugin.lumen_glass.configure({ glass_tint = 0.50 }) end");
+
+    std::vector<std::string> calls;
+    std::vector<GlassTintSender::Done> running;
+    const auto finish = [&] { std::exchange(running, {}).front()(); };
+    const auto send = [&](const std::string &lua, GlassTintSender::Done done) {
+        calls.push_back(lua);
+        running.push_back(std::move(done));
+    };
+    {
+        GlassTintSender sender(send);
+        for (int step = 0; step <= 1000; ++step) sender.set(step / 1000.); // a drag, faster than one call
+        CHECK(calls == std::vector{glassTintLua(0)} && running.size() == 1);
+        finish();
+        CHECK(calls == (std::vector{glassTintLua(0), glassTintLua(1)}) && running.size() == 1); // where it came to rest
+        finish();
+        CHECK(calls.size() == 2 && running.empty());
+        sender.set(.999); // the same two decimals
+        CHECK(calls.size() == 2);
+        // Away and back while a call runs: nothing is left to say
+        sender.set(.4);
+        sender.set(.6);
+        sender.set(.4);
+        finish();
+        CHECK(calls.size() == 3 && calls.back() == glassTintLua(.4) && running.empty());
+        sender.set(.2);
+        sender.set(.3);
+        CHECK(calls.back() == glassTintLua(.2));
+    }
+    CHECK(calls.size() == 5 && calls.back() == glassTintLua(.3)); // closed in the middle of it
+}
 } // namespace
 
 int main() {
+    keepsGlassTint();
+    sendsGlassTint();
     movesWindowButtons();
     readsBluetoothSound();
     parsesInputs();

@@ -11,6 +11,18 @@ yes_ "in the files too" 'grep -qx "gtk-decoration-layout=:minimize,maximize,clos
 press section/appearance 1; a=$(where "화면 밝기/0%"); b=$(where "화면 밝기/100%"); y=${a#* }; a=${a% *}; b=${b% *}; m=$(( a + (b - a) * 7 / 10 )); d=$(( (b - a) * 215 / 1000 )) # the way of the drag, a part of the track
 inject move $((m - 3)) $y move $m $y press left sleep 150 move $((m - d / 2)) $y move $((m - d)) $y sleep 300 release left & sleep .5; shot slider-dragged; wait $!; sleep .7
 yes_ "brightness follows the slider" 'grep -q "^brightnessctl -m -c backlight set" /tmp/fake/calls && (( $(cat /sys/class/backlight/fake/brightness) < 260 && $(cat /sys/class/backlight/fake/brightness) > 120 ))'
+glass() { tail -1 <(grep "^hyprctl repl" /tmp/fake/calls); }
+lua() { echo "hyprctl repl if hl.plugin.lumen_glass then hl.plugin.lumen_glass.configure({ glass_tint = $1 }) end"; }
+# Where the real plugin is not loaded, something in its place that remembers what it was told
+[ -e /tmp/lumen-glass.so ] || /usr/bin/hyprctl repl 'hl.plugin.lumen_glass = { configure = function(t) glass_told = t.glass_tint end }' > $O/stub.txt
+told() { [ -e /tmp/lumen-glass.so ] || /usr/bin/hyprctl repl 'return string.format("%.2f", glass_told)' | grep -qF "$1"; }
+yes_ "the glass is left alone until it is changed" '[ ! -e $state/glass-tint ] && [ -z "$(glass)" ]'
+press "리퀴드 글라스/100%"; yes_ "glass: a click on the track" '[ "$(cat $state/glass-tint)" = 1.00 ]'; called "$(lua 1.00)" "and Hyprland hears of it"; yes_ "in a way it understands" "told 1.00"
+a=$(where "리퀴드 글라스/0%"); b=$(where "리퀴드 글라스/100%"); y=${a#* }; a=${a% *}; b=${b% *}; n=$(grep -c "^hyprctl repl" /tmp/fake/calls); way=(); for i in $(seq 60); do way+=(move $(( b - (b - a) * i / 75 )) $y); done
+inject move $((b - 2)) $y move $b $y press left "${way[@]}" sleep 300 release left; away; shot glass-dragged
+yes_ "glass: a drag" '[[ $(cat $state/glass-tint) == 0.[12]? ]]'; yes_ "ends with the value in the file" '[ "$(glass)" = "$(lua $(cat $state/glass-tint))" ]'
+n=$(( $(grep -c "^hyprctl repl" /tmp/fake/calls) - n )); expect "60 steps of a drag are merged into fewer calls ($n)" "$n > 0 && $n < 40"
+press "리퀴드 글라스 값"; yes_ "glass: the number goes back to the default" 'told 0.50 && [ "$(cat $state/glass-tint)" = 0.50 ] && [ "$(glass)" = "$(lua 0.50)" ]'; away; shot glass-default
 printf '{"version":1,"edge":"top","autoHide":true,"windowControlsCorner":"right"}' > $state/quickshell-bar-prefs.json; sleep .5; away; shot prefs-from-outside
 press "테마/다크" 1; sleep .8; called "system-theme dark"; says "dark=1" "the window is dark"; away; sleep .3; shot dark-after-click
 hyprctl eval 'hl.config({ general = { layout = "dwindle" } })' > /dev/null; echo light > $state/system-theme; sleep .6; says "dark=0" "follows the theme when something else changes it"

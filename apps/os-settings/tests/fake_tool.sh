@@ -3,7 +3,7 @@
 S=/tmp/fake; name=${0##*/}
 get() { cat "$S/$1" 2>/dev/null || echo "$2"; }
 set_() { echo "$2" > "$S/$1.new"; mv "$S/$1.new" "$S/$1"; }
-case "$name $*" in "wpctl get-volume"* | "pactl subscribe" | "pactl -f json list cards" | "nmcli -t"* | "nmcli -g"* | "nmcli radio wifi" | "systemctl --user"*) ;; *) echo "$name $*" >> $S/calls ;; esac
+case "$name $*" in "wpctl get-volume"* | "pactl subscribe" | "pactl -f json list cards" | "nmcli -t"* | "nmcli -g"* | "nmcli radio wifi" | "systemctl --user"*) ;; "hyprctl "*) [ "$1" != repl ] || echo "$name $*" >> $S/calls ;; *) echo "$name $*" >> $S/calls ;; esac
 case $name in
     wpctl)
         kind=sink; [[ "$*" == *SOURCE* ]] && kind=source
@@ -50,6 +50,7 @@ case $name in
             "--user disable hanul-ime.service") echo "$name $*" >> $S/calls; set_ ime.enabled disabled ;;
             *) echo "$name $*" >> $S/calls ;;
         esac ;;
+    hyprctl) exec /usr/bin/hyprctl "$@" ;; # the real one; only what changes the glass is logged
     pkexec) exec "$@" ;;
     gsettings) echo "'Pretendard Medium 11'" ;;
     system-theme) sleep .2; set_ theme "$1"; echo "$1" > ~/.local/state/system-theme.new; mv ~/.local/state/system-theme.new ~/.local/state/system-theme; hyprctl reload > /dev/null ;;

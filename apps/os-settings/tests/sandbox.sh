@@ -23,7 +23,7 @@ lumen=/usr/local/bin/lumen-id; [ -e $lumen ] && binds+=(--ro-bind "$here/fake_lu
 if [ -n "${LUMEN_GLASS:-}" ]; then binds+=(--ro-bind "$LUMEN_GLASS" /tmp/lumen-glass.so); fi
 inner='
 mkdir -p "$XDG_RUNTIME_DIR" ~/.local/state ~/.local/bin ~/.config/hypr/config /tmp/fake /tmp/fakebin; touch /tmp/fake/{events,calls}
-for t in wpctl pactl nmcli brightnessctl systemctl gsettings bluetoothctl powerprofilesctl hyprlock uwsm; do ln -s /tmp/tests/fake_tool.sh /tmp/fakebin/$t; done
+for t in wpctl pactl nmcli brightnessctl systemctl gsettings bluetoothctl powerprofilesctl hyprlock uwsm hyprctl; do ln -s /tmp/tests/fake_tool.sh /tmp/fakebin/$t; done
 cmp -s /tmp/tests/fake_lumen_id.py /usr/local/bin/lumen-id && ln -s /tmp/tests/fake_tool.sh /tmp/fakebin/pkexec
 ln -s /tmp/tests/fake_tool.sh ~/.local/bin/system-theme; ln -s /tmp/installed/* ~/.local/bin/
 export PATH=/tmp/fakebin:$PATH
