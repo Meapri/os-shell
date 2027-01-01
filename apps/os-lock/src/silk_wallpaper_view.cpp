@@ -19,7 +19,7 @@ void SilkPrefetch::start(int width, int height, bool light, float shade) {
     shade_ = shade;
     worker_ = std::thread([this, width, height, light, shade] {
         pixels_.resize(size_t(width) * size_t(height) * 4);
-        os_shell::core::renderSilk(pixels_, width, height, width * 4, light, shade);
+        os_shell::core::renderWallpaper(pixels_, width, height, width * 4, light, shade);
     });
 }
 
@@ -70,7 +70,7 @@ public:
             prefetch->clear();
         }
         pixels.resize(width * height * 4);
-        os_shell::core::renderSilk(pixels, width_, height_, int(width * 4), light_, shade_);
+        os_shell::core::renderWallpaper(pixels, width_, height_, int(width * 4), light_, shade_);
         return true;
     }
 
@@ -100,6 +100,8 @@ void SilkWallpaperView::layoutSubviews() {
     if (width <= 0 || height <= 0) return;
     picture_->setFrame({0, 0, size.width, size.height});
     if (width == width_ && height == height_ && light == light_) return;
+    // A picture stays as it is, in the light and the dark
+    if (width == width_ && height == height_ && shade_.onLight == shade_.onDark && !os_shell::core::wallpaperFile().empty()) return;
     width_ = width;
     height_ = height;
     light_ = light;

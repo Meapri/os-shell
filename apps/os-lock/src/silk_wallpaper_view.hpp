@@ -1,5 +1,5 @@
-// The desktop's silk wallpaper, painted by the same code (os_shell::core::renderSilk), so that locking and
-// unlocking change nothing behind the controls. Computed once per size, scale and appearance.
+// The desktop's wallpaper, one's own picture or the silk, painted by the same code (os_shell::core::renderWallpaper), so
+// that locking and unlocking change nothing behind the controls. Painted once per size, scale and appearance.
 #pragma once
 
 #include "UiUi/Views/ImageView/ImageView.h"
@@ -13,13 +13,14 @@ namespace os_lock {
 
 // The shade over the wallpaper, 0 to 1. On the desktop liquid-glass-engine lays it there, as deep as it finds the wallpaper to
 // need, but not on what a lock shows: the lock paints it into its picture. These are the engine's own numbers for the silk, for
-// where there is nobody to ask (Locker does), and for a change between light and dark behind the lock.
+// where there is nobody to ask (Locker does), and for a change between light and dark behind the lock. A picture of one's own
+// has one shade in both.
 struct SilkShade {
     float onLight = .14f, onDark = 0;
     float of(bool light) const { return light ? onLight : onDark; }
 };
 
-// Pre-renders the initial silk frame on a worker while Vulkan initializes, then moves the buffer out once
+// Pre-renders the initial wallpaper on a worker while Vulkan initializes, then moves the buffer out once
 // (zero copy, zero retained CPU RAM).
 class SilkPrefetch {
 public:

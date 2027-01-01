@@ -62,10 +62,12 @@ void PasswordField::updateState() {
             .pressed = ShellPalette::white(0.55f),
         });
         arrow_->setTintColor(ShellPalette::paper);
+        arrow_->layer()->setShadowOpacity(0);
     } else {
         const auto quiet = ShellPalette::faint;
         submit_->setFill({.rest = quiet, .hovered = quiet, .pressed = quiet});
         arrow_->setTintColor(ShellPalette::secondary);
+        addInkShadow(*arrow_);
     }
 }
 

@@ -26,6 +26,12 @@ inline const uiui::Color amber = uiui::Color(1.0f, 0.624f, 0.039f), red = uiui::
 std::shared_ptr<uiui::Label> makeLabel(double pointSize, uiui::FontWeight weight, uiui::Color color,
                                        uiui::TextAlignment alignment = uiui::TextAlignment::Left);
 
+// Without it UiUi only tells of the pointer where it draws it itself
+class HoverRecognizer final : public uiui::HoverGestureRecognizer {
+public:
+    bool wantsHoverEventsWhilePointerIsLocked() const override { return true; }
+};
+
 // A rounded view that knows whether the pointer is over it, and takes clicks of both buttons.
 class PressableView final : public uiui::View {
 public:
@@ -89,11 +95,21 @@ private:
     uiui::ImageSymbolWeight weight_;
 };
 
-// UiUi's own refracting glass: it lies over the wallpaper of the same scene.
+// Makes UiUi's Regular glass that of the shell. Before the first glass of the process.
+void useShellGlass();
+
+// The same glass as the shell's, drawn by UiUi: it lies over the wallpaper of the same scene.
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius);
+
+// A photo as a circle of `diameter` points: its middle, drawn for the very pixels it is shown on, with a smooth
+// edge. A corner radius would cut it in steps.
+std::shared_ptr<const uiui::Image> roundPhoto(std::shared_ptr<const uiui::Image> photo, double diameter, double displayScale);
 
 // Keeps text that lies directly on the wallpaper apart from the folds behind it
 void addSoftShadow(uiui::View &view, double radius, double offset, float opacity);
+
+// The shadow of white ink on glass, the shell's
+void addInkShadow(uiui::View &view);
 
 // From where it is on screen now
 void fade(const std::shared_ptr<uiui::View> &view, double alpha, double duration);

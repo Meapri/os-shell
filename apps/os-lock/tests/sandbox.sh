@@ -30,7 +30,7 @@ exec timeout "${LIMIT:-100}" bwrap --ro-bind / / --dev /dev --dev-bind /dev/dri/
   --ro-bind "$here" /tmp/tests --ro-bind "$tools" /tmp/bin --ro-bind "$uiui/Platform/Linux/tests/e2e/lib.sh" /tmp/lib.sh \
   --ro-bind "$program" "/tmp/$(basename "$program")" "${@:4}" \
   --unshare-pid --unshare-ipc --unshare-net --die-with-parent --new-session --clearenv \
-  --setenv PATH /usr/bin --setenv HOME /home/test --setenv USER test --setenv LANG C.UTF-8 --setenv TZ Asia/Seoul \
+  --setenv PATH /usr/bin --setenv OS_SHELL_WALLPAPER "${OS_SHELL_WALLPAPER:-silk}" --setenv HOME /home/test --setenv USER test --setenv LANG C.UTF-8 --setenv TZ Asia/Seoul \
   --perms 0700 --dir /run/user/test --setenv XDG_RUNTIME_DIR /run/user/test \
   --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 \
   --chdir /home/test dbus-run-session -- bash -c "$inner" bash "$3"

@@ -2,6 +2,7 @@
 // directory: the system's would count failures against the account of whoever runs this.
 #include "../../../services/tests/check.hpp"
 
+#include "clock_shape.hpp"
 #include "clock_view.hpp"
 #include "greetd_auth.hpp"
 #include "lock_screen_controller.hpp"
@@ -464,21 +465,64 @@ TEST(clock_sleeps_until_the_next_minute) {
 }
 
 TEST(digits_keep_their_width) {
-    const auto ones = renderClock("11:11", 112, 1.5), eights = renderClock("08:48", 112, 1.5);
+    const auto ones = clockShape("11:11"), eights = clockShape("08:48");
     CHECK_EQ(ones.width, eights.width);
     CHECK_EQ(ones.height, eights.height);
-    CHECK(eights.width > 300 && eights.height > 100);
-    CHECK_EQ(eights.pixels.size(), size_t(eights.width) * size_t(eights.height) * 4);
-    int covered = 0, invalid = 0;
-    for (size_t at = 0; at < eights.pixels.size(); at += 4) {
-        const auto *p = &eights.pixels[at];
-        covered += p[3] > 128;
-        invalid += p[0] > p[3] || p[1] > p[3] || p[2] > p[3]; // not premultiplied
+    CHECK(eights.width > 200 && eights.height > 70);
+    CHECK(clockShape("08:48").pieces == eights.pieces);
+    CHECK(eights.pieces.size() > ones.pieces.size());
+    CHECK(eights.pieces.size() < 500); // the glass goes through all of them for every pixel of its shape
+    for (const auto &piece : eights.pieces) CHECK(2 * piece.radius() <= eights.stroke);
+}
+
+TEST(digits_come_in_rounds_that_do_not_touch) {
+    const auto pieces = clockShape("08:48").pieces;
+    const auto ordered = inRounds(pieces, 40);
+    CHECK_EQ(ordered.size(), pieces.size());
+    for (const auto &piece : pieces) CHECK(std::ranges::count(ordered, piece) == std::ranges::count(pieces, piece));
+    int rounds = 1;
+    size_t start = 0;
+    for (size_t at = 0; at < ordered.size(); ++at) {
+        const auto &a = ordered[at];
+        const bool touches = std::any_of(ordered.begin() + long(start), ordered.begin() + long(at), [&](const ClockPiece &b) {
+            return a.x < b.x + b.width + 40 && b.x < a.x + a.width + 40 && a.y < b.y + b.height + 40 && b.y < a.y + a.height + 40;
+        });
+        if (touches) ++rounds, start = at;
     }
-    CHECK(covered > eights.width * eights.height / 8);
-    CHECK_EQ(invalid, 0);
-    // Nothing is cut off at the edges
-    for (int y = 0; y < eights.height; ++y) CHECK(eights.pixels[size_t(y) * size_t(eights.width) * 4 + 3] == 0);
+    CHECK(rounds * 3 < int(pieces.size()));
+}
+
+TEST(digits_of_glass_have_the_shape_of_the_font) {
+    constexpr double kFine = ClockMask::kFine;
+    for (const char c : std::string("0123456789:")) {
+        const auto mask = clockMask(c);
+        const auto pieces = clockShape(std::string(1, c)).pieces;
+        // Nothing is cut off at the edges
+        for (int y = 0; y < mask.height; ++y) {
+            CHECK(!mask.inside[size_t(y) * size_t(mask.width)]);
+            CHECK(!mask.inside[size_t(y + 1) * size_t(mask.width) - 1]);
+        }
+        // How far a sample is outside of all pieces, or inside of one (negative), in points
+        int inside = 0, missing = 0, stray = 0;
+        for (int y = 0; y < mask.height; ++y) {
+            for (int x = 0; x < mask.width; ++x) {
+                const double px = (x + .5) / kFine, py = (y + .5) / kFine;
+                double away = 1e9;
+                for (const auto &piece : pieces) {
+                    const double r = piece.radius();
+                    const double dx = px - std::clamp(px, piece.x + r, piece.x + piece.width - r), dy = py - std::clamp(py, piece.y + r, piece.y + piece.height - r);
+                    away = std::min(away, std::hypot(dx, dy) - r);
+                }
+                const bool in = mask.inside[size_t(y) * size_t(mask.width) + size_t(x)];
+                inside += in;
+                missing += in && away > .5;
+                stray += !in && away < -.2;
+            }
+        }
+        CHECK(inside > 0);
+        CHECK_EQ(stray, 0);
+        CHECK(missing * 500 < inside); // less than 0.2 %: the very tips of corners
+    }
 }
 
 // ---- Reading ----

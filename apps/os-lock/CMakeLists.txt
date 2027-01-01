@@ -33,6 +33,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(OS_LOCK_PKGS REQUIRED IMPORTED_TARGET pam cairo-ft fontconfig xkbcommon)
 
 add_library(os_lock_ui STATIC
+    src/clock_shape.cpp
     src/clock_view.cpp
     src/face_id_painter.cpp
     src/greetd_auth.cpp
@@ -53,6 +54,8 @@ add_library(os_lock_ui STATIC
 )
 add_library(OsShell::LockUi ALIAS os_lock_ui)
 target_include_directories(os_lock_ui PUBLIC src)
+# The clock is a glass of many pieces, which UiUi makes for its own controls only
+target_include_directories(os_lock_ui SYSTEM PRIVATE "${OS_SHELL_UIUI_SRC}")
 target_compile_options(os_lock_ui PRIVATE -Wall -Wextra)
 target_link_libraries(os_lock_ui PUBLIC os_shell_core OsShell::UiUiSdk OsShell::Services OsShell::Headers PkgConfig::OS_LOCK_PKGS)
 

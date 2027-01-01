@@ -22,6 +22,7 @@
 #include <limits>
 #include <numbers>
 #include <string_view>
+#include <utility>
 
 namespace os_lock {
 namespace {
@@ -48,37 +49,44 @@ public:
 
     ProfileView(const std::string &name, const std::string &picture) {
         setUserInteractionEnabled(false);
-        icon_ = makeView<SymbolView>("person.fill", 25, ShellPalette::primary);
-        ring_->contentView()->addSubview(icon_);
         std::error_code error;
-        if (const auto image = std::filesystem::is_regular_file(picture, error) ? uiui::Image::fromFile(picture) : nullptr) {
-            face_ = std::make_shared<uiui::ImageView>(image);
-            face_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
-            face_->layer()->setCornerRadius(kAvatar / 2 - 2);
-            face_->setClipsToBounds(true);
-            ring_->contentView()->addSubview(face_);
-            icon_->setHidden(true);
+        if (std::filesystem::is_regular_file(picture, error)) photo_ = uiui::Image::fromFile(picture);
+        if (photo_) {
+            face_ = std::make_shared<uiui::ImageView>();
+        } else {
+            icon_ = makeView<SymbolView>("person.fill", 25, ShellPalette::primary);
+            ring_ = makeGlass(kAvatar / 2);
+            ring_->contentView()->addSubview(icon_);
         }
         name_ = makeLabel(15, uiui::FontWeight::Semibold, ShellPalette::primary, uiui::TextAlignment::Center);
         name_->setText(name);
     }
     void assemble() {
-        addSubview(ring_);
+        face_ ? addSubview(face_) : addSubview(ring_);
         addSubview(name_);
     }
 
 protected:
     void layoutSubviews() override {
-        ring_->setFrame(snapped({(kWidth - kAvatar) / 2, 0, kAvatar, kAvatar}, *this));
-        icon_->setBox({0, 0, kAvatar, kAvatar});
-        if (face_) face_->setFrame({2, 2, kAvatar - 4, kAvatar - 4});
+        const auto circle = snapped({(kWidth - kAvatar) / 2, 0, kAvatar, kAvatar}, *this);
+        if (face_) {
+            face_->setFrame(circle);
+            const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
+            if (scale != std::exchange(drawnScale_, scale)) face_->setImage(roundPhoto(photo_, kAvatar, scale));
+        } else {
+            ring_->setFrame(circle);
+            icon_->setBox({0, 0, kAvatar, kAvatar});
+        }
         name_->setFrame(snapped({0, kAvatar + 8, kWidth, 20}, *this));
     }
 
 private:
-    std::shared_ptr<uiui::VisualEffectView> ring_ = makeGlass(kAvatar / 2);
-    std::shared_ptr<SymbolView> icon_;
+    // The photo is all of the circle. Without one it is glass, with a figure on it.
+    std::shared_ptr<const uiui::Image> photo_;
     std::shared_ptr<uiui::ImageView> face_;
+    double drawnScale_ = 0;
+    std::shared_ptr<uiui::VisualEffectView> ring_;
+    std::shared_ptr<SymbolView> icon_;
     std::shared_ptr<uiui::Label> name_;
 };
 
@@ -219,7 +227,16 @@ public:
             view->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
             addSubview(view);
         }
+        const auto hover = std::make_shared<HoverRecognizer>();
+        hover->addTarget(std::static_pointer_cast<LockScreenView>(shared_from_this()), &LockScreenView::pointerDidMove);
+        addGestureRecognizer(hover);
     }
+
+    void pointerDidMove(uiui::HoverGestureRecognizer &recognizer) {
+        if (recognizer.state() != uiui::GestureState::Began && recognizer.state() != uiui::GestureState::Changed) return;
+        if (const auto at = recognizer.locationInView(clock)) clock->setPointer(*at);
+    }
+
     // Everything the desktop does not have
     std::vector<std::shared_ptr<uiui::View>> overlays() const {
         return {clock, status, media, profile, lumenId, field, dismissPill, message, caption, power};
@@ -584,6 +601,7 @@ struct LockScreenController::Impl {
             const double out = std::max(std::abs(v.center().x / halfWidth - 1), std::abs(v.center().y / halfHeight - 1));
             return kWait + kSweep * (1 - std::min(out, 1.));
         };
+        view->clock->setMoving(true);
         for (const auto &v : view->overlays()) {
             // These two have a way in of their own, and begin it elsewhere
             if ((v == view->lumenId || v == view->dismissPill) && v->alpha() <= 0) continue;
@@ -596,7 +614,10 @@ struct LockScreenController::Impl {
                 v->setTransform(near);
             });
             uiui::View::animateSpring(kSettle, 0, pace * (kPush + (1 - kPush) * way) / rest, std::max(0., late - since), {},
-                                      [&] { v->setTransform(ipr::Transform3D::identity); });
+                                      [&] { v->setTransform(ipr::Transform3D::identity); },
+                                      v == view->clock ? [clock = std::weak_ptr(view->clock)](bool) {
+                                          if (const auto still = clock.lock()) still->setMoving(false);
+                                      } : uiui::ViewAnimation::Completion{});
         }
         for (const auto &[v, alpha] : std::exchange(veiled, {})) {
             const bool wall = v == view->wallpaper;

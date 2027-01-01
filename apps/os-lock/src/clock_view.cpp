@@ -1,270 +1,214 @@
 #include "clock_view.hpp"
 
-#include "Scene/ImageContent.h"
+#include "clock_shape.hpp"
 #include "view_helpers.hpp"
 
-#include <cairo-ft.h>
-#include <fontconfig/fontconfig.h>
+#include "Scene/BackdropLayer.h"
+#include "Scene/GradientLayer.h"
+#include "Scene/PortalLayer.h"
+#include "Scene/SDFElementLayer.h"
+#include "Scene/SDFLayer.h"
+#include "Source/Glass/GlassLayers/GlassLayers.h"
+#include "Source/Glass/GlassMaterialProvider/GlassMaterialProvider.h"
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
+#include <utility>
 
 namespace os_lock {
 namespace {
-
-constexpr double kPointSize = 112;
 constexpr double kDateHeight = 28;
-constexpr double kCorner = 2.5; // how much of either edge a corner loses
-constexpr double kOpacity = 0.80; // flat, and the silk is seen through it
+// The time is cut from a flat sheet of clear glass, like that of iOS 26, and not from the frosted glass of the panels.
+// The bend is the "lens" of LiquidGlassKit (github.com/DnV1eX/LiquidGlassKit, LiquidGlassFragment.metal), which has the maths
+// of liquid-glass-studio: Snell's law for glass 6 pt thick with an index of 1.1, 70.7 * tan(in - out) pt at the edge and nothing
+// from 6 pt on. Ours falls off like a circle, and with these numbers it is never more than 0.5 pt away from that past the first
+// half point.
+constexpr double kBend = 15, kBendDepth = 5.5;
+// The colours are those of the lock screen clock of AndroidLiquidGlass (github.com/Kyant0/AndroidLiquidGlass,
+// LockScreenContent.kt): a quarter of white over the picture, its colours 1.5 times as strong, blurred by 2 dp at their size. What
+// makes the picture darker there is left out: it is for a picture that is under a black veil already.
+constexpr double kWhite = 1, kBlack = 0.25, kSaturation = 0.75 * 1.5, kBlur = 0.45;
+// The digits are put together from circles, and a picture bent this hard shows every one of them
+constexpr double kSmooth = 1;
+// The shade it throws on the picture is that of the lens, closer to the glass as this lies flat on it
+constexpr double kShadowOpacity = 0.2, kShadowRadius = 3.5, kShadowOffset = 1;
+// How far around the digits their shape is worked out, in points: past the end of the shadow. A few single pixels show where
+// that ends, the fainter the farther out. In a movement nobody sees them, but the shape is worked out again for every frame, and
+// the sooner, the less its pieces reach into each other.
+constexpr double kReach = 20, kReachMoving = 8;
 
-template <typename T, void (*release)(T *)> struct Release {
-    void operator()(T *object) const { release(object); }
-};
-using Surface = std::unique_ptr<cairo_surface_t, Release<cairo_surface_t, cairo_surface_destroy>>;
-using Context = std::unique_ptr<cairo_t, Release<cairo_t, cairo_destroy>>;
-
-// Resolve Pretendard Bold via Fontconfig once per process instead of on every render/minute tick.
-cairo_font_face_t *clockFontFace() {
-    static struct CachedFace {
-        cairo_font_face_t *face = nullptr;
-        CachedFace() {
-            FcPattern *wanted = FcPatternCreate();
-            FcPatternAddString(wanted, FC_FAMILY, reinterpret_cast<const FcChar8 *>("Pretendard"));
-            FcPatternAddInteger(wanted, FC_WEIGHT, FC_WEIGHT_BOLD);
-            FcConfigSubstitute(nullptr, wanted, FcMatchPattern);
-            cairo_ft_font_options_substitute(nullptr, wanted);
-            FcDefaultSubstitute(wanted);
-            FcResult result;
-            if (FcPattern *found = FcFontMatch(nullptr, wanted, &result)) {
-                face = cairo_ft_font_face_create_for_pattern(found);
-                FcPatternDestroy(found);
-            }
-            FcPatternDestroy(wanted);
-        }
-        ~CachedFace() {
-            if (face) cairo_font_face_destroy(face);
-        }
-    } cached;
-    return cached.face;
+// A very faint line of light runs all the way round. The glass draws it itself, in points and in how far it goes to white, a
+// little inside of the edge so that this stays smooth.
+constexpr double kLineHeight = 0.9, kLineInset = 0.3, kLineWhite = 0.06;
+// The light falls on the edge from the pointer, like on all our glass, and half of it comes out on the other side. It takes a
+// drawing of the shape of its own as soon as that is not in its place, and comes
+// after the movement.
+constexpr double kRimFade = 0.2;
+ipr::SDFKeyFillHighlightEffect rimLight(double angle) {
+    ipr::SDFKeyFillHighlightEffect light;
+    light.keyColor = {1, 1, 1, 1}, light.fillColor = {1, 1, 1, 0.5f};
+    light.keyHeight = light.fillHeight = kLineHeight;
+    light.keyAngle = angle, light.fillAngle = angle + std::numbers::pi;
+    light.keySpread = light.fillSpread = 0.5 * std::numbers::pi;
+    light.keyAmount = 0.75, light.fillAmount = 0.6;
+    return light;
 }
 
-void selectFont(cairo_t *cr, double pixelSize) {
-    if (cairo_font_face_t *face = clockFontFace()) {
-        cairo_set_font_face(cr, face);
-    }
-    cairo_set_font_size(cr, pixelSize);
+// The rules of liquid-glass-engine (compositor/core.cpp, shaders.hpp), all in points from the middle of the digits, y down.
+// Without a pointer the light is far off the top left corner.
+constexpr ipr::Point kRestingLight{-1e4, -1e4};
+constexpr double kLightHeight = 48, kLightStep = 0.5, kLightReach = 96;
+constexpr double kLightTurn = 0.02; // and the angle a light turns by before it is drawn again
+constexpr double kFarLight = 0.6; // what is left of the line away from the pointer: here it is what makes the digits solid
+
+// pointerLight: near the box the light is where the pointer is, and far off it hardly moves any more
+ipr::Point lightFrom(ipr::Point at, ipr::Size box) {
+    constexpr double reach = 120, exact = reach / 2, ease = 200;
+    const double dx = at.x - std::clamp(at.x, -box.width / 2, box.width / 2), dy = at.y - std::clamp(at.y, -box.height / 2, box.height / 2);
+    const double distance = std::hypot(dx, dy);
+    const double kept = distance > exact ? (exact + (reach - exact) * (1 - std::exp((exact - distance) / ease))) / distance : 1;
+    return {at.x - dx * (1 - kept), at.y - dy * (1 - kept)};
 }
 
-cairo_text_extents_t extentsOf(cairo_t *cr, const char *text) {
-    cairo_text_extents_t extents;
-    cairo_text_extents(cr, text, &extents);
-    return extents;
+// towards: the side a phone would have to be tilted to. 0 is up, clockwise.
+double lightAngle(ipr::Point light, ipr::Size box) {
+    const double reach = std::max(box.width / 2, 80.0), x = light.x / reach - 0.22, y = light.y / reach - 0.22;
+    return std::hypot(x, y) > 1e-3 ? std::atan2(x, -y) : -0.25 * std::numbers::pi;
 }
 
-struct ClockMetrics {
-    double pixelSize = 0;
-    double cell = 0;
-    double colonCell = 0;
-    cairo_text_extents_t zero{};
-    cairo_text_extents_t colon{};
-};
-
-const ClockMetrics &metricsFor(double pixelSize) {
-    static ClockMetrics cached;
-    if (cached.pixelSize == pixelSize) return cached;
-
-    Surface probe(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1));
-    Context measure(cairo_create(probe.get()));
-    selectFont(measure.get(), pixelSize);
-    double cell = 0;
-    for (char digit = '0'; digit <= '9'; ++digit) {
-        const char text[] = {digit, 0};
-        cell = std::max(cell, extentsOf(measure.get(), text).x_advance);
-    }
-    cached.pixelSize = pixelSize;
-    cached.cell = cell * 0.95; // display sizes want tighter spacing
-    cached.zero = extentsOf(measure.get(), "0");
-    cached.colon = extentsOf(measure.get(), ":");
-    cached.colonCell = cached.colon.x_advance * 0.9;
-    return cached;
+// pointLight: how much of it reaches what is `d` away from it, when the nearest part of the digits is `nearest` away
+double litAt(double d, double nearest) {
+    const double rise = nearest + kLightHeight, near = rise * rise / (rise * rise + std::max(d * d - nearest * nearest, 0.0));
+    const double far = std::clamp((nearest - 8) / (kLightReach - 8), 0.0, 1.0);
+    return near * near * (1 - far * far * (3 - 2 * far));
 }
-
-using Path = std::unique_ptr<cairo_path_t, Release<cairo_path_t, cairo_path_destroy>>;
-struct Point {
-    double x = 0, y = 0;
-};
-Point operator-(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
-Point between(Point a, Point b, double t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}; }
-double length(Point a) { return std::hypot(a.x, a.y); }
-
-// A line is a curve as well: its handles are on it
-struct Curve {
-    Point a, b, c, d;
-};
-// What is left of it after its first `t`
-Curve after(const Curve &s, double t) {
-    const auto ab = between(s.a, s.b, t), bc = between(s.b, s.c, t), cd = between(s.c, s.d, t);
-    const auto abc = between(ab, bc, t), bcd = between(bc, cd, t);
-    return {between(abc, bcd, t), bcd, cd, s.d};
-}
-Curve reversed(const Curve &s) { return {s.d, s.c, s.b, s.a}; }
-
-// Takes the sharp corners off the current path, as the digits of a phone's lock screen have none
-void roundCorners(cairo_t *cr, double cut) {
-    const Path path(cairo_copy_path(cr));
-    cairo_new_path(cr);
-    std::vector<Curve> outline;
-    Point start, at;
-    const auto lineTo = [&](Point to) {
-        if (length(to - at) > 1e-3) outline.push_back({at, between(at, to, 1 / 3.), between(at, to, 2 / 3.), to});
-        at = to;
-    };
-    const auto finish = [&] {
-        lineTo(start);
-        const size_t count = outline.size();
-        std::vector<bool> sharp(count);
-        for (size_t i = 0; i < count; ++i) {
-            const auto &from = outline[(i + count - 1) % count];
-            const auto in = from.d - from.c, out = outline[i].b - outline[i].a;
-            sharp[i] = in.x * out.x + in.y * out.y < 0.9 * length(in) * length(out); // turns by more than 26 degrees
-        }
-        for (size_t i = 0; i < count; ++i) {
-            auto &piece = outline[i];
-            const Point corner = piece.a;
-            const double share = std::min(0.45, cut / std::max(1e-3, length(piece.d - piece.a)));
-            const bool next = sharp[(i + 1) % count];
-            if (sharp[i]) piece = after(piece, share);
-            if (next) piece = reversed(after(reversed(piece), sharp[i] ? share / (1 - share) : share));
-            if (i == 0) {
-                cairo_move_to(cr, piece.a.x, piece.a.y);
-            } else if (sharp[i]) {
-                Point end;
-                cairo_get_current_point(cr, &end.x, &end.y);
-                const auto near = between(end, corner, 0.6), far = between(piece.a, corner, 0.6);
-                cairo_curve_to(cr, near.x, near.y, far.x, far.y, piece.a.x, piece.a.y);
-            }
-            cairo_curve_to(cr, piece.b.x, piece.b.y, piece.c.x, piece.c.y, piece.d.x, piece.d.y);
-        }
-        if (count > 0 && sharp[0]) {
-            const auto near = between(outline.back().d, start, 0.6), far = between(outline[0].a, start, 0.6);
-            cairo_curve_to(cr, near.x, near.y, far.x, far.y, outline[0].a.x, outline[0].a.y);
-        }
-        cairo_close_path(cr);
-        outline.clear();
-    };
-    for (int i = 0; i < path->num_data; i += path->data[i].header.length) {
-        const auto *data = &path->data[i];
-        const auto point = [data](int index) { return Point{data[index].point.x, data[index].point.y}; };
-        switch (data->header.type) {
-        case CAIRO_PATH_MOVE_TO: start = at = point(1); break;
-        case CAIRO_PATH_LINE_TO: lineTo(point(1)); break;
-        case CAIRO_PATH_CURVE_TO:
-            outline.push_back({at, point(1), point(2), point(3)});
-            at = point(3);
-            break;
-        case CAIRO_PATH_CLOSE_PATH:
-            if (!outline.empty()) finish();
-            at = start;
-            break;
-        }
-    }
-}
-
-struct ClockLayout {
-    int width = 0, height = 0;
-    double margin = 0;
-};
-
-ClockLayout layoutFor(const std::string &time, const ClockMetrics &metrics, double scale) {
-    double width = 0;
-    for (const char c : time) width += c == ':' ? metrics.colonCell : metrics.cell;
-    const double margin = std::ceil(2 * scale);
-    return {
-        .width = int(std::ceil(width + 2 * margin)),
-        .height = int(std::ceil(metrics.zero.height + 2 * margin)),
-        .margin = margin,
-    };
-}
-
-void drawClock(uint8_t *data, int width, int height, int stride, const std::string &time,
-               const ClockMetrics &metrics, double margin, double size, double scale) {
-    Surface surface(cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, width, height, stride));
-    Context context(cairo_create(surface.get()));
-    cairo_t *cr = context.get();
-    selectFont(cr, size);
-
-    const double baseline = margin - metrics.zero.y_bearing;
-    double x = margin;
-    for (const char c : time) {
-        const char text[] = {c, 0};
-        const auto extents = extentsOf(cr, text);
-        const double cellWidth = c == ':' ? metrics.colonCell : metrics.cell;
-        // The colon's font position is for lower case: center it on the digits.
-        const double lift = c == ':' ? metrics.zero.y_bearing + metrics.zero.height / 2 -
-                                           (metrics.colon.y_bearing + metrics.colon.height / 2)
-                                     : 0;
-        cairo_move_to(cr, x + (cellWidth - extents.width) / 2 - extents.x_bearing, baseline + lift);
-        cairo_text_path(cr, text);
-        x += cellWidth;
-    }
-
-    roundCorners(cr, kCorner * scale);
-    cairo_set_source_rgba(cr, 1, 1, 1, kOpacity);
-    cairo_fill(cr);
-    cairo_surface_flush(surface.get());
-}
-
-// Rasterizes on demand straight into the renderer's upload buffer without retaining a duplicate CPU bitmap.
-class ClockSource final : public ipr::ImageSource {
-public:
-    ClockSource(std::string time, double pointSize, double scale)
-        : time_(std::move(time)), pointSize_(pointSize), scale_(scale) {
-        const auto &metrics = metricsFor(pointSize_ * scale_);
-        layout_ = layoutFor(time_, metrics, scale_);
-    }
-    ipr::Size pixelSize() const override { return {double(layout_.width), double(layout_.height)}; }
-    bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
-        if (contentSize != pixelSize() || width < size_t(layout_.width) || height < size_t(layout_.height)) return false;
-        pixels.assign(width * height * 4, 0);
-        const double size = pointSize_ * scale_;
-        const auto &metrics = metricsFor(size);
-        drawClock(pixels.data(), layout_.width, layout_.height, int(width * 4), time_, metrics, layout_.margin, size, scale_);
-        return true;
-    }
-
-private:
-    std::string time_;
-    double pointSize_, scale_;
-    ClockLayout layout_;
-};
-
 } // namespace
 
-ClockPicture renderClock(const std::string &time, double pointSize, double scale) {
-    const double size = pointSize * scale;
-    const auto &metrics = metricsFor(size);
-    const auto layout = layoutFor(time, metrics, scale);
-    ClockPicture picture;
-    picture.width = layout.width;
-    picture.height = layout.height;
-    picture.pixels.assign(size_t(picture.width) * size_t(picture.height) * 4, 0);
-    drawClock(picture.pixels.data(), picture.width, picture.height, picture.width * 4, time, metrics, layout.margin, size, scale);
-    return picture;
+namespace glass = uiui::detail::glass;
+
+// What uiui's GlassGroupView does, for the shape of the digits. That view works out its shape 100 pt around every
+// piece of it: with a few hundred of them the screen would be locked 0.1 s later.
+struct ClockView::Digits {
+    std::shared_ptr<ipr::SDFLayer> outline = std::make_shared<ipr::SDFLayer>(), rim = std::make_shared<ipr::SDFLayer>();
+    std::shared_ptr<ipr::PortalLayer> outlineAgain = std::make_shared<ipr::PortalLayer>();
+    std::shared_ptr<ipr::GradientLayer> nearLight = std::make_shared<ipr::GradientLayer>();
+    std::shared_ptr<ipr::Layer> pieces;
+    ipr::Size size;
+    ipr::Point light = kRestingLight;
+    glass::GlassLayers layers{outline, rim};
+
+    Digits(ipr::Layer &parent, ipr::Layer &above) {
+        outline->setCompositesInParent(false);
+        outline->setGaussianRadius(kSmooth);
+        rim->setGaussianRadius(kSmooth);
+        reach(kReach);
+        parent.addSublayer(outline);
+        rim->addSublayer(outlineAgain);
+        layers.highlightStage()->setFilters({}); // white light, not the picture made brighter
+        parent.addSublayer(layers.backdropStage());
+        above.addSublayer(layers.highlightStage());
+        nearLight->setType(ipr::GradientType::Radial);
+        nearLight->setNoiseScale(0);
+        above.setMask(nearLight);
+    }
+
+    void reach(double points) { outline->setEffect(ipr::SDFOutputEffect{.maximum = points}); }
+
+    // Only what can be seen is drawn again
+    void shine(ipr::Point from) {
+        const double turn = std::abs(std::remainder(lightAngle(from, size) - lightAngle(light, size), 2 * std::numbers::pi));
+        const bool near = std::min(distance(from), distance(light)) < kLightReach;
+        if (turn < kLightTurn && !(near && std::hypot(from.x - light.x, from.y - light.y) > kLightStep)) return;
+        light = from;
+        shine();
+    }
+
+    double distance(ipr::Point from) const {
+        return std::hypot(std::max(std::abs(from.x) - size.width / 2, 0.0), std::max(std::abs(from.y) - size.height / 2, 0.0));
+    }
+
+    void shine() {
+        rim->setEffect(rimLight(lightAngle(light, size)));
+        const double nearest = distance(light);
+        constexpr int parts = 12;
+        constexpr double reach = 240;
+        std::vector<ipr::Color> lit;
+        for (int i = 0; i <= parts; ++i) {
+            lit.push_back({1, 1, 1, float(kFarLight + (1 - kFarLight) * litAt(reach * i / parts, nearest))});
+        }
+        nearLight->setColors(std::move(lit));
+        const auto area = nearLight->bounds().size;
+        const ipr::Point middle{0.5 + light.x / area.width, 0.5 + light.y / area.height};
+        nearLight->setStartPoint(middle);
+        nearLight->setEndPoint({middle.x + reach / area.width, middle.y + reach / area.height});
+    }
+
+    void draw(const ClockShape &shape, double scale) {
+        size = {shape.width, shape.height};
+        glass::ResolvedGlass material;
+        material.innerRefractionAmount = -kBend;
+        material.innerRefractionHeight = kBendDepth;
+        material.backdropScale = {glass::GlassBackdropScale::Kind::Fixed, 1}; // sharp
+        material.blurRadius = kBlur;
+        material.blurOpacity0 = material.blurOpacity1 = material.blurOpacity2 = material.blurOpacity3 = 1;
+        material.faceWhite = kWhite;
+        material.faceBlack = kBlack;
+        material.faceSaturation = kSaturation;
+        material.faceOpacity = 1;
+        material.shadowColor = {0, 0, 0, 1};
+        material.shadowOpacity = kShadowOpacity;
+        material.shadowRadius = kShadowRadius;
+        material.shadowOffset = kShadowOffset;
+        material.lightingAmount = 0.01; // from every side; with none at all there is no line
+        material.lightingSpread = std::numbers::pi;
+        material.lightingHeight = kLineHeight;
+        material.lightingOffset = kLineInset;
+        material.lightingColorBias = kLineWhite;
+        layers.apply(material);
+        layers.setDisplayScale(scale);
+
+        const ipr::Rect extent{-kReach, -kReach, shape.width + 2 * kReach, shape.height + 2 * kReach}, inside{0, 0, extent.size.width, extent.size.height};
+        const auto place = [](ipr::Layer &layer, ipr::Rect area) {
+            layer.setBounds(area);
+            layer.setPosition({area.origin.x + area.size.width / 2, area.origin.y + area.size.height / 2});
+        };
+        outline->setFrame(extent);
+        rim->setFrame(extent);
+        outlineAgain->setFrame(inside);
+        place(*layers.highlightStage(), extent);
+        nearLight->setFrame(extent);
+        shine();
+        place(*layers.backdropStage(), {0, 0, shape.width, shape.height});
+        static_cast<ipr::BackdropLayer &>(*layers.backdropStage()).setMarginWidth(glass::sdfBackdropMargin(material));
+
+        const auto before = std::exchange(pieces, std::make_shared<ipr::Layer>());
+        pieces->setFrame(inside);
+        for (const auto &piece : inRounds(shape.pieces, 2 * kReachMoving)) {
+            const auto element = std::make_shared<ipr::SDFElementLayer>();
+            element->setFrame({piece.x + kReach, piece.y + kReach, piece.width, piece.height});
+            element->setCornerRadius(piece.radius());
+            element->setCornerCurve(ipr::CornerCurve::Circular);
+            pieces->addSublayer(element);
+        }
+        if (before) before->removeFromSuperlayer();
+        outline->addSublayer(pieces);
+        outlineAgain->setSourceLayer(pieces);
+    }
+};
+
+ClockView::ClockView() : glass_(std::make_shared<uiui::View>()), rim_(std::make_shared<uiui::View>()) {
+    setUserInteractionEnabled(false);
+    date_ = makeLabel(20, uiui::FontWeight::Semibold, ShellPalette::secondary, uiui::TextAlignment::Center);
 }
 
-ClockView::ClockView() {
-    setUserInteractionEnabled(false);
-    date_ = makeLabel(
-        20, uiui::FontWeight::Semibold,
-        ShellPalette::secondary,
-        uiui::TextAlignment::Center
-    );
-    digits_->setContentGravity(ipr::ContentGravity::Center);
-}
+ClockView::~ClockView() = default;
 
 void ClockView::assemble() {
     addSubview(date_);
-    addSubview(digits_);
+    addSubview(glass_);
+    addSubview(rim_);
+    digits_ = std::make_unique<Digits>(*glass_->layer(), *rim_->layer());
 }
 
 void ClockView::setTime(const std::string &date, const std::string &time) {
@@ -274,23 +218,42 @@ void ClockView::setTime(const std::string &date, const std::string &time) {
     setNeedsLayout();
 }
 
+void ClockView::setPointer(ipr::Point at) {
+    pointer_ = at;
+    if (!moving_) follow();
+}
+
+void ClockView::follow() {
+    if (!pointer_ || !drawnScale_) return;
+    const auto middle = glass_->center();
+    performWithoutAnimation([&] { digits_->shine(lightFrom({pointer_->x - middle.x, pointer_->y - middle.y}, glass_->bounds().size)); });
+}
+
+void ClockView::setMoving(bool moving) {
+    moving_ = moving;
+    digits_->reach(moving ? kReachMoving : kReach);
+    if (moving) {
+        performWithoutAnimation([this] { rim_->setAlpha(0); });
+    } else {
+        follow();
+        animate(kRimFade, 0, uiui::AnimationOptions(uiui::AnimationCurve::EaseOut), [this] { rim_->setAlpha(1); });
+    }
+}
+
 void ClockView::layoutSubviews() {
+    View::layoutSubviews();
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-    const double width = bounds().size.width;
-    date_->setFrame(snapped({0, 0, width, kDateHeight}, *this));
+    date_->setFrame(snapped({0, 0, bounds().size.width, kDateHeight}, *this));
     addSoftShadow(*date_, 6, 1, 0.30f);
-    addSoftShadow(*digits_, 16, 5, 0.12f);
-    if (time_ != drawnTime_ || scale != drawnScale_) {
-        drawnTime_ = time_;
-        drawnScale_ = scale;
-        digits_->setImage(uiui::Image::fromSource(
-            std::make_shared<ClockSource>(time_, kPointSize, scale), scale
-        ));
-    }
-    if (const auto &image = digits_->image()) {
-        const auto size = image->size();
-        digits_->setFrame(snapped({(width - size.width) / 2, kDateHeight + 14, size.width, size.height}, *this));
-    }
+    const auto shape = clockShape(time_);
+    const auto area = snapped({(bounds().size.width - shape.width) / 2, kDateHeight + 14, shape.width, shape.height}, *this);
+    glass_->setFrame(area);
+    rim_->setFrame(area);
+    if (time_ == drawnTime_ && scale == drawnScale_) return;
+    drawnTime_ = time_;
+    drawnScale_ = scale;
+    digits_->draw(shape, scale);
+    if (!moving_) follow();
 }
 
 void ClockView::traitCollectionDidChange(const uiui::TraitCollection &previous) {

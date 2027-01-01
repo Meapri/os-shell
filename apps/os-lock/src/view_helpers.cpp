@@ -1,14 +1,40 @@
 #include "view_helpers.hpp"
 
+#include "Scene/ImageContent.h"
+#include "os_shell/core/cover_image.hpp"
+#include "os_shell/ink.hpp"
+#include "UiUi/VisualEffects/GlassEffect.h"
+
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace os_lock {
 namespace {
 
-// Without it UiUi only tells of the pointer where it draws it itself
-class HoverRecognizer final : public uiui::HoverGestureRecognizer {
+class RoundPhoto final : public ipr::ImageSource {
 public:
-    bool wantsHoverEventsWhilePointerIsLocked() const override { return true; }
+    RoundPhoto(std::shared_ptr<const uiui::Image> photo, int side) : photo_(std::move(photo)), side_(side) {}
+    ipr::Size pixelSize() const override { return {double(side_), double(side_)}; }
+    bool rasterize(size_t width, size_t height, ipr::Size contentSize, std::vector<uint8_t> &pixels) const override {
+        if (contentSize != pixelSize() || width < size_t(side_) || height < size_t(side_)) return false;
+        pixels.assign(width * height * 4, 0);
+        if (!os_shell::core::renderCover(*photo_->source(), pixels, side_, side_, int(width * 4))) return false;
+        const double radius = side_ / 2.0;
+        for (int y = 0; y < side_; ++y) {
+            uint8_t *at = pixels.data() + size_t(y) * width * 4;
+            for (int x = 0; x < side_; ++x) {
+                // How much of the pixel is inside
+                const double inside = std::clamp(radius - std::hypot(x + .5 - radius, y + .5 - radius) + .5, 0.0, 1.0);
+                for (int c = 0; c < 4; ++c, ++at) *at = uint8_t(*at * inside + .5);
+            }
+        }
+        return true;
+    }
+
+private:
+    std::shared_ptr<const uiui::Image> photo_;
+    int side_;
 };
 
 } // namespace
@@ -21,6 +47,7 @@ std::shared_ptr<uiui::Label> makeLabel(
     label->setTextColor(std::move(color));
     label->setTextAlignment(alignment);
     label->setUserInteractionEnabled(false);
+    addInkShadow(*label);
     return label;
 }
 
@@ -95,6 +122,7 @@ SymbolView::SymbolView(std::string name, double pointSize, uiui::Color color, ui
 void SymbolView::assemble() {
     setUserInteractionEnabled(false);
     setTintColor(color_);
+    addInkShadow(*this);
     resolve();
 }
 
@@ -132,12 +160,22 @@ void SymbolView::traitCollectionDidChange(const uiui::TraitCollection &previous)
     if (traitCollection().displayScale != scale_) resolve();
 }
 
+void useShellGlass() { uiui::GlassEffect::setRegularMaterial(uiui::RegularGlassMaterial::Compositor); }
+
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius) {
-    auto glass = std::make_shared<uiui::VisualEffectView>(
-        uiui::GlassEffect::effectWithStyle(uiui::GlassEffectStyle::Clear)
-    );
+    useShellGlass();
+    // As lumen-glass draws it below white ink, whatever the theme: everything here is white
+    auto glass = std::make_shared<uiui::VisualEffectView>(uiui::GlassEffect::effectWithStyle(uiui::GlassEffectStyle::Regular));
+    glass->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
     glass->setContinuousCornerRadius(radius);
     return glass;
+}
+
+void addInkShadow(uiui::View &view) { addSoftShadow(view, os_shell::kInkShadowRadius, os_shell::kInkShadowOffset, os_shell::kInkShadowOpacity); }
+
+std::shared_ptr<const uiui::Image> roundPhoto(std::shared_ptr<const uiui::Image> photo, double diameter, double displayScale) {
+    const int side = std::max(1, int(std::lround(diameter * displayScale)));
+    return uiui::Image::fromSource(std::make_shared<RoundPhoto>(std::move(photo), side), displayScale);
 }
 
 void addSoftShadow(uiui::View &view, double radius, double offset, float opacity) {

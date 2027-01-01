@@ -3,10 +3,12 @@
 //
 // In session-lock mode, only the right password opens it. Whatever else ends this process, the compositor
 // keeps the session locked.
+#include "clock_shape.hpp"
 #include "greetd_auth.hpp"
 #include "held_output.hpp"
 #include "lock_screen_controller.hpp"
 #include "lumen_id_client.hpp"
+#include "minute_clock.hpp"
 #include "silk_wallpaper_view.hpp"
 #include "stats_console.hpp"
 
@@ -15,6 +17,7 @@
 #include "UiUiLinux/UiUiLinuxHost.h"
 #include "UiUiLinux/WaylandApp.h"
 #include "os_services/paths.hpp"
+#include "os_shell/core/wallpaper_panel.hpp"
 
 #include <fcntl.h>
 #include <malloc.h>
@@ -285,7 +288,7 @@ public:
         app_.setOutputsChangedHandler({});
     }
 
-    // Pre-builds the initial lock screen controller(s) and starts background silk rendering while Vulkan initializes.
+    // Pre-builds the initial lock screen controller(s) and starts painting the wallpaper in the background while Vulkan initializes.
     void prepare() {
         makesWay_ = !arguments_.greeter && !arguments_.beforeSleep && isSessionOpen();
         if (!arguments_.greeter) shades_ = wallpaperShades();
@@ -509,6 +512,7 @@ private:
     SilkShade shadeOn(const std::string &output) const {
         SilkShade shade;
         if (const auto found = shades_.find(output); found != shades_.end()) (initialLight_ ? shade.onLight : shade.onDark) = found->second;
+        if (ownPicture_) shade.onLight = shade.onDark = shade.of(initialLight_ || !shades_.contains(output)); // the same in the light and the dark
         return shade;
     }
 
@@ -721,6 +725,7 @@ private:
     double closing_ = 0, moving_ = 0;
     uint64_t drawn_ = 0; // frames of the first cover
     std::map<std::string, std::shared_ptr<SilkPrefetch>> prefetched_; // for the covers
+    const bool ownPicture_ = !os_shell::core::wallpaperFile().empty();
     std::map<std::string, float> shades_; // by monitor, for the light or dark it starts in
     wayland::Timer stageTimer_{app_.loop(), [this] { advance(); }};
     bool authenticated_ = false, opened_ = false, servicesStarted_ = false, scanning_ = false, primaryBiometricAssigned_ = false;
@@ -753,6 +758,12 @@ int main(int argc, char **argv) {
 
     // Create the Vulkan device concurrently with Wayland connection, silk pre-rendering, and controller setup.
     auto deviceFuture = std::async(std::launch::async, [] { return wayland::IprVulkanSurfaceBackend::createDevice(); });
+
+    // Reading a picture of one's own takes as long. The painters wait for this one, and read none themselves.
+    auto wallpaperFuture = std::async(std::launch::async, os_shell::core::loadWallpaper);
+
+    // So does tracing the digits. The clock waits for it.
+    const auto clockFuture = std::async(std::launch::async, [] { clockShape(clockText(localTime(std::time(nullptr)))); });
 
     std::string error;
     const auto app = wayland::WaylandApp::connect(&error);
@@ -798,6 +809,8 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+
+    wallpaperFuture.get(); // painted by now: 9 MB less
 
     std::unique_ptr<wayland::EventLoop::Watch> console;
     if (arguments.stats) {
