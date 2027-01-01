@@ -18,6 +18,7 @@ using namespace uiui;
 
 constexpr double kPetal = kRingItem, kHub = 2 * kRingHub, kDiameter = 2 * kRingRadius;
 constexpr double kStep = 2 * std::numbers::pi / kRingSectors;
+constexpr double kStill = 1.5; // as far as a pointer may be off that did not move
 const ipr::Rect kDisc{0, 0, kDiameter, kDiameter};
 
 ipr::Point bearing(double sector, double radius) {
@@ -162,8 +163,16 @@ struct SpatialRingPanel::Impl {
         overlay.setKeyHandler([this](const auto &key) { return handle(key); });
         const auto root = overlay.root();
         root->onPointerMove = [this](PointD point) {
-            // It opens around the pointer, which rests in the middle until the hand moves
-            if (overlay.isOpen() && std::exchange(pointer, point) != point) {
+            // It opens around the pointer, or beside it at the edge of the screen. Nothing is chosen until the hand moves:
+            // the compositor tells the place once more, and in fractions.
+            if (!overlay.isOpen() || !ring) {
+                return;
+            }
+            if (!moved && !resting) {
+                resting = point;
+            }
+            moved = moved || std::hypot(point.x - resting->x, point.y - resting->y) >= kStill;
+            if (moved) {
                 ring->select(ringSector(point.x - origin.x, point.y - origin.y));
             }
         };
@@ -211,7 +220,8 @@ struct SpatialRingPanel::Impl {
         }
         clear();
         at = point;
-        pointer = point.value_or(PointD{-1, -1});
+        resting = point;
+        moved = false;
         auto *hypr = context.services.hypr;
         const auto *window = hypr ? hypr->activeWindow() : nullptr;
         address = window ? window->address : "";
@@ -228,7 +238,10 @@ struct SpatialRingPanel::Impl {
             });
         }
         overlay.root()->setAlpha(0);
+        // What was chosen last still happens, but for the agent: its panel would come up below the ring
+        reopening = true;
         overlay.open(output.name, .16, [this] { overlay.root()->setAlpha(1); });
+        reopening = false;
         notify(true);
     }
 
@@ -246,7 +259,7 @@ struct SpatialRingPanel::Impl {
         // Nothing about focus after unmapping should change the target of this command.
         close([this, action, target = address] {
             if (action == RingAction::AskAgent) {
-                if (context.actions.openQuickAgent) {
+                if (context.actions.openQuickAgent && !reopening) {
                     context.actions.openQuickAgent({});
                 }
                 return;
@@ -313,10 +326,10 @@ struct SpatialRingPanel::Impl {
     ui::Overlay overlay;
     ui::Connections listeners;
     std::shared_ptr<Ring> ring;
-    PointD origin, pointer;
-    std::optional<PointD> at;
+    PointD origin;
+    std::optional<PointD> at, resting; // where it was asked for, and where the pointer is until the hand moves
     std::string address;
-    bool announced = false;
+    bool announced = false, moved = false, reopening = false;
 };
 
 SpatialRingPanel::SpatialRingPanel(ShellContext &context) : impl_(std::make_unique<Impl>(*this, context)) {}

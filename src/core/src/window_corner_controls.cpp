@@ -447,6 +447,7 @@ void WindowCornerControlsPanel::expand() {
     expanded_ = true;
     openedFor_ = target_;
     grip_->setHidden(true);
+    popover_->setHidden(true); // it may still be fading from the last time
     pill_->setHidden(false);
     View::performWithoutAnimation([&] { pill_->setAlpha(0); });
     View::animate(.14, 0, fade(), [&] { pill_->setAlpha(1); });

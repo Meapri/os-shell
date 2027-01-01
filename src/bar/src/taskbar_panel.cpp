@@ -4,10 +4,15 @@
 #include "menu_popup.hpp"
 
 #include <malloc.h>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
 
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <set>
@@ -31,11 +36,13 @@ using Box = std::shared_ptr<View>;
 static_assert(kBarHeight == kRailWidth); // one measure for whatever is round
 constexpr size_t kPins = 8;
 constexpr double kPill = kBarHeight - 2 * kInset, kCell = kPill + 4, kNarrowest = 30; // what is chosen, and its share of the bar
+constexpr const char *kOverflow = "tray"; // the owner of the menu with the icons that have no room
 constexpr double kIcon = 24, kFullBleed = .88, kTrayIcon = 16;
 constexpr double kRaise = 2, kDot = 10 / 3.; // an app makes way for the dot below it
 constexpr double kAppRadius = 11;      // of the pill under an app, whose picture has corners of its own
 constexpr double kTipHeight = 28, kTipPad = 12, kTipWidth = 300;
 constexpr double kSlideIn = .23, kSlideOut = .18;
+constexpr auto kMenuPatience = 4s; // for the menu of an app: one that comes later takes the keyboard out of the blue
 constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
 constexpr double kLockScale = .77, kLockSink = .24, kLockWait = .02, kLockFade = .115;
@@ -52,9 +59,38 @@ std::tm localNow(long *nanoseconds = nullptr) {
     return local;
 }
 
-bool samePicture(const os_services::ImagePtr &a, const os_services::ImagePtr &b) {
-    return a == b || (a && b && a->width == b->width && a->height == b->height && a->pixels == b->pixels);
-}
+// Tells when the time of day jumps: somebody set the clock, or the machine slept, and the bar's timer with it. It costs
+// nothing until then.
+class ClockJump final {
+    public:
+    ClockJump(wayland::EventLoop &loop, std::function<void()> handler) : handler_(std::move(handler)) {
+        fd_ = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+        if (fd_ < 0) return;
+        arm();
+        watch_ = loop.watch(fd_, EPOLLIN, [this](uint32_t) {
+            uint64_t expirations = 0;
+            if (read(fd_, &expirations, sizeof(expirations)) < 0 && errno != ECANCELED) return;
+            arm();
+            handler_();
+        });
+    }
+    ~ClockJump() {
+        watch_.reset();
+        if (fd_ >= 0) close(fd_);
+    }
+    ClockJump(const ClockJump &) = delete;
+    ClockJump &operator=(const ClockJump &) = delete;
+
+    private:
+    void arm() const {
+        itimerspec never{};
+        never.it_value.tv_sec = std::numeric_limits<time_t>::max();
+        timerfd_settime(fd_, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &never, nullptr);
+    }
+    int fd_ = -1;
+    std::function<void()> handler_;
+    std::unique_ptr<wayland::EventLoop::Watch> watch_;
+};
 
 // What the pointer carries from thing to thing on one piece of glass: a wash of ink, dimmer than the pill of what is chosen.
 class Wash final {
@@ -199,7 +235,8 @@ struct TaskbarPanel::Impl {
     Impl(ShellContext &shell, std::string wantedOutput)
         : context(shell), output(std::move(wantedOutput)), later(shell.app.loop()), menu(shell),
           clockTimer(shell.app.loop(), [this] { refreshClock(); }), graceTimer(shell.app.loop(), [this] { evaluate(); }),
-          hideTimer(shell.app.loop(), [this] { finishHide(); }), tipTimer(shell.app.loop(), [this] { updateTip(); }) {
+          hideTimer(shell.app.loop(), [this] { finishHide(); }), tipTimer(shell.app.loop(), [this] { updateTip(); }),
+          menuTimer(shell.app.loop(), [this] { forgetMenu(); }), clockJump(shell.app.loop(), [this] { if (shown) refreshClock(); }) {
         const auto info = outputInfo();
         output = info.name;
         outputSize = ui::sizeOf(info);
@@ -213,6 +250,7 @@ struct TaskbarPanel::Impl {
         host->setClosedHandler([this] { later.run([this] { outputLost(); }); });
         applyGeometry();
         connect();
+        orphaned = !hasScreen();
         sync();
         evaluate();
     }
@@ -237,8 +275,7 @@ struct TaskbarPanel::Impl {
     bool hasBattery = false, lowBattery = false;
     int agents = -1;
     std::vector<App> apps;
-    std::vector<AppRef> cachedPins;
-    bool pinsDirty = true;
+    PinnedApps pins;
     std::vector<Tray> tray;
     std::vector<std::string> trayHidden;
     std::vector<AppGroup> lastAppGroups;
@@ -268,8 +305,12 @@ struct TaskbarPanel::Impl {
     std::set<PanelId> openPanels;
     std::unique_ptr<LinuxHost> host, sensor;
     MenuPopup menu;
-    std::string wantedMenu;
-    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer;
+    std::string wantedMenu; // of a tray icon, while its app is asked for it
+    std::string trayMenu;   // whose menu was the last to open, if it was an icon's
+    MenuRefresh menuRefresh;
+    uint64_t menuTurn = 0;
+    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer, menuTimer, refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
+    ClockJump clockJump;
     ui::Connections connections;
 
     std::array<Strip *, 6> strips() { return {&navigation, &windows, &launch, &tasks, &assistant, &system}; }
@@ -428,7 +469,7 @@ struct TaskbarPanel::Impl {
         if (s.apps) {
             const auto reload = [this] {
                 icons.clear();
-                pinsDirty = true;
+                pins.forget();
                 syncSoon(DirtyApps | DirtyTray);
             };
             connections.add(s.apps->changed, reload);
@@ -437,13 +478,8 @@ struct TaskbarPanel::Impl {
         if (s.tray) {
             connections.add(s.tray->changed, [this] { syncSoon(DirtyTray); });
             connections.add(s.tray->menuChanged, [this](const std::string &key) {
-                if (menu.isOpen() && menu.owner() == key) {
-                    context.services.tray->fetchMenu(key, later.guard([this, key](bool ok, const MenuItem &tree) {
-                        if (ok && menu.owner() == key) {
-                            menu.update(tree);
-                        }
-                    }));
-                }
+                if (!menu.isOpen() || menu.owner() != key) return;
+                if (const auto wait = menuRefresh.changed(MenuRefresh::Clock::now())) refreshTimer.start(*wait);
             });
         }
         if (s.agent) {
@@ -600,19 +636,35 @@ struct TaskbarPanel::Impl {
         sync();
     }
 
-    bool orphaned = false;
+    bool orphaned = false; // there is no screen to be on
+    bool hasScreen(std::optional<std::string_view> name = {}) const {
+        return std::ranges::any_of(context.app.outputs(), [&](const auto &each) { return ui::isKnown(each) && (!name || each.name == *name); });
+    }
     void syncOutputs() {
-        if (orphaned) later.run([this] { if (orphaned) outputLost(); });
+        // The surfaces may have been closed while the list still had their screen: then they came back on one that was gone
+        later.run([this] { if (orphaned || !hasScreen(output)) outputLost(); });
     }
 
     void outputLost() {
+        if (down) return;
         shown = false;
         dirtyMask |= DirtyAll;
         lastInputRect.reset();
-        const auto outputs = context.app.outputs();
-        orphaned = std::ranges::none_of(outputs, ui::isKnown);
+        hideTip();
+        if (menu.isOpen()) menu.closeNow();
+        orphaned = !hasScreen();
         if (orphaned) {
-            return; // syncOutputs() goes on once there is a screen again, which may be another one
+            hideTimer.stop();
+            clockTimer.stop();
+            // Their roles belong to the screen that went. Another name makes them anew when syncOutputs() finds one.
+            for (auto *each : {host.get(), sensor.get()}) {
+                if (!each) continue;
+                each->hide();
+                auto config = each->surface().layerConfig();
+                config.output.clear();
+                each->surface().setLayerConfig(std::move(config));
+            }
+            return;
         }
         const auto info = outputInfo();
         output = info.name;
@@ -646,7 +698,7 @@ struct TaskbarPanel::Impl {
     }
 
     void evaluate() {
-        if (down) {
+        if (down || orphaned) {
             return;
         }
         const auto *hypr = context.services.hypr;
@@ -672,6 +724,12 @@ struct TaskbarPanel::Impl {
     void reveal() {
         shown = true;
         hideTimer.stop();
+        if (std::exchange(gatheredIn, false)) { // for the lock screen, and nobody took it back
+            View::performWithoutAnimation([this] {
+                stage->setTransform(ipr::Transform3D::identity);
+                for (const auto &arrival : arrivals()) arrival.view->setAlpha(1);
+            });
+        }
         if (dirtyMask != DirtyNone) {
             sync();
         }
@@ -709,7 +767,7 @@ struct TaskbarPanel::Impl {
     }
 
     void updateSensor() {
-        const bool wanted = enabled && !down && !shown;
+        const bool wanted = enabled && !down && !orphaned && !shown;
         if (wanted) {
             auto &s = ensureSensor();
             if (!s.isShown()) {
@@ -749,7 +807,8 @@ struct TaskbarPanel::Impl {
             refreshAgent();
         }
         if (changes & DirtyHypr) syncSpaces();
-        if (changes & (DirtyApps | DirtyHypr)) layout |= syncApps(changes & DirtyApps);
+        // Panels: the Start menu may have changed the pins
+        if (changes & (DirtyApps | DirtyHypr | DirtyPanels)) layout |= syncApps(changes & DirtyApps);
         if (changes & DirtyTray) layout |= syncTray();
         if (changes & (DirtyLayout | DirtyStatus)) layout |= refreshStatus();
         if (layout) layoutAll();
@@ -869,20 +928,15 @@ struct TaskbarPanel::Impl {
     bool syncApps(bool reload) {
         auto *service = context.services.apps;
         const auto *hypr = context.services.hypr;
-        if (reload || pinsDirty) {
-            cachedPins.clear();
-            if (service) {
-                for (const auto *app : service->pinned(kPins)) cachedPins.push_back({app->id, app->name});
-            }
-            pinsDirty = false;
-        }
+        static const std::vector<AppRef> noPins;
         static const std::vector<HyprWindow> noWindows;
         const auto *active = hypr ? hypr->activeWindow() : nullptr;
-        auto groups = groupApps(cachedPins, hypr ? hypr->windows() : noWindows, active ? active->address : "",
+        auto groups = groupApps(service ? pins.read(*service, kPins) : noPins, hypr ? hypr->windows() : noWindows, active ? active->address : "",
             [service](std::string_view name) -> std::optional<AppRef> {
                 const auto *app = service ? service->forWindowClass(name) : nullptr;
                 return app ? std::optional<AppRef>({app->id, app->name}) : std::nullopt;
             });
+        keepOrder(groups, lastAppGroups);
         if (!reload && groups == lastAppGroups) return false;
         const bool changed = !std::ranges::equal(groups, apps, {}, &AppGroup::key, [](const App &app) { return app.group.key; });
         std::vector<App> next;
@@ -1002,6 +1056,8 @@ struct TaskbarPanel::Impl {
             }
         }
         tray = std::move(next);
+        // remove() closed the menu of an icon on the bar. One in the overflow takes its menu along as well.
+        if (menu.isOpen() && (trayMenu.empty() ? menu.owner() == kOverflow && trayHidden.empty() : !service->item(trayMenu))) menu.close();
         return changed;
     }
 
@@ -1234,9 +1290,28 @@ struct TaskbarPanel::Impl {
         }
     }
 
+    // Nobody waits for the menu of a tray icon any more, and nothing keeps the bar for it
+    void forgetMenu() {
+        menuTimer.stop();
+        if (std::exchange(wantedMenu, {}).empty()) return;
+        later.run([this] { evaluate(); });
+    }
+
+    void refetchMenu() {
+        auto *service = context.services.tray;
+        if (!menu.isOpen() || trayMenu.empty() || !service) return;
+        service->fetchMenu(trayMenu, later.guard([this, turn = menuTurn](bool ok, const MenuItem &tree) {
+            if (turn == menuTurn) menuRefresh.answered(MenuRefresh::Clock::now(), ok && menu.update(tree));
+        }));
+    }
+
     void openMenu(const Key &anchor, MenuPopup::Request request) {
         hideTip();
-        wantedMenu.clear();
+        forgetMenu();
+        trayMenu.clear();
+        refreshTimer.stop();
+        menuRefresh = {};
+        ++menuTurn;
         request.edge = geometry.edge;
         request.output = output;
         request.anchor = anchorOf(anchor);
@@ -1252,12 +1327,17 @@ struct TaskbarPanel::Impl {
         choose();
     }
 
-    std::vector<std::string> pinIds() const {
-        std::vector<std::string> ids;
-        if (auto *service = context.services.apps) {
-            for (const auto *entry : service->pinned(kPins)) ids.push_back(entry->id);
+    void setPinned(const std::string &app, bool pinned) {
+        auto &service = *context.services.apps;
+        std::vector<std::string> shownPins, all;
+        for (const auto *entry : service.pinned(kPins)) shownPins.push_back(entry->id);
+        for (const auto &pin : service.pinnedIds()) { // one may be the class of a window
+            const auto *entry = service.byId(pin);
+            if (!entry || entry->noDisplay) entry = service.forWindowClass(pin);
+            all.push_back(entry ? entry->id : pin);
         }
-        return ids;
+        service.setPinnedIds(changePins(std::move(shownPins), all, app, pinned, kPins));
+        syncSoon(DirtyApps);
     }
 
     void openAppMenu(const App &app) {
@@ -1298,7 +1378,9 @@ struct TaskbarPanel::Impl {
         divide(rootMenu);
         if (entry) add(group.pinned ? Unpin : Pin, group.pinned ? "하단바에서 빼기" : "하단바에 고정", "pin");
         if (group.running()) {
-            add(Park, "버블로 보관", "archivebox");
+            // The primary window is a parked one only when all of them are
+            const auto *primary = context.services.hypr ? context.services.hypr->window(group.primaryWindow) : nullptr;
+            if (!primary || !primary->parked()) add(Park, "버블로 보관", "archivebox");
             add(Close, "종료", "xmark");
         }
         request.onPick = [this, group, actions](int id) {
@@ -1314,15 +1396,7 @@ struct TaskbarPanel::Impl {
             } else if (id == Show) {
                 act(context.actions.openOverview, true);
             } else if ((id == Pin || id == Unpin) && entry) {
-                auto ids = pinIds();
-                std::erase(ids, group.appId);
-                if (id == Pin) {
-                    if (ids.size() >= kPins) ids.pop_back();
-                    ids.push_back(group.appId);
-                }
-                apps->setPinnedIds(ids);
-                pinsDirty = true;
-                syncSoon(DirtyApps);
+                setPinned(group.appId, id == Pin);
             } else if (id == Park && hypr) {
                 hypr->parkToBubble(group.focused() ? group.focusedWindow : group.primaryWindow);
             } else if (id == Close && hypr) {
@@ -1360,13 +1434,13 @@ struct TaskbarPanel::Impl {
             return;
         }
         wantedMenu = key;
+        menuTimer.start(kMenuPatience);
         hideTip();
         service->fetchMenu(key, later.guard([this, key](bool ok, const MenuItem &tree) {
             later.run([this, ok, key, tree] {
                 if (wantedMenu != key || down) return;
-                wantedMenu.clear();
+                forgetMenu();
                 if (ok && shown && context.services.tray->item(key)) showTrayMenu(key, tree);
-                else evaluate();
             });
         }));
     }
@@ -1387,6 +1461,7 @@ struct TaskbarPanel::Impl {
         };
         request.onClosed = [service, key] { service->menuClosed(key); };
         openMenu(trayAnchor(key), std::move(request));
+        trayMenu = key;
         service->menuOpened(key);
     }
 
@@ -1394,7 +1469,7 @@ struct TaskbarPanel::Impl {
         auto *service = context.services.tray;
         if (!service) return;
         MenuPopup::Request request;
-        request.owner = "tray";
+        request.owner = kOverflow;
         const auto keys = trayHidden;
         for (size_t i = 0; i < keys.size(); ++i) {
             const auto *item = service->item(keys[i]);
@@ -1434,6 +1509,8 @@ struct TaskbarPanel::Impl {
         return all;
     }
 
+    bool gatheredIn = false; // in the middle of the screen, or on the way there
+
     // Smaller, and as far towards the middle of the screen as the surface has room for
     ipr::Transform3D gathered(double scale) const {
         auto low = ipr::Transform3D::scale(scale, scale);
@@ -1453,9 +1530,10 @@ struct TaskbarPanel::Impl {
     }
 
     void prepareUnlockReveal() {
-        if (down || !enabled) {
+        if (down || !enabled || orphaned) {
             return;
         }
+        gatheredIn = true;
         stayForUnlock();
         hideTip();
         hideTimer.stop();
@@ -1484,6 +1562,7 @@ struct TaskbarPanel::Impl {
             return;
         }
         stayForUnlock();
+        gatheredIn = false;
         // Behind the open windows, which the compositor brings out on the same curve (reveal.hpp of liquid-glass-engine):
         // soon at speed and then slower all the way, without a bounce.
         View::animateSpring(kUnlockGrow, 0, kUnlockPush * 2 * std::numbers::pi / kUnlockGrow, kUnlockWait, {}, [this] {
@@ -1504,6 +1583,7 @@ struct TaskbarPanel::Impl {
         stayForUnlock();
         hideTip();
         hideTimer.stop();
+        gatheredIn = true;
         View::animateSpring(kLockSink, 0, kUnlockPush * 2 * std::numbers::pi / kLockSink, 0, {}, [this] {
             stage->setTransform(gathered(kLockScale));
         });
@@ -1516,7 +1596,7 @@ struct TaskbarPanel::Impl {
         if (std::exchange(down, true)) return;
         connections.clear();
         reserve();
-        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer}) timer->stop();
+        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &menuTimer, &refreshTimer}) timer->stop();
         menu.closeNow();
         shown = false;
         host->hide();
@@ -1575,7 +1655,7 @@ void TaskbarPanel::openTrayMenu(const std::string &key) {
     impl_->openTrayMenu(key);
 }
 void TaskbarPanel::closeMenus() {
-    impl_->wantedMenu.clear();
+    impl_->forgetMenu();
     impl_->menu.close();
 }
 bool TaskbarPanel::isMenuOpen() const {

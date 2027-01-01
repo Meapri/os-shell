@@ -1,7 +1,10 @@
 // Runs inside its own Hyprland (nested.sh) with a private bus.
 #include "agentd.hpp"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <map>
 
 using namespace os_services;
 
@@ -279,6 +282,79 @@ TEST(screencopy_single_shots) {
     CHECK(!shoot(d, s, CaptureTarget::ofOutput("DP-9")).image);
     CHECK(!shoot(d, s, CaptureTarget::ofWindow("nothing")).image);
     CHECK(d.until([&] { return !s.connected(); }, 1000)); // nothing left running
+}
+
+// What Mission Control does: pictures of every window at once. Some are on hidden workspaces, some are
+// scrolled out of view, which Hyprland never draws, and some close meanwhile.
+TEST(screencopy_storm_of_windows) {
+    Desktop d;
+    ScreencopyService s;
+    d.loop.add(s);
+    std::vector<std::string> addresses;
+    for (int i = 0; i < 12; i++) {
+        if (i >= 6 && i % 2 == 0) {
+            const int workspace = i / 2 - 1; // 2, 3 and 4 with two each
+            d.hypr.focusWorkspace(workspace);
+            CHECK(d.until([&] { return d.hypr.focusedWorkspace() == workspace; }));
+        }
+        addresses.push_back(d.open("storm" + std::to_string(i), i % 2 ? "c02020" : "20c040"));
+    }
+    d.loop.runFor(200);
+    std::map<std::string, std::string> replies; // address -> error
+    int asked = 0, answered = 0, right = 0;
+    const auto ask = [&](size_t i) {
+        const HyprWindow* window = d.hypr.window(addresses[i]);
+        if (!window) return;
+        asked++;
+        s.capture(CaptureTarget::ofWindow(window->stableId), [&, i](ImagePtr image, const std::string& error) {
+            answered++;
+            replies[addresses[i]] = error;
+            if (image) right += i % 2 ? is(Shot{image, ""}.at(0.5, 0.5), 192, 32, 32) : is(Shot{image, ""}.at(0.5, 0.5), 32, 192, 64);
+        }, 480, 320);
+    };
+    const auto inSight = [&](const std::string& address) {
+        const HyprWindow* window = d.hypr.window(address);
+        return window && window->x < 1920 && window->x + window->width > 0;
+    };
+    const int seen = int(std::count_if(addresses.begin(), addresses.end(), inSight));
+    std::cout << "    " << seen << " of 12 windows in sight\n";
+    CHECK(seen >= 7 && seen < 12);
+    const auto begin = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < 12; i++) ask(i);
+    CHECK(d.until([&] { return right == seen; }, 1400));
+    std::cout << "    their pictures after " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count() << " ms\n";
+    CHECK(d.until([&] { return answered == asked; }));
+    for (const std::string& address : addresses) CHECK_EQ(replies[address], inSight(address) ? "" : "timed out");
+
+    asked = answered = right = 0;
+    for (size_t i = 6; i < 12; i++) ask(i);
+    for (size_t i = 6; i < 12; i += 2) d.hypr.closeWindow(addresses[i]);
+    CHECK(d.until([&] { return answered == asked; }, 4000));
+    CHECK(right >= 3);
+    d.loop.runFor(300);
+    CHECK_EQ(answered, 6); // each of them once
+    CHECK(!s.connected());
+    d.noErrors();
+}
+
+// Hyprland tells about a reload before the monitors have changed
+TEST(hyprland_scale_after_a_reload) {
+    Desktop d;
+    const auto scale = [&] {
+        for (const HyprMonitor& monitor : d.hypr.monitors()) if (monitor.name == "T1") return monitor.scale;
+        return 0.0;
+    };
+    CHECK_EQ(scale(), 1.0);
+    const std::string file = paths::runtimeDir() + "/../hyprland.lua";
+    std::ostringstream text;
+    text << std::ifstream(file).rdbuf();
+    std::string config = text.str();
+    const size_t at = config.find("scale = 1 ");
+    REQUIRE(at != std::string::npos);
+    std::ofstream(file) << config.replace(at, 10, "scale = 1.5 ");
+    d.runner.run({"hyprctl", "reload"}, [](const ProcessResult&) {});
+    CHECK(d.until([&] { return scale() == 1.5; }));
+    d.noErrors();
 }
 
 TEST(screencopy_preview_costs_nothing_when_closed) {

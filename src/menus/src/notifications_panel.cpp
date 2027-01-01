@@ -507,10 +507,11 @@ private:
 
     // Whether no other sheet is in its place, or above it where it comes from
     bool isFree(const Toast &card) const {
+        const double clearance = std::min(kRise + 3.5, kGap - 0.5);
         for (const auto *list : {&cards_, &leaving_})
             for (const auto &other : *list) {
                 if (other.get() == &card || other->phase == Toast::Phase::Waiting) continue;
-                if (other->y < card.to + card.height() + 4 && other->y + other->height() > card.to - kRise - 3.5) return false;
+                if (other->y < card.to + card.height() + 4 && other->y + other->height() > card.to - clearance) return false;
             }
         return true;
     }

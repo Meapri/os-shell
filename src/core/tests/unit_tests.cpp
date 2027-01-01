@@ -13,6 +13,8 @@
 #include "os_shell/core/wallpaper_panel.hpp"
 #include "os_shell/core/window_corner_controls.hpp"
 
+#include "../../daemon/click_catcher.hpp" // what needs no compositor is in the header
+
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/epoll.h>
@@ -502,6 +504,53 @@ TEST(snap_zones) {
     CHECK(!snapPreviewRect("none", screen, {}));
     CHECK(isSnapPreviewZone("none"));
     CHECK(!isSnapPreviewZone("middle"));
+}
+
+// "none" comes from Hyprland's configuration, and reading that again forgets the drag
+TEST(snap_preview_ends_with_the_configuration) {
+    CHECK(endsSnapPreview("configreloaded"));
+    for (const char *event : {"activewindowv2", "focusedmonv2", "movewindowv2", "monitoraddedv2", "workspacev2", ""}) CHECK(!endsSnapPreview(event));
+}
+
+// The strip closes up when a window leaves it: what is under the pointer then is another window
+TEST(bubbles_take_one_click_of_two) {
+    using namespace std::chrono_literals;
+    BubbleClicks clicks;
+    const auto start = BubbleClicks::Clock::time_point{} + 1h;
+    CHECK(clicks.take(start));
+    CHECK(!clicks.take(start + 1ms));
+    CHECK(!clicks.take(start + 180ms));
+    CHECK(!clicks.take(start + BubbleClicks::kRest - 1ms)); // and a refused one does not put it off
+    CHECK(clicks.take(start + BubbleClicks::kRest));
+    CHECK(!clicks.take(start + BubbleClicks::kRest + 180ms));
+    CHECK(BubbleClicks().take(BubbleClicks::Clock::now()));
+}
+
+// Which popups need the surface that takes the clicks beside them
+TEST(click_catcher) {
+    constexpr unsigned menu = 1, control = 4, overview = 64, ring = 128, full = overview | ring;
+    CHECK(!ClickCatcher::isNeeded(0, full)); // nothing is open, whatever has happened in between
+    CHECK(ClickCatcher::isNeeded(menu, full));
+    CHECK(ClickCatcher::isNeeded(menu | overview, full));
+    CHECK(!ClickCatcher::isNeeded(overview, full));
+    CHECK(!ClickCatcher::isNeeded(ring, full));
+    CHECK(ClickCatcher::isNeeded(control, full));
+
+    const uiui::wayland::Size screen{1280, 800};
+    const auto takes = [&](const Rect &hole, double x, double y) {
+        return std::ranges::count_if(ClickCatcher::around(screen, hole), [&](const Rect &r) {
+            return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+        });
+    };
+    const Rect bar{100, 752, 1000, 40};
+    CHECK_EQ(takes(bar, 600, 770), 0);
+    for (const auto &[x, y] : {std::pair{600, 751}, {600, 792}, {99, 770}, {1100, 770}, {0, 0}, {1279, 799}}) CHECK_EQ(takes(bar, x, y), 1);
+    // No bar on the screen, one that reaches over its edges, and one that is nowhere
+    CHECK_EQ(takes({}, 600, 770), 1);
+    CHECK_EQ(takes({-20, 752, 1400, 90}, 600, 799), 0);
+    CHECK_EQ(takes({-20, 752, 1400, 90}, 600, 751), 1);
+    CHECK_EQ(takes({2000, 752, 100, 40}, 600, 770), 1);
+    CHECK(ClickCatcher::around({0, 0}, bar).empty());
 }
 
 TEST(corner_controls_layout) {

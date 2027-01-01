@@ -32,6 +32,7 @@ constexpr uint8_t kAll = kState | kLayout;
 struct HyprInternal {
     uint8_t mask = 0;
     int failures = 0; // refreshes in a row that came to nothing
+    std::vector<std::string> urgent; // windows that asked for attention before they were first read
 };
 std::mutex gHyprMutex;
 std::unordered_map<const HyprlandService*, HyprInternal> gHyprInternal;
@@ -53,17 +54,17 @@ int64_t nowMs() {
         .count();
 }
 
-// "55f4…" or "0x55f4…" -> "0x55f4…"; empty for anything that is not a hexadecimal address, so
+// "55f4…", "0x55f4…" or "0X55F4…" -> "0x55f4…"; empty for anything that is not a hexadecimal address, so
 // nothing else can reach the Lua code below
 // Stack-allocated address normalizer for zero-allocation lookups
 std::string_view normalAddressBuf(std::string_view address, char (&buf)[20]) {
-    if (address.starts_with("0x")) address.remove_prefix(2);
+    if (address.starts_with("0x") || address.starts_with("0X")) address.remove_prefix(2);
     if (address.empty() || address.size() > 16) return {};
     for (const char c : address)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return {};
     buf[0] = '0';
     buf[1] = 'x';
-    std::copy(address.begin(), address.end(), buf + 2);
+    std::transform(address.begin(), address.end(), buf + 2, [](char c) { return c >= 'A' && c <= 'F' ? char(c + 32) : c; });
     return {buf, 2 + address.size()};
 }
 
@@ -359,7 +360,7 @@ bool HyprlandService::start() {
         const auto json = ok ? Json::parse(reply) : std::nullopt;
         if (json && (*json)["configProvider"].isString()) lua_ = (*json)["configProvider"].string() == "lua";
     });
-    hyprState(this) = {.mask = kAll, .failures = 0};
+    hyprState(this) = {.mask = kAll, .failures = 0, .urgent = {}};
     refresh();
     return true;
 }
@@ -410,8 +411,7 @@ void HyprlandService::dispatchLua(const std::string& expression, Reply reply) {
         const bool accepted = ok && trim(answer) == "ok";
         if (reply) reply(accepted, answer);
         if (accepted) {
-            dirtyMask(this) |= kState;
-            refreshSoon(); // a move or resize alone causes no event
+            refreshSoon(kState); // a move or resize alone causes no event
         } else {
             actionFailed.emit(ok ? answer : "Hyprland did not answer");
         }
@@ -426,28 +426,28 @@ void HyprlandService::onEvent(std::string_view line) {
     const std::string_view name = line.substr(0, at);
     const std::string_view data = line.substr(at + 2);
 
-    auto scheduleMask = [this](uint8_t mask) {
-        dirtyMask(this) |= ready_ ? mask : kAll;
-        dirty_ = true;
-        if (refreshing_ || refreshTimer_) return;
-        refreshTimer_ = reactor_.after(8, [this] {
-            refreshTimer_ = 0;
-            refresh();
-        });
-    };
-
     if (name == "windowtitlev2") {
         const auto f = splitFields<2>(data);
-        if (HyprWindow* w = find(f[0]); w && w->title != f[1]) {
+        HyprWindow* w = find(f[0]);
+        if (w && w->title != f[1]) {
             w->title = std::string(f[1]);
             notifySoon();
         }
+        // An answer on its way may be older than this title
+        if (!w || refreshing_) refreshSoon(kClients);
+    } else if (name == "activewindow") {
+        // The only sign of a changed class, and only for the focused window. Comes with each new title too.
+        if (const HyprWindow* w = find(active_); w && w->appClass != splitFields<2>(data)[0]) refreshSoon(kClients);
     } else if (name == "activewindowv2") {
         const std::string nextActive = normalAddress(data);
         if (!ready_ || nextActive != active_) {
             active_ = nextActive;
-            if (HyprWindow* w = find(active_)) w->urgent = false;
-            scheduleMask(kClients); // only focusHistoryID / geometry on clients changes
+            std::erase(hyprState(this).urgent, active_);
+            if (HyprWindow* w = find(active_); w && w->urgent) {
+                w->urgent = false;
+                rebuildWorkspaces(); // the refresh may find nothing new
+            }
+            refreshSoon(kClients); // only focusHistoryID / geometry on clients changes
             notifySoon();
         }
     } else if (name == "openwindow") {
@@ -464,23 +464,24 @@ void HyprlandService::onEvent(std::string_view line) {
                 windowLua(normalAddress(f[0]), "if not w.floating then " + miniSteps() + std::string(kFront) + "end;");
             }
         }
-        scheduleMask(kClients | kWorkspaces);
+        refreshSoon(kClients | kWorkspaces);
     } else if (name == "closewindow") {
         const std::string address = normalAddress(data);
         const bool wasActive = (active_ == address);
         if (wasActive) active_.clear();
+        std::erase(hyprState(this).urgent, address);
         // The refresh that follows compares against this state and finds nothing new, so the news goes out here
         const size_t erased = std::erase_if(windows_, [&address](const HyprWindow& w) { return w.address == address; });
         if (erased > 0) {
             rebuildWorkspaces();
             notifySoon();
         }
-        if (erased > 0 || wasActive || !ready_) scheduleMask(kClients);
+        if (erased > 0 || wasActive || !ready_) refreshSoon(kClients);
     } else if (name == "movewindowv2") {
         // Drags and keybinds park windows without going through parkToBubble()
         const auto f = splitFields<3>(data);
         if (f[2] == "special:bubble") lastBubbled_ = normalAddress(f[0]);
-        scheduleMask(kClients | kWorkspaces);
+        refreshSoon(kClients | kWorkspaces);
     } else if (name == "changefloatingmode") {
         const auto f = splitFields<2>(data);
         const bool nextFloat = (f[1] == "1");
@@ -488,39 +489,44 @@ void HyprlandService::onEvent(std::string_view line) {
             if (w->floating != nextFloat) {
                 w->floating = nextFloat;
                 notifySoon();
-                scheduleMask(kClients);
+                refreshSoon(kClients);
             }
         } else {
-            scheduleMask(kClients);
+            refreshSoon(kClients);
         }
     } else if (name == "urgent") {
         if (HyprWindow* w = find(data); w && !w->urgent) {
             w->urgent = true;
             rebuildWorkspaces();
             notifySoon();
+        } else if (const std::string address = normalAddress(data); !w && !address.empty()) {
+            auto& waiting = hyprState(this).urgent;
+            if (std::find(waiting.begin(), waiting.end(), address) == waiting.end()) waiting.push_back(address);
+            refreshSoon(kClients);
         }
     } else if (name == "configreloaded") {
-        scheduleMask(kAll);
+        refreshSoon(kAll);
         request("j/status", [this](bool ok, const std::string& reply) {
             const auto json = ok ? Json::parse(reply) : std::nullopt;
             if (json && (*json)["configProvider"].isString()) lua_ = (*json)["configProvider"].string() == "lua";
         });
     } else if (name == "fullscreen" || name == "pin" || name == "minimized" || name == "togglegroup"
                || name == "moveintogroup" || name == "moveoutofgroup") {
-        scheduleMask(kClients);
+        refreshSoon(kClients);
     } else if (name.starts_with("workspace") || name.starts_with("focusedmon") || name.starts_with("createworkspace")
                || name.starts_with("destroyworkspace") || name.starts_with("moveworkspace")
-               || name.starts_with("renameworkspace") || name.starts_with("activespecial")
+               || name.starts_with("renameworkspace") || name == "changeworkspaceid" || name.starts_with("activespecial")
                || name.starts_with("monitoradded") || name.starts_with("monitorremoved")) {
-        scheduleMask(kState);
+        refreshSoon(kState);
     }
     if (!event.empty()) event.emit(std::string(name), std::string(data));
 }
 
+void HyprlandService::refreshSoon() { refreshSoon(kAll); }
+
 // Events come in bursts: one refresh after a few milliseconds covers them all
-void HyprlandService::refreshSoon() {
-    uint8_t& mask = dirtyMask(this);
-    if (mask == 0) mask = kAll;
+void HyprlandService::refreshSoon(uint8_t what) {
+    dirtyMask(this) |= ready_ ? what : kAll;
     dirty_ = true;
     if (refreshing_ || refreshTimer_) return;
     refreshTimer_ = reactor_.after(8, [this] {
@@ -563,8 +569,10 @@ void HyprlandService::refresh() {
             if (applied) {
                 if ((pending->mask & kLayout) != 0) {
                     if (const auto option = Json::parse(pending->replies[3]);
-                        option && !(*option)["str"].string().empty())
+                        option && !(*option)["str"].string().empty() && (*option)["str"].string() != layout_) {
                         layout_ = (*option)["str"].string();
+                        notifySoon(); // applyState() compares only what it is given
+                    }
                 }
                 applied = applyState(pending->replies[0], pending->replies[1], pending->replies[2]);
             }
@@ -580,7 +588,7 @@ void HyprlandService::refresh() {
                         refresh();
                     });
             }
-            if (dirty_) refreshSoon();
+            if (dirty_) refreshSoon(0); // what it is about is noted already
         });
     }
 }
@@ -610,6 +618,7 @@ bool HyprlandService::applyState(const std::string& clients, const std::string& 
     if (hasClients) {
         const bool anyUrgent = std::any_of(windows_.begin(), windows_.end(),
                                            [](const HyprWindow& win) { return win.urgent; });
+        auto& waiting = hyprState(this).urgent;
         const auto& items = c->items();
         std::vector<HyprWindow> next;
         next.reserve(items.size());
@@ -624,6 +633,7 @@ bool HyprlandService::applyState(const std::string& clients, const std::string& 
                     }
                 }
             }
+            if (!waiting.empty() && std::erase(waiting, win.address) > 0) win.urgent = true;
             next.push_back(std::move(win));
         }
         if (next != windows_) {
@@ -661,8 +671,13 @@ bool HyprlandService::applyState(const std::string& clients, const std::string& 
     // The history knows the focus even when no focus event has arrived yet
     if (!ready_ || !find(active_)) {
         active_.clear();
+        std::string special; // open over the focused workspace
+        for (const HyprMonitor& monitor : monitors_)
+            if (monitor.focused) special = monitor.specialWorkspace;
         for (const HyprWindow& window : windows_)
-            if (window.focusHistoryId == 0 && window.workspaceId == focusedWorkspace_) active_ = window.address;
+            if (window.focusHistoryId == 0
+                && (window.workspaceId == focusedWorkspace_ || (!special.empty() && window.workspaceName == special)))
+                active_ = window.address;
     }
     if (active_ != prevActive || focusedWorkspace_ != prevFocused) stateChanged = true;
 
@@ -956,7 +971,6 @@ void HyprlandService::setLayout(const std::string& layout) {
     request(lua_ ? "eval hl.config({ general = { layout = \"" + layout + "\" } })" : "keyword general:layout " + layout,
             [this](bool ok, const std::string& reply) {
                 if (!ok || trim(reply) != "ok") actionFailed.emit(reply);
-                dirtyMask(this) |= kAll;
                 refreshSoon();
             });
     notifySoon();

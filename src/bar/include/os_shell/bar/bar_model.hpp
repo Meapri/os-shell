@@ -1,6 +1,7 @@
 // What the bar, its menus, the ring and the overview decide before anything is drawn. No Wayland, no views.
 #pragma once
 
+#include "os_services/desktop_apps_service.hpp"
 #include "os_services/hyprland_service.hpp"
 #include "os_services/sni_tray_service.hpp"
 
@@ -119,6 +120,35 @@ std::vector<AppGroup> groupApps(
     const AppLookup &lookup
 );
 
+// Hyprland lists its windows from the lowest to the highest, so bringing one forward moves it. What the bar showed
+// before keeps its place, the windows of an app too, and what is new comes after it.
+void keepOrder(std::vector<AppGroup> &groups, const std::vector<AppGroup> &before);
+
+// The pins of the bar. Where the user has chosen none they come from what was launched, and finding those looks at every
+// app there is. So they are read again only after the choice or the launches changed, which no signal tells.
+class PinnedApps {
+    public:
+    const std::vector<AppRef> &read(const os_services::DesktopAppsService &apps, size_t limit);
+    void forget() { known_ = false; } // the apps themselves changed
+
+    private:
+    struct Launches {
+        size_t apps = 0;
+        int64_t count = 0, last = 0;
+        bool operator==(const Launches &) const = default;
+    };
+    bool known_ = false;
+    std::vector<std::string> ids_;
+    Launches launches_;
+    std::vector<AppRef> refs_;
+};
+
+// The whole list of pins after the bar took an app on or off. The bar shows only the first `limit` of them, `shown`, and
+// the Start menu the rest as well, which must outlive a change here. `all` names apps by their ids.
+std::vector<std::string> changePins(
+    std::vector<std::string> shown, const std::vector<std::string> &all, const std::string &app, bool pin, size_t limit
+);
+
 struct AppClick {
     enum class Kind { Launch, Focus, Park } kind = Kind::Launch;
     std::string window;
@@ -151,8 +181,27 @@ struct MenuRow {
 // The rows one level shows: hidden items are left out, and separators only stand between items.
 // `parentLabel` adds a row that leads back.
 std::vector<MenuRow> menuRows(const os_services::MenuItem &level, const std::optional<std::string> &parentLabel = {});
+bool samePicture(const os_services::ImagePtr &a, const os_services::ImagePtr &b);
+bool sameMenu(const os_services::MenuItem &a, const os_services::MenuItem &b);
 // The level below `root` that `path` leads to, or nullptr when the app has removed it meanwhile
 const os_services::MenuItem *menuLevel(const os_services::MenuItem &root, const std::vector<int> &path);
+
+// When to ask for an open menu again, whose app said that it changed. Some apps say so whenever they are asked, which
+// would go on without end: each answer without news makes the next wait longer.
+class MenuRefresh {
+    public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr Clock::duration kShortest = std::chrono::milliseconds(150), kLongest = std::chrono::milliseconds(2400);
+    // How long to wait before asking. Nothing while an answer is under way: it comes after all that was said before it.
+    std::optional<Clock::duration> changed(Clock::time_point now);
+    void answered(Clock::time_point now, bool news);
+
+    private:
+    bool busy_ = false;
+    Clock::duration pause_ = kShortest;
+    Clock::time_point next_{};
+};
+
 double menuRowHeight(const MenuRow &row);
 double menuHeight(const std::vector<MenuRow> &rows);
 // The next selectable row in a direction, around the ends; -1 when there is none

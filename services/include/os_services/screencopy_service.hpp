@@ -82,7 +82,10 @@ public:
     int fd() const override { return reactor_.fd(); }
     void dispatch() override { reactor_.dispatch(); }
 
-    // One picture in full size, or shrunk to fit into maxWidth x maxHeight
+    // One picture in full size, or shrunk to fit into maxWidth x maxHeight. Ask for as many as you
+    // like: only a few are taken at a time, each in a buffer as large as its source.
+    // Hyprland never draws a window that lies outside its screen, such as one scrolled out of view in
+    // the scrolling layout: that fails with "timed out" after a second and a half.
     void capture(const CaptureTarget& target, Reply reply, int maxWidth = 0, int maxHeight = 0);
 
     // Live preview. Frames are requested only while it is visible, one at a time, and previewFrame
@@ -121,7 +124,11 @@ private:
     bool ensureConnected();
     void disconnectIfIdle();
     void teardown(const std::string& reason);
+    void add(std::unique_ptr<Capture> capture);
     void startWaiting();
+    void start(Capture& capture);
+    void arm(Capture& capture, int ms, const char* error);
+    Capture* find(uint64_t serial);
     std::string begin(Capture& capture); // returns an error, or ""
     void allocateAndCopy(Capture& capture);
     void nextFrame(Capture& capture);
@@ -151,7 +158,7 @@ private:
     CaptureTarget previewTarget_;
     bool hasPreview_ = false, visible_ = false;
     int previewWidth_ = 0, previewHeight_ = 0, previewInterval_ = 66;
-    Reactor::Id previewTimer_ = 0, idleTimer_ = 0;
+    Reactor::Id previewTimer_ = 0, idleTimer_ = 0, queueTimer_ = 0;
     uint64_t framesRequested_ = 0, framesReceived_ = 0;
 };
 

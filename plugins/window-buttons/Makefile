@@ -26,6 +26,12 @@ $(B)/test: tests/titlebar_test.cpp $(B)/titlebar.o
 test: $(B)/test
 	$(B)/test
 
+# The same with the address and undefined behavior sanitizers. fontconfig and pango keep their caches: no leak check there
+test-asan: | $(B)
+	$(CXX) -std=c++23 -O1 -g $(WARN) -fsanitize=address,undefined -fno-sanitize-recover=all $(CAIRO) tests/titlebar_test.cpp titlebar.cpp \
+		-o $(B)/test-asan $(shell pkg-config --libs pangocairo)
+	ASAN_OPTIONS=detect_leaks=0 $(B)/test-asan
+
 # Moved into place, never written over: the running Hyprland has the old file mapped
 install: $(B)/window-buttons.so
 	mkdir -p $(PREFIX)
@@ -34,4 +40,4 @@ install: $(B)/window-buttons.so
 clean:
 	rm -rf $(B)
 
-.PHONY: all test install clean
+.PHONY: all test test-asan install clean

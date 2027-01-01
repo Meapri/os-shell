@@ -27,7 +27,8 @@ class MenuPopup {
         std::function<void()> onClosed;
     };
     void open(Request request);
-    void update(os_services::MenuItem root);
+    // False when that is what it shows already
+    bool update(os_services::MenuItem root);
     void fill(int id, std::vector<os_services::MenuItem> children);
     void close(std::function<void()> after = {});
     void closeNow();
@@ -42,6 +43,7 @@ class MenuPopup {
     void build();
     void clearContent();
     void rebuild(bool preserve = false);
+    void refresh();
     void pick(size_t index);
     void goBack();
     void select(int index, bool keyboard = false);
@@ -62,6 +64,7 @@ class MenuPopup {
     std::vector<int> path_;
     RectD frame_;
     int selected_ = -1;
+    bool stale_ = false; // what it shows is older than request_.root
     uint64_t revision_ = 0;
 };
 

@@ -1,5 +1,5 @@
 // Shows where a dragged window will land. Hyprland's drag code drives it through `setSnapPreview`. It takes
-// no input, and has no surface buffers while there is nothing to show.
+// no input, and has no surface buffers while there is nothing to show. A moment later its renderer is gone too.
 #pragma once
 
 #include "os_shell/core/ui_helpers.hpp"
@@ -22,6 +22,10 @@ bool isSnapPreviewZone(std::string_view zone); // also "none"
 std::optional<uiui::wayland::Rect> snapPreviewRect(
     std::string_view zone, uiui::wayland::Size output, os_services::Insets reserved, bool bubbleLeft = false
 );
+
+// Whether this event of Hyprland ends a preview. Whoever asked for it lives in Hyprland's configuration and forgets the
+// drag when that is read again: no "none" would ever come.
+constexpr bool endsSnapPreview(std::string_view hyprlandEvent) { return hyprlandEvent == "configreloaded"; }
 
 class SnapPreviewPanel final : public PanelInterface {
 public:
@@ -47,6 +51,9 @@ public:
 private:
     class RootView;
     void ensureHost();
+    void retire();
+    // A drag from one output to the next may be faster here than the news of the focus
+    void follow();
 
     ShellContext &context_;
     std::unique_ptr<uiui::LinuxHost> host_;
@@ -56,6 +63,10 @@ private:
     uint64_t retiredFrames_ = 0;
     bool light_ = true;
     bool shutDown_ = false;
+    int changedId_ = 0, eventId_ = 0;
+    // A drag along the edges goes through "none" again and again. The renderer stays until that is over, and is not made anew
+    // for every zone.
+    uiui::wayland::Timer retire_;
 };
 
 } // namespace os_shell::core

@@ -4,10 +4,29 @@
 
 #include "os_shell/core/ui_helpers.hpp"
 
+#include <chrono>
 #include <string>
 #include <vector>
 
 namespace os_shell::core {
+
+// When a window leaves the strip the others close up, and the next one lies under a pointer that has not moved. The second
+// click of a double click must not reach it: with the right button it would close a window nobody meant.
+class BubbleClicks {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto kRest = std::chrono::milliseconds(400); // as the corner controls wait
+
+    // Whether a click at `now` counts. One that does starts the wait.
+    bool take(Clock::time_point now) {
+        if (now < until_) return false;
+        until_ = now + kRest;
+        return true;
+    }
+
+private:
+    Clock::time_point until_{};
+};
 
 class EdgeBubblesPanel final : public PanelInterface {
 public:
@@ -66,6 +85,7 @@ private:
     std::shared_ptr<uiui::Label> tipTitle_;
     uiui::wayland::Timer tipDelay_;
     int hoveredSlot_ = -1;
+    BubbleClicks clicks_;
 
     DeferredCalls deferred_;
     int changedId_ = 0, eventId_ = 0, prefsId_ = 0, iconsId_ = 0;

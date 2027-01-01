@@ -267,7 +267,10 @@ void Shell::closeAllExcept(std::optional<PanelId> kept) {
 
 void Shell::willOpen(PanelId panel) {
     closeAllExcept(panel);
-    if (bit(panel) & kFullScreen) return; // it takes every click itself
+    if (!(bit(panel) & kFullScreen)) armCatcher(); // those take every click themselves
+}
+
+void Shell::armCatcher() {
     const auto &taskbar = panels_->taskbar;
     const auto &g = taskbar.geometry();
     catcher_->setHole(taskbar.barHost().surface().layerConfig().output,
@@ -277,6 +280,13 @@ void Shell::willOpen(PanelId panel) {
 
 void Shell::reconcile() {
     if (!panels_) return;
+    // A menu of the bar takes the keyboard as the popups do. This comes first: what it closes has to count as closed below,
+    // as the loop may sleep for long after this.
+    if (panels_->taskbar.isMenuOpen()) {
+        for (const PanelId panel : kPopups) {
+            if (isOpen(panel)) close(panel);
+        }
+    }
     unsigned open = 0;
     for (const PanelId panel : kPopups) open |= isOpen(panel) ? bit(panel) : 0;
     const unsigned changed = open ^ state_.openPopups;
@@ -285,16 +295,16 @@ void Shell::reconcile() {
         if (changed & bit(panel)) panels_->taskbar.setPanelOpen(panel, open & bit(panel));
     }
     if (changed & bit(PanelId::ControlCenter)) {
-        panels_->toasts.setRightInset(open & bit(PanelId::ControlCenter) ? kControlCenterInset : 0);
+        const bool control = open & bit(PanelId::ControlCenter);
+        panels_->toasts.setRightInset(control ? kControlCenterInset : 0);
+        // Over a bar at the top or the bottom it opens where the bubbles are. They would lie on its buttons, and take the
+        // clicks meant for those.
+        panels_->bubbles.setVisible(!control || panels_->taskbar.geometry().vertical);
     }
-    if (changed && !(open & ~kFullScreen)) catcher_->disarm();
-
-    // A menu of the bar takes the keyboard as the popups do
-    const bool barMenu = panels_->taskbar.isMenuOpen();
-    if (std::exchange(state_.barMenu, barMenu) != barMenu && barMenu) {
-        for (const PanelId panel : kPopups) {
-            if (open & bit(panel)) close(panel);
-        }
+    // After what is, and not after what changed: a popup that opens and closes within one pass changes nothing, and the
+    // catcher it has left behind would take every click on the desktop from then on.
+    if (const bool needed = ClickCatcher::isNeeded(open, kFullScreen); needed != catcher_->isArmed()) {
+        needed ? armCatcher() : catcher_->disarm();
     }
 
     if (const auto &reserved = panels_->taskbar.geometry().reserved; !same(reserved, state_.reserved)) {
@@ -321,8 +331,12 @@ void Shell::revealDesktop(bool prepareOnly) {
         revealLater();
         return;
     }
+    playReveal();
+}
+
+void Shell::playReveal() {
     if (revealFallback_) revealFallback_->stop();
-    revealPrepared_ = false;
+    if (!std::exchange(revealPrepared_, false)) panels_->taskbar.prepareUnlockReveal();
     panels_->taskbar.playUnlockReveal();
 }
 
@@ -330,16 +344,18 @@ void Shell::revealDesktop(bool prepareOnly) {
 void Shell::concealDesktop() {
     if (!panels_) return;
     closeAllExcept({});
+    panels_->snap.setZone("none"); // the drag ends behind the lock, where nobody says so
     revealPrepared_ = false;
     panels_->taskbar.playLockConceal();
     // Behind the lock by then, where nobody sees it: another lock screen would open onto a desktop without its bar
     revealLater();
 }
 
-// Whoever asked may be gone before the lock opens: the desktop does not stay without its bar
+// Whoever asked may be gone before the lock opens: the desktop does not stay without its bar. This only brings back the bar.
+// Where no lock has come, somebody may have opened a popup by now, and that stays.
 void Shell::revealLater() {
     constexpr auto kLongest = std::chrono::milliseconds(1500);
-    if (!revealFallback_) revealFallback_ = std::make_unique<uiui::wayland::Timer>(app_->loop(), [this] { revealDesktop(); });
+    if (!revealFallback_) revealFallback_ = std::make_unique<uiui::wayland::Timer>(app_->loop(), [this] { playReveal(); });
     revealFallback_->start(kLongest);
 }
 
@@ -400,6 +416,7 @@ std::string Shell::status() {
     addLazy("barMenu", p.taskbar.menuHostIfCreated(), p.taskbar.menuRetiredFrames());
     addLazy("osd", p.osd.host(), p.osd.retiredFrames());
     addLazy("bubbles", p.bubbles.host());
+    addLazy("bubblesTooltip", p.bubbles.tooltipHost());
     addLazy("snapPreview", p.snap.host(), p.snap.retiredFrames());
     addLazy("startMenu", p.start.host(), p.start.retiredFrames());
     addLazy("launcher", p.launcher.host(), p.launcher.retiredFrames());

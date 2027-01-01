@@ -6,10 +6,12 @@
 #include "UiUiLinux/LinuxSurface.h"
 #include "UiUiLinux/WaylandApp.h"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace os_shell {
 
@@ -22,6 +24,19 @@ public:
 
     void arm();
     void disarm();
+    bool isArmed() const { return armed_; }
+    // Whether it has to lie there: while a popup is open that does not take every click itself. Both are sets of bits.
+    static constexpr bool isNeeded(unsigned openPopups, unsigned takingEveryClick) { return openPopups & ~takingEveryClick; }
+    // What is left of an output around the hole
+    static std::vector<uiui::wayland::Rect> around(uiui::wayland::Size output, const uiui::wayland::Rect &hole) {
+        const double width = output.width, height = output.height;
+        const double left = std::clamp(hole.x, 0.0, width), right = std::clamp(hole.x + hole.width, 0.0, width);
+        const double top = std::clamp(hole.y, 0.0, height), bottom = std::clamp(hole.y + hole.height, 0.0, height);
+        std::vector<uiui::wayland::Rect> region{{0, 0, width, top}, {0, bottom, width, height - bottom},
+                                                {0, top, left, bottom - top}, {right, top, width - right, bottom - top}};
+        std::erase_if(region, [](const auto &r) { return r.width <= 0 || r.height <= 0; });
+        return region;
+    }
     // After outputs came or went
     void syncOutputs();
     // The part of an output that stays with what is below

@@ -278,12 +278,14 @@ class Overlay {
     void enterWhenSeen();
     void trimWhenSettled();
     void hide();
+    void retire();
     ShellContext &context_;
     const char *nameSpace_;
     Later later_;
     std::string output_;
     std::shared_ptr<RootView> root_;
     std::unique_ptr<uiui::LinuxHost> host_;
+    std::vector<std::unique_ptr<uiui::LinuxHost>> retired_; // hidden, and gone after the current event
     std::optional<uiui::UserInterfaceStyle> appearance_;
     std::function<bool(const uiui::wayland::KeyInput &)> keyHandler_;
     bool open_ = false;
@@ -295,6 +297,7 @@ class Overlay {
     double enterDuration_ = 0;
     int enterLooks_ = 0;
     uint64_t framesBefore_ = 0;
+    uint64_t opening_ = 0; // counts them, for what the compositor says late about an earlier one
     uint64_t retiredFrames_ = 0;
 };
 

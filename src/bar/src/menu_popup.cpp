@@ -26,6 +26,11 @@ MenuItem *findItem(MenuItem &item, int id) {
     return nullptr;
 }
 
+MenuItem *childOf(MenuItem &item, int id) {
+    const auto found = std::ranges::find(item.children, id, &MenuItem::id);
+    return found == item.children.end() ? nullptr : &*found;
+}
+
 bool containsPoint(RectD frame, PointD p) {
     return p.x >= frame.x && p.x < frame.right() && p.y >= frame.y && p.y < frame.bottom();
 }
@@ -69,6 +74,7 @@ void MenuPopup::clearContent() {
     boxes_.clear();
     buttons_.clear();
     selected_ = -1;
+    stale_ = false;
 }
 
 void MenuPopup::open(Request request) {
@@ -87,18 +93,32 @@ void MenuPopup::open(Request request) {
     });
 }
 
-void MenuPopup::update(MenuItem root) {
-    if (!isOpen()) return;
+bool MenuPopup::update(MenuItem root) {
+    if (!isOpen()) return false;
+    // A level its app fills only when it is asked for that one stays as it is: the whole tree comes without it
+    for (MenuItem *now = &request_.root, *next = &root; const int id : path_) {
+        now = childOf(*now, id), next = childOf(*next, id);
+        if (!now || !next) break;
+        if (next->children.empty()) next->children = now->children;
+    }
+    if (sameMenu(request_.root, root)) return false;
     request_.root = std::move(root);
-    while (!menuLevel(request_.root, path_)) path_.pop_back();
-    rebuild(true);
+    refresh();
+    return true;
+}
+
+// Not while a row is pressed, whose click would be lost along with it. Letting go comes back here.
+void MenuPopup::refresh() {
+    stale_ = std::ranges::any_of(buttons_, [](const auto &button) { return button && button->isTracking(); });
+    if (!stale_) rebuild(true);
 }
 
 void MenuPopup::fill(int id, std::vector<MenuItem> children) {
     if (!isOpen()) return;
     if (auto *item = findItem(request_.root, id)) {
+        if (std::ranges::equal(item->children, children, sameMenu)) return;
         item->children = std::move(children);
-        if (!path_.empty() && path_.back() == id) rebuild(true);
+        if (!path_.empty() && path_.back() == id) refresh();
     }
 }
 
@@ -116,8 +136,8 @@ std::shared_ptr<const Image> MenuPopup::rowIcon(const MenuRow &row) const {
 }
 
 void MenuPopup::rebuild(bool preserve) {
+    while (!menuLevel(request_.root, path_)) path_.pop_back(); // the app took the level away
     const auto *level = menuLevel(request_.root, path_);
-    if (!level) return;
     const double scroll = preserve && list_ ? list_->contentOffset().y : 0;
     std::optional<int> selected;
     if (preserve && selected_ >= 0) selected = rows_[size_t(selected_)].id;
@@ -218,6 +238,11 @@ void MenuPopup::rebuild(bool preserve) {
             if (inside) select(int(index));
             else if (selected_ == int(index)) select(-1);
         };
+        button->addAction([this](const auto &) {
+            later_.run([this] {
+                if (stale_ && isOpen()) refresh();
+            });
+        }, ControlEvent::TouchUpOutside | ControlEvent::TouchCancel);
         button->setAction([this, revision, index](const auto &) {
             later_.run([this, revision, index] {
                 if (revision == revision_) pick(index);

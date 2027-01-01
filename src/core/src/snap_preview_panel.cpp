@@ -3,6 +3,7 @@
 #include <malloc.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace os_shell::core {
@@ -39,6 +40,7 @@ const Zone *findZone(std::string_view key) {
 }
 
 constexpr double kRadius = 20;
+constexpr auto kRetire = std::chrono::milliseconds(300);
 
 } // namespace
 
@@ -94,7 +96,15 @@ private:
     const std::shared_ptr<GlassCard> sheet_ = makeCompositorGlassCard(kRadius);
 };
 
-SnapPreviewPanel::SnapPreviewPanel(ShellContext &context) : context_(context), light_(context.isLight()) {}
+SnapPreviewPanel::SnapPreviewPanel(ShellContext &context)
+    : context_(context), light_(context.isLight()), retire_(context.app.loop(), [this] { retire(); }) {
+    if (auto *hypr = context.services.hypr) {
+        changedId_ = hypr->changed.connect([this] { follow(); });
+        eventId_ = hypr->event.connect([this](const auto &name, const auto &) {
+            if (endsSnapPreview(name)) setZone("none");
+        });
+    }
+}
 
 SnapPreviewPanel::~SnapPreviewPanel() { shutdown(); }
 
@@ -128,15 +138,11 @@ void SnapPreviewPanel::setZone(const std::string &name) {
     if (!next) {
         zone_ = "none";
         if (root_) root_->zone = nullptr;
-        if (host_) {
-            retiredFrames_ += host_->surface().stats().presents;
-            host_->hide();
-            host_.reset();
-            root_.reset();
-            ::malloc_trim(0);
-        }
+        if (host_ && host_->isShown()) host_->hide();
+        if (host_ && !retire_.isActive()) retire_.start(kRetire);
         return;
     }
+    retire_.stop();
     ensureHost();
     if (!host_) return;
     const auto *system = context_.services.system;
@@ -151,6 +157,20 @@ void SnapPreviewPanel::setZone(const std::string &name) {
     root_->bubbleLeft = left;
     root_->setNeedsLayout();
     host_->show();
+}
+
+void SnapPreviewPanel::retire() {
+    retire_.stop();
+    if (!host_) return;
+    retiredFrames_ += host_->surface().stats().presents;
+    host_.reset();
+    root_.reset();
+    ::malloc_trim(0);
+}
+
+void SnapPreviewPanel::follow() {
+    if (zone_ == "none" || shutDown_) return;
+    setZone(std::string(zone_)); // draws nothing where nothing is new
 }
 
 void SnapPreviewPanel::setReserved(os_services::Insets insets) {
@@ -172,10 +192,14 @@ void SnapPreviewPanel::setVisible(bool visible) {
 bool SnapPreviewPanel::isVisible() const { return host_ && host_->isShown(); }
 
 void SnapPreviewPanel::shutdown() {
+    if (shutDown_) return;
     shutDown_ = true;
+    if (auto *hypr = context_.services.hypr) {
+        hypr->changed.disconnect(changedId_);
+        hypr->event.disconnect(eventId_);
+    }
     setVisible(false);
-    host_.reset();
-    root_.reset();
+    retire();
 }
 
 } // namespace os_shell::core

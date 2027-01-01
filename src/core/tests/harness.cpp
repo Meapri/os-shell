@@ -54,7 +54,7 @@ long gpuMemory() {
 
 void report(const char *name, uiui::LinuxHost *host) {
     if (!host) {
-        std::printf("%s none\n", name);
+        std::printf("%s shown=0 mapped=0 glass=unavailable tone=light presents=0 updates=0 images=0 size=0x0 scale=1.00 \n", name);
         return;
     }
     constexpr const char *kGlass[] = {"unavailable", "idle", "preparing", "active", "fallback"};

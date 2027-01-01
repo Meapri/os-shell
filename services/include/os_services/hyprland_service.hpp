@@ -8,6 +8,7 @@
 #include "os_services/unix_socket.hpp"
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -158,7 +159,8 @@ private:
 
     std::string socketPath(const char* file) const;
     void onEvent(std::string_view line);
-    void refreshSoon();
+    void refreshSoon(); // everything
+    void refreshSoon(uint8_t what);
     void refresh();
     // False when one of the answers makes no sense
     bool applyState(const std::string& clients, const std::string& workspaces, const std::string& monitors);

@@ -29,6 +29,14 @@ The whole thing in a private headless Hyprland, with the files that are not inst
 
     WINDOW_BUTTONS=$PWD/build/window-buttons.so ../../tests/e2e/run-integrated.sh /tmp/out windows titlebars
 
+What goes wrong at the edges (presses that end elsewhere, titlebars on top of each other, narrow windows, a second screen,
+windows that are hidden and come back) has scenes of its own here, and both kinds also run with the address sanitizer:
+
+    make test-asan
+    tests/run-edges.sh /tmp/out
+    make B=/tmp/asan FLAGS="-O1 -g -fPIC -Wall -Wextra -fsanitize=address"
+    ASAN=1 WINDOW_BUTTONS=/tmp/asan/window-buttons.so tests/run-edges.sh /tmp/out input places life windows titlebars
+
 (`HYPR_CONFIG=dir` for another `~/.config/hypr`.)
 
 ## After a Hyprland update

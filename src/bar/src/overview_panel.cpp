@@ -17,7 +17,9 @@
 #include <cmath>
 #include <initializer_list>
 #include <map>
+#include <set>
 #include <utility>
+#include <vector>
 
 namespace os_shell::bar {
 namespace {
@@ -31,6 +33,9 @@ constexpr double kPad = 28, kHeader = 40, kBelowHeader = 14;
 constexpr double kCaption = 28, kGutter = 20, kPicture = 10, kIcon = 16;
 constexpr double kReach = 8; // of the pill beyond the window it lies under, and so of the scrolling area beyond the grid
 constexpr double kPreviewMaxWidth = 620, kPreviewMaxHeight = 476;
+// Each picture is made smaller on this thread, and one that is on its way cannot be called back
+constexpr size_t kCapturesAtOnce = 3;
+constexpr int kCaptureTries = 3;
 
 // The text of a segment as a picture: the control's own label does not take the ink
 std::shared_ptr<const Image> segmentPicture(const std::string &text, const TraitCollection &traits) {
@@ -198,6 +203,9 @@ struct OverviewPanel::Impl {
         overlay.setTrimAfterEnter(true);
         overlay.setKeyHandler([this](const auto &event) { return handle(event); });
         overlay.onHidden = [this] {
+            if (menu.isOpen()) {
+                menu.closeNow(); // the output went, and not by way of close()
+            }
             reset();
             notify(false);
         };
@@ -273,7 +281,10 @@ struct OverviewPanel::Impl {
             }
             return;
         }
+        // Asked for again while it fades out, it has its pictures already
+        auto pictures = std::move(captures);
         reset();
+        captures = std::move(pictures);
         all = allWorkspaces;
         const auto output = ui::outputInfo(context.app, ui::focusedOutput(context));
         scale = std::max(1., output.scale);
@@ -295,17 +306,19 @@ struct OverviewPanel::Impl {
             overlay.root()->setAlpha(1);
             sheet->setTransform({});
         });
+        capture(); // not before it counts as open
         notify(true);
     }
 
     void reset() {
         listeners.clear();
-        ++generation;
         if (glass) {
             glass->removeFromSuperview();
         }
         tiles.clear();
         captures.clear();
+        queue.clear();
+        failures.clear();
         if (auto *apps = context.services.apps) {
             apps->icons().trimImages();
         }
@@ -325,6 +338,7 @@ struct OverviewPanel::Impl {
             return;
         }
         listeners.clear();
+        queue.clear();
         menu.close();
         overlay.close(.14, [this] { overlay.root()->setAlpha(0); }, std::move(after));
         notify(false);
@@ -392,9 +406,16 @@ struct OverviewPanel::Impl {
         if (selected != wanted || tiles.size() != before) {
             reveal(false);
         }
+        // The pictures of windows that are gone are of no more use in the other scope either
+        if (hypr) {
+            std::erase_if(captures, [&](const auto &entry) {
+                return std::ranges::find(hypr->windows(), entry.first, &HyprWindow::stableId) == hypr->windows().end();
+            });
+        }
         for (auto &tile : tiles) {
             snapshot(tile);
         }
+        capture();
     }
 
     Tile make(const std::string &address) {
@@ -414,29 +435,49 @@ struct OverviewPanel::Impl {
         return tile;
     }
 
-    // A single image per stable Wayland toplevel, shared between scopes and discarded on hide.
-    // A capture may finish after a close, or even after the next invocation of the overview.
+    // A single picture per stable Wayland toplevel, shared between scopes and discarded on hide.
     void snapshot(Tile &tile) {
-        if (!context.services.screencopy || tile.stableId.empty()) {
+        const auto &id = tile.stableId;
+        if (!context.services.screencopy || id.empty()) {
             return;
         }
-        const auto [it, inserted] = captures.try_emplace(tile.stableId);
-        if (!inserted) {
-            tile.setImage(it->second);
+        if (const auto found = captures.find(id); found != captures.end()) {
+            tile.setImage(found->second);
+        } else if (!inFlight.contains(id) && failures[id] < kCaptureTries && std::ranges::find(queue, id) == queue.end()) {
+            queue.push_back(id);
+        }
+    }
+
+    // A few at a time, so that closing ends it. What is on its way then still arrives, and counts if the overview is open
+    // again: asking for all of them anew each time would pile them up until the shell does nothing else.
+    void capture() {
+        while (overlay.isOpen() && inFlight.size() < kCapturesAtOnce && !queue.empty()) {
+            const auto id = std::move(queue.front());
+            queue.erase(queue.begin());
+            if (std::ranges::find(tiles, id, &Tile::stableId) == tiles.end()) {
+                continue;
+            }
+            inFlight.insert(id);
+            context.services.screencopy->capture(os_services::CaptureTarget::ofWindow(id),
+                later.guard([this, id](const os_services::ImagePtr &pixels, const std::string &) { captured(id, pixels); }),
+                int(std::ceil(kPreviewMaxWidth * scale)), int(std::ceil(kPreviewMaxHeight * scale)));
+        }
+    }
+
+    void captured(const std::string &id, const os_services::ImagePtr &pixels) {
+        inFlight.erase(id);
+        if (!overlay.isOpen()) {
             return;
         }
-        const auto reply = later.guard([this, id = tile.stableId, run = generation](const os_services::ImagePtr &pixels, const std::string &) {
-            if (generation != run || !overlay.isOpen() || !pixels) {
-                return;
+        if (auto image = ui::toImage(pixels, scale)) {
+            if (const auto found = std::ranges::find(tiles, id, &Tile::stableId); found != tiles.end()) {
+                found->setImage(image);
             }
-            auto image = ui::toImage(pixels, scale);
-            captures[id] = image;
-            if (auto found = std::ranges::find(tiles, id, &Tile::stableId); found != tiles.end()) {
-                found->setImage(std::move(image));
-            }
-        });
-        context.services.screencopy->capture(os_services::CaptureTarget::ofWindow(tile.stableId), reply,
-            int(std::ceil(kPreviewMaxWidth * scale)), int(std::ceil(kPreviewMaxHeight * scale)));
+            captures[id] = std::move(image);
+        } else {
+            ++failures[id]; // asked for again with the next news about the windows
+        }
+        capture();
     }
 
     void layout(SizeD size) {
@@ -558,10 +599,9 @@ struct OverviewPanel::Impl {
         shut.label = "창 닫기";
         request.symbols[kClose] = "xmark";
         request.onPick = [this, address](int id) {
-            if (id == kClose) {
-                remove(address);
-            } else if (context.services.hypr) {
-                context.services.hypr->moveWindowToWorkspace(address, id);
+            // Also when the overview was closed right after
+            if (auto *hypr = context.services.hypr) {
+                id == kClose ? hypr->closeWindow(address) : hypr->moveWindowToWorkspace(address, id);
             }
         };
         menu.open(std::move(request));
@@ -596,6 +636,13 @@ struct OverviewPanel::Impl {
             return false;
         }
         const auto key = event.keycode;
+        // The keyboard only comes to the menu once that is on the screen. What is pressed until then is not meant for here.
+        if (menu.isOpen()) {
+            if (key == KEY_ESC) {
+                menu.close();
+            }
+            return true;
+        }
         const int current = selection();
         if (key >= KEY_1 && key < KEY_1 + kUserWorkspaces) {
             const int next = int(key - KEY_1) + 1;
@@ -641,7 +688,6 @@ struct OverviewPanel::Impl {
     ui::Later later;
     ui::Connections listeners;
     bool announced = false, all = true;
-    unsigned generation = 0;
     double scale = 1;
     SizeD outputSize;
     GridFit fit;
@@ -649,7 +695,10 @@ struct OverviewPanel::Impl {
     std::optional<PointD> pointer;
     std::string selected;
     std::vector<Tile> tiles;
-    std::map<std::string, std::shared_ptr<const Image>> captures;
+    std::map<std::string, std::shared_ptr<const Image>> captures; // by stableId, like the rest
+    std::vector<std::string> queue;
+    std::set<std::string> inFlight; // outlives a close: nothing takes these back
+    std::map<std::string, int> failures;
     std::shared_ptr<VisualEffectView> glass;
     std::shared_ptr<Sheet> sheet;
     std::shared_ptr<Label> heading, count, empty;

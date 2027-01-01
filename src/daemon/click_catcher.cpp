@@ -4,9 +4,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
-#include <algorithm>
 #include <cstring>
-#include <iterator>
 #include <optional>
 #include <set>
 #include <vector>
@@ -142,18 +140,8 @@ void ClickCatcher::setHole(const std::string &output, const wl::Rect &hole) {
 
 void ClickCatcher::applyRegion() {
     for (const auto &[output, surface] : surfaces_) {
-        const double width = surface->size().width, height = surface->size().height;
-        if (output != holeOutput_) {
-            surface->setInputRegion(std::nullopt);
-            continue;
-        }
-        const double left = std::clamp(hole_.x, 0.0, width), right = std::clamp(hole_.x + hole_.width, 0.0, width);
-        const double top = std::clamp(hole_.y, 0.0, height), bottom = std::clamp(hole_.y + hole_.height, 0.0, height);
-        const wl::Rect around[] = {{0, 0, width, top}, {0, bottom, width, height - bottom},
-                                   {0, top, left, bottom - top}, {right, top, width - right, bottom - top}};
-        std::vector<wl::Rect> region;
-        std::ranges::copy_if(around, std::back_inserter(region), [](const wl::Rect &r) { return r.width > 0 && r.height > 0; });
-        surface->setInputRegion(region);
+        if (output == holeOutput_) surface->setInputRegion(around(surface->size(), hole_));
+        else surface->setInputRegion(std::nullopt);
     }
 }
 

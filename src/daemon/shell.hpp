@@ -84,7 +84,6 @@ private:
     // matter which way a popup opened or closed: a command, a click, Escape, or its output going away.
     struct State {
         unsigned openPopups = 0; // one bit per PanelId
-        bool barMenu = false;
         os_services::Insets reserved;
     };
 
@@ -93,6 +92,7 @@ private:
     void startServices();
     void wireActions();
     void reconcile();
+    void armCatcher();
 
     bool isOpen(PanelId panel) const;
     void close(PanelId panel);
@@ -103,6 +103,7 @@ private:
     void openSettings();
     void setAppearance();
     void revealDesktop(bool prepareOnly = false);
+    void playReveal();
     void concealDesktop();
     void revealLater();
     std::string status();

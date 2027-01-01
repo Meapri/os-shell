@@ -22,6 +22,23 @@ os_services_test(live_smoke)
 pkg_get_variable(WAYLAND_PROTOCOLS wayland-protocols pkgdatadir)
 pkg_get_variable(WAYLAND_SCANNER wayland-scanner wayland_scanner)
 set(XDG_SHELL ${WAYLAND_PROTOCOLS}/stable/xdg-shell/xdg-shell.xml)
+
+# ScreencopyService against a compositor of our own, for what a real one does only at a bad moment
+pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+os_services_test(screencopy_tests)
+target_link_libraries(screencopy_tests PRIVATE PkgConfig::WAYLAND_SERVER)
+target_include_directories(screencopy_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+foreach(xml ${SHELL_PROTOCOLS}/wlr-screencopy-unstable-v1.xml
+        ${WAYLAND_PROTOCOLS}/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
+        ${WAYLAND_PROTOCOLS}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml
+        ${WAYLAND_PROTOCOLS}/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml)
+    get_filename_component(name ${xml} NAME_WE)
+    add_custom_command(OUTPUT ${name}-server-protocol.h
+        COMMAND ${WAYLAND_SCANNER} server-header ${xml} ${name}-server-protocol.h
+        DEPENDS ${xml} VERBATIM)
+    target_sources(screencopy_tests PRIVATE ${name}-server-protocol.h)
+endforeach()
+
 add_custom_command(OUTPUT xdg-shell-client-protocol.h xdg-shell-protocol.c
     COMMAND ${WAYLAND_SCANNER} client-header ${XDG_SHELL} xdg-shell-client-protocol.h
     COMMAND ${WAYLAND_SCANNER} private-code ${XDG_SHELL} xdg-shell-protocol.c

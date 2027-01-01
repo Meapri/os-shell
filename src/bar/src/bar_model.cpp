@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <utility>
@@ -176,6 +177,50 @@ std::vector<AppGroup> groupApps(
     return groups;
 }
 
+void keepOrder(std::vector<AppGroup> &groups, const std::vector<AppGroup> &before) {
+    const auto place = [](const auto &list, const auto &wanted, auto name) {
+        return std::ranges::find(list, wanted, name) - list.begin(); // the end for what is new
+    };
+    const auto loose = std::ranges::find(groups, false, &AppGroup::pinned); // the pins come first, in their own order
+    std::stable_sort(loose, groups.end(), [&](const AppGroup &a, const AppGroup &b) {
+        return place(before, a.key, &AppGroup::key) < place(before, b.key, &AppGroup::key);
+    });
+    for (AppGroup &group : groups) {
+        const auto old = group.windows.size() > 1 ? std::ranges::find(before, group.key, &AppGroup::key) : before.end();
+        if (old != before.end()) {
+            std::ranges::stable_sort(group.windows, {}, [&](const std::string &window) { return place(old->windows, window, std::identity{}); });
+        }
+    }
+}
+
+const std::vector<AppRef> &PinnedApps::read(const os_services::DesktopAppsService &apps, size_t limit) {
+    Launches launches{.apps = apps.history().size()};
+    for (const auto &[id, record] : apps.history()) {
+        launches.count += record.count;
+        launches.last = std::max(launches.last, record.lastMs);
+    }
+    if (!known_ || launches != launches_ || ids_ != apps.pinnedIds()) {
+        known_ = true;
+        launches_ = launches;
+        ids_ = apps.pinnedIds();
+        refs_.clear();
+        for (const auto *app : apps.pinned(limit)) refs_.push_back({app->id, app->name});
+    }
+    return refs_;
+}
+
+std::vector<std::string> changePins(
+    std::vector<std::string> shown, const std::vector<std::string> &all, const std::string &app, bool pin, size_t limit
+) {
+    std::erase(shown, app);
+    const size_t last = std::min(shown.size(), std::max<size_t>(limit, 1) - 1);
+    for (const std::string &id : all) {
+        if (id != app && std::ranges::find(shown, id) == shown.end()) shown.push_back(id);
+    }
+    if (pin) shown.insert(shown.begin() + std::ptrdiff_t(last), app); // where the bar has it in any case
+    return shown;
+}
+
 AppClick clickApp(const AppGroup &group, const std::vector<HyprWindow> &windows) {
     if (!group.running()) {
         return {AppClick::Kind::Launch, {}};
@@ -254,6 +299,16 @@ std::vector<MenuRow> menuRows(const MenuItem &level, const std::optional<std::st
     return rows;
 }
 
+bool samePicture(const os_services::ImagePtr &a, const os_services::ImagePtr &b) {
+    return a == b || (a && b && a->width == b->width && a->height == b->height && a->pixels == b->pixels);
+}
+
+bool sameMenu(const MenuItem &a, const MenuItem &b) {
+    return a.id == b.id && a.label == b.label && a.iconName == b.iconName && a.enabled == b.enabled && a.visible == b.visible &&
+           a.separator == b.separator && a.submenu == b.submenu && a.toggle == b.toggle && a.checked == b.checked &&
+           samePicture(a.icon, b.icon) && std::ranges::equal(a.children, b.children, sameMenu);
+}
+
 const MenuItem *menuLevel(const MenuItem &root, const std::vector<int> &path) {
     const MenuItem *level = &root;
     for (const int id : path) {
@@ -264,6 +319,17 @@ const MenuItem *menuLevel(const MenuItem &root, const std::vector<int> &path) {
         level = &*next;
     }
     return level;
+}
+
+std::optional<MenuRefresh::Clock::duration> MenuRefresh::changed(Clock::time_point now) {
+    if (std::exchange(busy_, true)) return {};
+    return std::max(Clock::duration::zero(), next_ - now);
+}
+
+void MenuRefresh::answered(Clock::time_point now, bool news) {
+    busy_ = false;
+    pause_ = news ? kShortest : std::min(2 * pause_, kLongest);
+    next_ = now + pause_;
 }
 
 double menuRowHeight(const MenuRow &row) {

@@ -238,7 +238,9 @@ void EdgeBubblesPanel::press(size_t slot, bool secondary) {
         }
         auto *hypr = context_.services.hypr;
         const auto *window = hypr ? hypr->window(address) : nullptr;
-        if (!window || !window->parked()) return;
+        if (!window || !window->parked() || !clicks_.take(BubbleClicks::Clock::now())) return;
+        // Any click beside a popup closes it. The strip lies above what would see this one.
+        if (context_.actions.closeAllPopups) context_.actions.closeAllPopups();
         if (secondary) hypr->closeWindow(address);
         else hypr->unparkBubble(address, true);
     });

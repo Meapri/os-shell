@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -1024,6 +1025,8 @@ struct FakeHyprland {
     std::mutex mutex;
     std::map<std::string, std::string> replies;
     std::thread server;
+    std::atomic<int> asked = 0;
+    std::atomic<bool> holding = false, waiting = false; // an answer to j/clients
 
     FakeHyprland() {
         std::filesystem::create_directories(tmp.path + "/hypr/test");
@@ -1055,11 +1058,26 @@ struct FakeHyprland {
         for (int fd; (fd = accept4(requests, nullptr, nullptr, SOCK_CLOEXEC)) >= 0; close(fd)) {
             char b[4096];
             const ssize_t n = read(fd, b, sizeof b);
-            const std::lock_guard lock(mutex);
-            const auto found = replies.find(std::string(b, size_t(n > 0 ? n : 0)));
-            const std::string answer = found == replies.end() ? "unknown request" : found->second;
+            asked++;
+            const std::string request(b, size_t(n > 0 ? n : 0));
+            std::string answer;
+            {
+                const std::lock_guard lock(mutex);
+                const auto found = replies.find(request);
+                answer = found == replies.end() ? "unknown request" : found->second;
+            }
+            waiting = holding && request == "j/clients";
+            while (holding && waiting) usleep(1000);
+            waiting = false;
             [[maybe_unused]] const ssize_t written = write(fd, answer.data(), answer.size());
         }
+    }
+    void hold() { holding = true; }
+    bool held() const { return waiting; } // the answer is made, and not sent
+    void release() { holding = false; }
+    void cut(const std::string& rest) {
+        [[maybe_unused]] const ssize_t n = write(client, rest.data(), rest.size());
+        close(std::exchange(client, -1));
     }
     void reply(const std::string& request, std::string answer) {
         const std::lock_guard lock(mutex);
@@ -1160,6 +1178,203 @@ TEST(hyprland_recovers_from_a_broken_answer) {
     fake.windows(true);
     fake.event("openwindow>>b,1,two,two");
     CHECK(loop.runUntil([&] { return s.windows().size() == 2; }, 2000));
+}
+
+// What an event says has to be announced, also where the refresh after it finds nothing new
+TEST(hyprland_urgency_reaches_the_workspaces) {
+    FakeHyprland fake;
+    fake.windows(true);
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    loop.runFor(50);
+    bool urgent = false;
+    s.changed.connect([&] { urgent = s.userWorkspaces()[0].urgent; });
+
+    fake.event("urgent>>b");
+    CHECK(loop.runUntil([&] { return urgent; }, 1000));
+    // Focusing it ends that. The answer to j/clients is the same as before.
+    fake.event("activewindowv2>>b");
+    CHECK(loop.runUntil([&] { return !urgent; }, 1000));
+    loop.runFor(50);
+    CHECK(!s.userWorkspaces()[0].urgent);
+    CHECK(!s.window("0xb")->urgent);
+
+    // A window asks for attention before it was ever read
+    fake.windows(false);
+    fake.event("closewindow>>b");
+    CHECK(loop.runUntil([&] { return s.windows().size() == 1; }, 1000));
+    loop.runFor(50);
+    fake.windows(true);
+    fake.event("openwindow>>b,1,two,two\nurgent>>b");
+    CHECK(loop.runUntil([&] { return s.window("0xb") && s.window("0xb")->urgent && urgent; }, 1000));
+    // and one that closes again without having been read leaves nothing behind for the next at its address
+    fake.windows(false);
+    fake.event("closewindow>>b\nurgent>>b\nclosewindow>>b");
+    loop.runFor(50);
+    fake.windows(true);
+    fake.event("openwindow>>b,1,two,two");
+    CHECK(loop.runUntil([&] { return s.window("0xb") != nullptr; }, 1000));
+    CHECK(!s.window("0xb")->urgent);
+}
+
+TEST(hyprland_titles_that_change_during_a_refresh) {
+    FakeHyprland fake;
+    fake.windows(true);
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    loop.runFor(50);
+    const auto titled = [](const std::string& title) {
+        return R"([{"address":"0xa","mapped":true,"class":"one","title":")" + title
+            + R"(","workspace":{"id":1,"name":"1"},"focusHistoryID":0}])";
+    };
+
+    // Hyprland has answered with the old title, and the event about the new one is read before that answer
+    fake.reply("j/clients", titled("old"));
+    fake.hold();
+    fake.event("openwindow>>c,1,three,three");
+    REQUIRE(loop.runUntil([&] { return fake.held(); }, 1000));
+    fake.event("windowtitlev2>>a,new, with a comma");
+    CHECK(loop.runUntil([&] { return s.window("0xa")->title == "new, with a comma"; }, 1000));
+    fake.reply("j/clients", titled("new, with a comma"));
+    fake.release();
+    loop.runFor(200);
+    CHECK_EQ(s.window("0xa")->title, "new, with a comma");
+
+    // The same for a window that is not known yet
+    fake.reply("j/clients", "[]");
+    fake.event("closewindow>>a");
+    loop.runFor(50);
+    fake.reply("j/clients", titled("old"));
+    fake.hold();
+    fake.event("openwindow>>a,1,one,old");
+    REQUIRE(loop.runUntil([&] { return fake.held(); }, 1000));
+    fake.event("windowtitlev2>>a,new");
+    loop.runFor(30);
+    fake.reply("j/clients", titled("new"));
+    fake.release();
+    CHECK(loop.runUntil([&] { return s.window("0xa") && s.window("0xa")->title == "new"; }, 1000));
+}
+
+TEST(hyprland_changes_without_a_window_event) {
+    FakeHyprland fake;
+    fake.windows(true);
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    loop.runFor(50);
+    std::string layout;
+    int changes = 0;
+    s.changed.connect([&] { changes++; layout = s.layout(); });
+
+    // The layout alone
+    CHECK_EQ(s.layout(), "dwindle");
+    fake.reply("j/getoption general:layout", R"({"str":"scrolling"})");
+    fake.event("configreloaded>>");
+    CHECK(loop.runUntil([&] { return layout == "scrolling"; }, 1000));
+    // One that Hyprland refuses is shown for a moment and taken back
+    std::string failure;
+    s.actionFailed.connect([&](const std::string& e) { failure = e; });
+    s.setLayout("monocle");
+    CHECK(loop.runUntil([&] { return layout == "monocle"; }, 1000));
+    CHECK(loop.runUntil([&] { return layout == "scrolling"; }, 1000));
+    CHECK_EQ(failure, "unknown request");
+
+    // The focused window gets another class: Hyprland says so only with its focus
+    loop.runFor(50);
+    fake.reply("j/clients", R"([{"address":"0xa","mapped":true,"class":"renamed","workspace":{"id":1,"name":"1"},"focusHistoryID":0}])");
+    fake.event("activewindow>>renamed,title\nactivewindowv2>>a");
+    CHECK(loop.runUntil([&] { return s.window("0xa")->appClass == "renamed"; }, 1000));
+    // while its title, which comes the same way, costs no refresh
+    loop.runFor(50);
+    const int before = changes, asked = fake.asked;
+    fake.event("windowtitlev2>>a,t2\nactivewindow>>renamed,t2\nactivewindowv2>>a");
+    loop.runFor(100);
+    CHECK_EQ(changes, before + 1);
+    CHECK_EQ(fake.asked.load(), asked);
+
+    // A workspace changes its number
+    fake.reply("j/workspaces", R"([{"id":92,"name":"92","monitor":"eDP-1"}])");
+    fake.event("changeworkspaceid>>1,92");
+    CHECK(loop.runUntil([&] { return s.agentSpaces().size() == 1; }, 1000));
+
+    // update() reads everything, also while a smaller refresh is already on its way
+    fake.reply("j/monitors", R"([{"id":0,"name":"eDP-1","width":1920,"height":1200,"scale":2,"focused":true,"activeWorkspace":{"id":1,"name":"1"}}])");
+    fake.event("pin>>a,1");
+    s.event.connect([&](const std::string& name, const std::string&) { if (name == "pin") s.update(); });
+    CHECK(loop.runUntil([&] { return s.monitors()[0].scale == 2; }, 1000));
+}
+
+TEST(hyprland_addresses) {
+    FakeHyprland fake;
+    fake.reply("j/clients", R"([{"address":"0x55f4abcdef01","mapped":true,"class":"one","workspace":{"id":1,"name":"1"},"focusHistoryID":0}])");
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    for (const char* same : {"0x55f4abcdef01", "55f4abcdef01", "0x55F4ABCDEF01", "0X55f4abcdef01"}) CHECK(s.window(same));
+    for (const char* none : {"", "0x", "0x55f4abcdef0", "55f4abcdef01\"", "0x0x55f4abcdef01", "0x1234567890abcdef0"}) CHECK(!s.window(none));
+}
+
+// The scratchpad is over its workspace, which is the one Hyprland reports as active
+TEST(hyprland_focus_on_a_special_workspace_at_the_start) {
+    FakeHyprland fake;
+    fake.reply("j/monitors", R"([{"id":0,"name":"eDP-1","width":1920,"height":1200,"scale":1.5,"focused":true,)"
+                             R"("activeWorkspace":{"id":1,"name":"1"},"specialWorkspace":{"id":-99,"name":"special:special"}}])");
+    fake.reply("j/clients", R"([{"address":"0xa","mapped":true,"class":"one","workspace":{"id":-99,"name":"special:special"},"focusHistoryID":0}])");
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    REQUIRE(s.activeWindow() != nullptr);
+    CHECK_EQ(s.activeWindow()->address, "0xa");
+}
+
+// 2000 events at once: few refreshes, and the last state is the one that stays
+TEST(hyprland_event_storm_and_reconnect) {
+    FakeHyprland fake;
+    fake.windows(true);
+    HyprlandService s({.runtimeDir = fake.tmp.path, .signature = "test"});
+    EventLoop loop;
+    loop.add(s);
+    REQUIRE(s.start());
+    REQUIRE(loop.runUntil([&] { return s.ready(); }, 2000));
+    loop.runFor(50);
+    const int asked = fake.asked;
+    std::string storm;
+    for (int i = 0; i < 250; i++)
+        storm += "openwindow>>c,1,three,three\nmovewindowv2>>c,2,2\nactivewindowv2>>c\nfullscreen>>1\n"
+                 "changefloatingmode>>b,1\nworkspacev2>>2,2\nminimized>>c,1\nclosewindow>>c\n";
+    fake.windows(true, true);
+    fake.event(storm + "changefloatingmode>>b,1\nactivewindowv2>>b");
+    CHECK(loop.runUntil([&] { return s.activeWindow() && s.activeWindow()->address == "0xb"; }, 3000));
+    loop.runFor(150);
+    std::cout << "    " << fake.asked - asked << " requests for 2002 events\n";
+    CHECK(fake.asked - asked < 60);
+    CHECK(s.window("0xb")->floating);
+    CHECK_EQ(s.windows().size(), 2u);
+
+    // The connection breaks in the middle of a line; what happened meanwhile is read afterwards
+    bool lost = false, back = false;
+    s.changed.connect([&] { s.ready() ? back = lost : lost = true; });
+    fake.windows(false);
+    fake.cut("closewind");
+    CHECK(loop.runUntil([&] { return back; }, 3000));
+    CHECK(lost);
+    CHECK_EQ(s.windows().size(), 1u);
+    CHECK_EQ(s.activeWindow()->address, "0xa");
+    fake.windows(true);
+    fake.event("openwindow>>b,1,two,two");
+    CHECK(loop.runUntil([&] { return s.windows().size() == 2; }, 1000));
 }
 
 TEST(notification_plain_text) {

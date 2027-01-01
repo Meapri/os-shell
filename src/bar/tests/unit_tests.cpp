@@ -198,6 +198,87 @@ TEST(clicking_an_app) {
     CHECK(click("a", {windows[0], windows[2]}) == (AppClick{AppClick::Kind::Focus, "p"}));
 }
 
+// Hyprland moves a window that comes forward to the end of its list. Its tile must not jump along.
+TEST(tiles_keep_their_place) {
+    const auto keys = [](const std::vector<AppGroup> &groups) {
+        std::string all;
+        for (const auto &group : groups) all += group.key.substr(group.key.find(':') + 1) + " ";
+        return all;
+    };
+    const std::vector<AppRef> pins{{"firefox", "Firefox"}};
+    const auto a = window("a", "one"), b = window("b", "two"), c = window("c", "three"), a2 = window("a2", "one");
+    auto shown = groupApps(pins, {a, b, c, a2}, "c", lookup);
+    keepOrder(shown, {});
+    CHECK_EQ(keys(shown), "firefox one two three ");
+
+    const std::vector<HyprWindow> raised{b, c, a2, a};
+    auto next = groupApps(pins, raised, "a", lookup);
+    CHECK(keys(next) != keys(shown)); // or there is nothing to keep
+    keepOrder(next, shown);
+    CHECK_EQ(keys(next), "firefox one two three ");
+    CHECK(next[1].windows == (std::vector<std::string>{"a", "a2"})); // the menu lists them, and clicks walk through them
+    CHECK(next[1].focusedWindow == "a" && next[1].primaryWindow == "a");
+    CHECK(clickApp(next[1], raised) == (AppClick{AppClick::Kind::Focus, "a2"}));
+    CHECK(groupApps(pins, raised, "a", lookup) != shown);
+
+    // One goes, one comes, one gets a pin: the others stay in their order, and what is new is last
+    auto later = groupApps({{"firefox", "Firefox"}, {"kitty", "kitty"}}, {window("d", "four"), c, window("k", "kitty"), a}, "", lookup);
+    keepOrder(later, next);
+    CHECK_EQ(keys(later), "firefox kitty one three four ");
+}
+
+TEST(pins_follow_the_start_menu) {
+    const check::TempDir dir;
+    os_services::DesktopAppsService::Options options;
+    options.applicationDirs = {dir.path + "/applications"};
+    options.locale = "C";
+    options.historyPath = dir.path + "/history.json";
+    options.pinnedPath = dir.path + "/pinned.json";
+    for (const std::string id : {"ant", "bee", "cat"}) {
+        dir.write("applications/" + id + ".desktop", "[Desktop Entry]\nType=Application\nName=" + id + "\nExec=" + id + "\n");
+    }
+    os_services::DesktopAppsService apps(options);
+    apps.rescan();
+    REQUIRE(apps.apps().size() == 3);
+    const auto ids = [&](PinnedApps &pins, size_t limit) {
+        std::string all;
+        for (const auto &app : pins.read(apps, limit)) all += app.id + " ";
+        return all;
+    };
+    PinnedApps pins;
+    // Nothing chosen: what was launched comes first, and a launch says nothing
+    apps.remember("cat");
+    CHECK_EQ(ids(pins, 1), "cat ");
+    apps.remember("bee");
+    apps.remember("bee");
+    CHECK_EQ(ids(pins, 1), "bee ");
+    // A pin says nothing either
+    apps.setPinnedIds({"ant"});
+    CHECK_EQ(ids(pins, 8), "ant ");
+    apps.pin("cat");
+    CHECK_EQ(ids(pins, 8), "ant cat ");
+    apps.unpin("ant");
+    CHECK_EQ(ids(pins, 8), "cat ");
+    // What did not change is not read again, until somebody says that the apps did
+    std::filesystem::remove(dir.path + "/applications/cat.desktop");
+    apps.rescan();
+    CHECK_EQ(ids(pins, 8), "cat ");
+    pins.forget();
+    CHECK_EQ(ids(pins, 8), "");
+}
+
+TEST(the_bar_keeps_pins_it_does_not_show) {
+    using Ids = std::vector<std::string>;
+    const Ids all{"a", "b", "c", "d", "e"}, shown{"a", "b", "c"}; // of a bar with room for three
+    CHECK(changePins(shown, all, "b", false, 3) == (Ids{"a", "c", "d", "e"}));
+    CHECK(changePins(shown, all, "x", true, 3) == (Ids{"a", "b", "x", "c", "d", "e"})); // where the bar shows it
+    CHECK(changePins(shown, all, "e", true, 3) == (Ids{"a", "b", "e", "c", "d"}));      // a pin of the Start menu comes to the bar
+    CHECK(changePins({"a"}, {"a", "gone"}, "x", true, 3) == (Ids{"a", "x", "gone"}));
+    CHECK(changePins({}, {}, "x", true, 3) == (Ids{"x"}));
+    CHECK(changePins({"x"}, {"x"}, "x", false, 3).empty());
+    CHECK(changePins(shown, {}, "c", false, 3) == (Ids{"a", "b"})); // nothing was chosen so far: what the bar shows is now
+}
+
 TEST(tiles_share_the_room) {
     auto fit = fitTiles(440, 8, 44, 34);
     CHECK(fit.slot == 44 && fit.visible == 8 && !fit.overflow);
@@ -248,6 +329,59 @@ TEST(menu_tree) {
     CHECK_EQ(stepMenuRow({}, -1, 1), -1);
 }
 
+TEST(menus_tell_what_changed) {
+    MenuItem root;
+    root.children = {item(1, "Open"), item(2, "More")};
+    root.children[1].children = {item(20, "Deep")};
+    CHECK(sameMenu(root, root));
+    const auto differs = [&](auto change) {
+        MenuItem other = root;
+        change(other);
+        return !sameMenu(root, other) && !sameMenu(other, root);
+    };
+    CHECK(differs([](MenuItem &m) { m.children[0].label = "Close"; }));
+    CHECK(differs([](MenuItem &m) { m.children[0].enabled = false; }));
+    CHECK(differs([](MenuItem &m) { m.children[0].visible = false; }));
+    CHECK(differs([](MenuItem &m) { m.children[0].checked = true; }));
+    CHECK(differs([](MenuItem &m) { m.children[0].toggle = MenuItem::Toggle::Radio; }));
+    CHECK(differs([](MenuItem &m) { m.children[0].iconName = "x"; }));
+    CHECK(differs([](MenuItem &m) { m.children[1].children[0].label = "Deeper"; }));
+    CHECK(differs([](MenuItem &m) { m.children.pop_back(); }));
+    CHECK(differs([](MenuItem &m) { m.children[0].icon = std::make_shared<os_services::RgbaImage>(); }));
+    // An app sends its pictures anew with every answer
+    auto picture = std::make_shared<os_services::RgbaImage>();
+    picture->width = picture->height = 1;
+    picture->pixels = {1, 2, 3, 4};
+    MenuItem first = root, second = root;
+    first.children[0].icon = picture;
+    second.children[0].icon = std::make_shared<os_services::RgbaImage>(*picture);
+    CHECK(sameMenu(first, second));
+}
+
+// An app that says its menu changed whenever somebody asks for it
+TEST(menus_are_not_asked_for_without_end) {
+    using namespace std::chrono_literals;
+    MenuRefresh refresh;
+    MenuRefresh::Clock::time_point now{100s};
+    const auto end = now + 10s;
+    CHECK(refresh.changed(now) == MenuRefresh::Clock::duration::zero()); // the first time at once
+    CHECK(!refresh.changed(now)); // while it is being asked
+    int asked = 0;
+    for (; now < end; ++asked) {
+        refresh.answered(now, false);
+        const auto wait = refresh.changed(now + 1ms);
+        REQUIRE(wait.has_value());
+        CHECK(*wait <= MenuRefresh::kLongest);
+        now += 1ms + *wait;
+    }
+    CHECK(asked > 2 && asked < 12);
+    refresh.answered(now, true); // news: as quick as at first
+    const auto wait = refresh.changed(now);
+    CHECK(wait == MenuRefresh::kShortest);
+    refresh.answered(now, true);
+    CHECK(refresh.changed(now + 1min) == MenuRefresh::Clock::duration::zero());
+}
+
 TEST(popups_stay_on_screen) {
     const SizeD size{200, 300};
     CHECK(popupOrigin(BarEdge::Bottom, {600, 752, 36, 40}, size, kScreen) == (PointD{518, 444}));
@@ -288,6 +422,26 @@ TEST(popups_stay_off_the_bar) {
                              : edge == BarEdge::Left  ? at.x - bar.right()
                                                       : bar.x - (at.x + size.width), 8.0);
                 }
+            }
+        }
+    }
+}
+
+// Every tile along every edge of the 1280x800 screen, with the sizes MenuPopup gives a menu
+TEST(menus_fit_beside_every_edge) {
+    for (const BarEdge edge : {BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right}) {
+        const auto g = barGeometry(edge, false, kScreen);
+        const RectD bar{g.surfaceOrigin.x + g.bar.x, g.surfaceOrigin.y + g.bar.y, g.bar.width, g.bar.height};
+        const double beside = barDepth(g.vertical) + kGap + kEndMargin, along = 2 * kEndMargin;
+        const double tallest = kScreen.height - (g.vertical ? along : beside);
+        for (const SizeD size : {SizeD{184, 42}, SizeD{296, 400}, SizeD{296, tallest}}) {
+            for (double at = 0; at <= g.length() - 30; at += 2) {
+                const RectD tile = g.vertical ? RectD{bar.x, bar.y + at, bar.width, 30} : RectD{bar.x + at, bar.y, 30, bar.height};
+                const auto origin = popupOrigin(edge, tile, size, kScreen);
+                const RectD menu{origin.x, origin.y, size.width, size.height};
+                const bool inside = menu.x >= 8 && menu.y >= 8 && menu.right() <= 1272 && menu.bottom() <= 792;
+                const bool clear = menu.right() <= bar.x || menu.x >= bar.right() || menu.bottom() <= bar.y || menu.y >= bar.bottom();
+                CHECK(inside && clear);
             }
         }
     }

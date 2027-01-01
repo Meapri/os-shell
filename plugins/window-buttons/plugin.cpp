@@ -160,7 +160,8 @@ class Titlebar : public IHyprWindowDecoration {
     void updateWindow(PHLWINDOW) override {}
     void damageEntire() override {
         const auto w = window.lock();
-        if (validMapped(w) && shown()) g_pHyprRenderer->damageBox(global(w->presentation().renderPresentation()).expand(1));
+        // A title that changes on another workspace or in a hidden tab is no reason to draw
+        if (validMapped(w) && shown() && !w->isHidden() && g_pHyprRenderer->shouldRenderWindow(w)) g_pHyprRenderer->damageBox(global(w->presentation().renderPresentation()).expand(1));
     }
     void draw(Render::CRenderContext &ctx, PHLMONITOR monitor, const float &a, const Render::SWindowRenderPresentation &presentation) override;
     bool onInputOnDeco(eInputType type, const Vector2D &at, std::any data) override;
@@ -190,7 +191,9 @@ class Titlebar : public IHyprWindowDecoration {
     PHLWINDOWREF window;
     titlebar::State state;
     std::optional<Vector2D> dragFrom; // pressed on the empty part, not moved yet
-    bool tookRoom = false;            // the window was made smaller to make room for the bar
+    bool settled = false;             // the window has had its chance to make room for the bar...
+    bool tookRoom = false;            // ...and did
+    bool gone = false;                // unmapped: the bar only stays for the picture that fades out
 
   private:
     void refresh(double width, double scale);
@@ -225,15 +228,18 @@ struct Plugin {
 
     titlebar::Look look;
     std::unordered_map<const CWindow *, SP<Titlebar>> bars;
+    titlebar::Taken taken;
     CFunctionHook *textures = nullptr;
 
   private:
     void watch(const PHLWINDOW &w);
     void forget(const CWindow *w);
     void add(const PHLWINDOW &w, bool opened);
+    SP<Titlebar> detach(const PHLWINDOW &w);
     void remove(const PHLWINDOW &w);
     void settle(const PHLWINDOW &w, Titlebar &bar);
-    void moved(const Vector2D &at);
+    void letGo();
+    void moved();
     void clicked(const IPointer::SButtonEvent &e, Event::SCallbackInfo &info);
     void touched(const ITouch::SDownEvent &e, Event::SCallbackInfo &info);
     PHLWINDOW top(const Vector2D &at) const;
@@ -241,9 +247,10 @@ struct Plugin {
     std::vector<CHyprSignalListener> m_listeners;
     std::unordered_map<const CWindow *, CHyprSignalListener> m_requests;
     WP<Titlebar> m_touch; // took a finger down, and wants it up
+    PHLMONITORREF m_touchOn;
     int32_t m_finger = 0;
     Vector2D m_touchAt;
-    bool m_busy = false, m_edge = false, m_held = false;
+    bool m_busy = false, m_edge = false;
 };
 std::unique_ptr<Plugin> host;
 
@@ -342,7 +349,8 @@ void Plugin::consider(const PHLWINDOW &w, bool opened) {
     if (!w || m_busy) return; // giving a window its bar resizes it, which is news as well
     m_busy = true;
     auto *bar = of(w.get());
-    if (wantsTitlebar(w, bar)) {
+    if (bar && bar->gone) { // on its way out nothing changes any more
+    } else if (wantsTitlebar(w, bar)) {
         if (!bar) add(w, opened);
         else settle(w, *bar);
     } else if (bar) remove(w);
@@ -350,13 +358,15 @@ void Plugin::consider(const PHLWINDOW &w, bool opened) {
 }
 
 void Plugin::add(const PHLWINDOW &w, bool opened) {
+    // Not through HyprlandAPI: that keeps the address of every bar there ever was, and on unloading removes whatever
+    // decoration lives there by then.
     const auto bar = makeShared<Titlebar>(w);
-    if (!HyprlandAPI::addWindowDecoration(plugin, w, bar)) return;
     bars[w.get()] = bar;
+    w->presentation().addDecoration(bar);
     // The window keeps the space it has, bar included. One that just opened at a size of its own keeps that size.
     const bool ownSize = fixedSize(w) || (opened && w->isFloating() && !w->m_ruleApplicator->static_.size.has_value());
     if (!ownSize) return settle(w, *bar);
-    bar->tookRoom = true;
+    bar->settled = bar->tookRoom = true;
     if (!w->isFloating() || Fullscreen::controller()->isFullscreen(w)) return;
     CBox box = w->layoutTarget()->position();
     box.y += kHeight / 2.0;
@@ -366,24 +376,29 @@ void Plugin::add(const PHLWINDOW &w, bool opened) {
 
 // Tiled and maximized windows are placed around their bar by Hyprland itself
 void Plugin::settle(const PHLWINDOW &w, Titlebar &bar) {
-    if (bar.tookRoom || !w->isFloating() || Fullscreen::controller()->isFullscreen(w)) return;
-    bar.tookRoom = true;
+    if (bar.settled || !w->isFloating() || Fullscreen::controller()->isFullscreen(w)) return;
+    bar.settled = true;
     CBox box = w->layoutTarget()->position();
     if (box.h <= kHeight * 2) return;
+    bar.tookRoom = true;
     box.y += kHeight;
     box.h -= kHeight;
     g_layoutManager->setTargetGeom(box, w->layoutTarget());
 }
 
-void Plugin::remove(const PHLWINDOW &w) {
+SP<Titlebar> Plugin::detach(const PHLWINDOW &w) {
     const auto it = bars.find(w.get());
-    if (it == bars.end()) return;
+    if (it == bars.end()) return nullptr;
     const auto bar = it->second;
     bar->damageEntire();
     bars.erase(it);
-    HyprlandAPI::removeWindowDecoration(plugin, bar.get());
-    if (w->presentation().containsDecoration(bar.get())) w->presentation().removeDecoration(bar.get());
-    if (!validMapped(w) || !bar->tookRoom || !w->isFloating() || Fullscreen::controller()->isFullscreen(w) || fixedSize(w)) return;
+    w->presentation().removeDecoration(bar.get());
+    return bar;
+}
+
+void Plugin::remove(const PHLWINDOW &w) {
+    const auto bar = detach(w);
+    if (!bar || !validMapped(w) || !bar->tookRoom || !w->isFloating() || Fullscreen::controller()->isFullscreen(w) || fixedSize(w)) return;
     CBox box = w->layoutTarget()->position();
     box.y -= kHeight;
     box.h += kHeight;
@@ -399,16 +414,19 @@ void Plugin::forget(const CWindow *w) {
 
 void Titlebar::refresh(double width, double scale) {
     const auto w = window.lock();
+    // The window can leave the cursor behind, which is no movement of the cursor
+    if (state.pressed == Button::none && !box().containsPoint(g_pInputManager->getMouseCoordsInternal())) state.hovered = Button::none;
     state.focused = Desktop::focusState()->window() == w;
     state.maximized = maximized(w);
     Drawn now{host->look, state, w->metadata().title(), width, scale};
     const bool all = !m_drawn || m_drawn->look != now.look || m_drawn->scale != scale;
+    const auto block = [](double width) { return std::min(width, titlebar::kBlock); };
     const auto texture = [](cairo_surface_t *picture) {
         auto made = g_pHyprRenderer->createTexture(picture);
         cairo_surface_destroy(picture);
         return made;
     };
-    if (all || m_drawn->state != now.state) m_buttons = texture(titlebar::drawButtons(now.look, state, scale));
+    if (all || m_drawn->state != now.state || block(m_drawn->width) != block(width)) m_buttons = texture(titlebar::drawButtons(now.look, state, scale, width));
     if (all || m_drawn->title != now.title || m_drawn->width != width || m_drawn->state.focused != state.focused) {
         const auto room = titlebar::titleWidth(width);
         m_title = room && !now.title.empty() ? texture(titlebar::drawTitle(now.look, now.title, state.focused, *room, scale)) : nullptr;
@@ -421,7 +439,7 @@ void Titlebar::draw(Render::CRenderContext &ctx, PHLMONITOR monitor, const float
     if (!host || !validMapped(w) || !shown()) return;
     const double scale = monitor->m_scale;
     const CBox at = global(presentation).translate(-monitor->m_position);
-    if (at.w < titlebar::kBlock || m_assigned.empty()) return;
+    if (at.w < 1 || m_assigned.empty()) return;
     refresh(at.w, scale);
     // The lower edge is where Hyprland puts the window's first row of pixels
     CBox surface = CBox{at.x, at.y + at.h, at.w, 100}.scale(scale).round();
@@ -487,6 +505,7 @@ void run(const PHLWINDOW &w, Button button) {
 
 void Titlebar::press(const Vector2D &local, bool touch) {
     const auto w = window.lock();
+    if (g_pSeatManager->m_seatGrab) g_pSeatManager->setGrab(nullptr); // an open menu closes, as with a press anywhere else
     if (Desktop::focusState()->window() != w) Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_CLICK);
     if (w->isFloating()) Desktop::windowState()->raise(w);
     const auto button = titlebar::buttonAt(local.x, local.y, box().w, host->look.left);
@@ -536,9 +555,12 @@ bool Titlebar::onInputOnDeco(eInputType type, const Vector2D &at, std::any data)
     if (type == INPUT_TYPE_AXIS) return true;
     if (type != INPUT_TYPE_BUTTON) return false;
     const auto e = std::any_cast<IPointer::SButtonEvent>(data);
+    const bool pressed = e.state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (pressed) host->taken.take(e.button);
+    else if (!host->taken.forget(e.button)) return false; // pressed in the app, which waits for it
     if (e.button != kLeftButton) return true;
     const Vector2D local = at - box().pos();
-    if (e.state == WL_POINTER_BUTTON_STATE_PRESSED) press(local, false);
+    if (pressed) press(local, false);
     else release(local);
     return true;
 }
@@ -557,36 +579,54 @@ bool onEdge(const Titlebar &bar, const Vector2D &at) {
     return !box.containsPoint(at) && at.y < box.y + box.h && box.copy().expand(w->presentation().borderSize() + *extends).containsPoint(at);
 }
 
-bool pointerIsFree() { // a panel or the lock screen may be above everything
-    if (g_pSessionLockManager->isSessionLocked()) return false;
-    const auto focus = g_pSeatManager->m_state.pointerFocus.lock();
-    const auto surface = focus ? CWLSurface::fromResource(focus) : nullptr;
-    return !surface || !surface->view() || surface->view()->type() != VIEW_TYPE_LAYER_SURFACE;
+bool covered(const Vector2D &at) { // a panel or the lock screen may be above everything
+    if (g_pSessionLockManager->isSessionLocked()) return true;
+    const auto m = State::monitorState()->query().vec(at).run();
+    if (!m) return true;
+    Vector2D local;
+    PHLLS layer;
+    const auto hit = Desktop::viewState()->hitTest();
+    if (hit.layerPopupSurfaceAt(at, m, &local, &layer)) return true;
+    for (const auto level : {ZWLR_LAYER_SHELL_V1_LAYER_TOP, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY})
+        if (hit.layerSurfaceAt(at, &m->m_layerSurfaceLayers[level], &local, &layer)) return true;
+    return false;
 }
 
-void Plugin::moved(const Vector2D &at) {
+void Plugin::letGo() { // but for the one under a finger
+    for (const auto &[w, bar] : bars)
+        if (m_touch != bar) bar->letGo();
+}
+
+void Plugin::moved() {
     if (bars.empty()) return;
-    const auto dragging = g_layoutManager->dragController()->target();
-    Titlebar *over = nullptr;
-    bool edge = false;
-    for (const auto &[w, bar] : bars) {
-        if (!validMapped(bar->window) || !bar->shown()) continue;
-        if (bar->dragFrom) {
+    // A release can get lost: to a panel, a bind, another plugin, the lock screen
+    if (!g_pInputManager->hasHeldButtons() || g_pSessionLockManager->isSessionLocked()) letGo();
+    for (const auto &[w, bar] : bars)
+        if (bar->dragFrom && validMapped(bar->window) && bar->shown()) {
             const auto keep = bar; // whatever the drag sets off
-            return keep->drag(at);
+            return keep->drag(g_pInputManager->getMouseCoordsInternal());
         }
-        if (dragging) continue;
-        if (bar->box().containsPoint(at)) over = bar.get();
-        else if (onEdge(*bar, at)) edge = edge || top(at).get() == w;
+    const auto at = g_pInputManager->getMouseCoordsInternal(); // the event has whole points only
+    const Titlebar *over = nullptr;
+    bool edge = false;
+    if (!g_layoutManager->dragController()->target() && std::ranges::any_of(bars, [&](const auto &entry) {
+            const auto &bar = *entry.second;
+            return validMapped(bar.window) && bar.shown() && (bar.box().containsPoint(at) || onEdge(bar, at));
+        })) {
+        const auto w = top(at); // of several titlebars at the same place only this one's
+        const auto *bar = w ? of(w.get()) : nullptr;
+        if (bar && bar->shown() && !w->hasPopupAt(at) && !covered(at)) {
+            if (bar->box().containsPoint(at)) over = bar;
+            else edge = onEdge(*bar, at);
+        }
     }
-    if (over && (top(at).get() != over->window.get() || !pointerIsFree())) over = nullptr;
     for (const auto &[w, bar] : bars) {
-        const CBox box = bar->window.expired() ? CBox{} : bar->box();
+        const CBox box = bar.get() == over ? bar->box() : CBox{};
         const auto button = bar.get() == over ? titlebar::buttonAt(at.x - box.x, at.y - box.y, box.w, look.left) : Button::none;
         // While one is held down, only that one answers
         bar->hover(bar->state.pressed != Button::none && button != bar->state.pressed ? Button::none : button);
     }
-    edge = edge && pointerIsFree() && !m_held;
+    edge = edge && !g_pInputManager->hasHeldButtons();
     if (edge == m_edge) return;
     m_edge = edge;
     // Before Hyprland looks at the edges it knows itself, so it has the last word
@@ -596,39 +636,40 @@ void Plugin::moved(const Vector2D &at) {
 
 // Before the config's binds and the titlebars see it
 void Plugin::clicked(const IPointer::SButtonEvent &e, Event::SCallbackInfo &info) {
+    const bool pressed = e.state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (pressed) taken.forget(e.button); // a release that never came does not count for this one
     if (e.button != kLeftButton) return;
-    m_held = e.state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (pressed) letGo();
     const auto at = g_pInputManager->getMouseCoordsInternal();
-    if (e.state != WL_POINTER_BUTTON_STATE_PRESSED) {
+    if (!pressed) {
         for (const auto &[w, bar] : bars) // let go somewhere else
             if (!bar->window.expired() && !bar->box().containsPoint(at)) bar->letGo();
             else bar->dragFrom.reset();
         return;
     }
-    if (!pointerIsFree() || g_layoutManager->dragController()->target()) return;
+    if (bars.empty() || g_layoutManager->dragController()->target() || g_pInputManager->getClickMode() != CLICKMODE_DEFAULT) return;
     const auto w = top(at);
     const auto *bar = w ? of(w.get()) : nullptr;
-    if (!bar || !bar->shown() || !onEdge(*bar, at) || w->hasPopupAt(at)) return;
+    if (!bar || !bar->shown() || !onEdge(*bar, at) || w->hasPopupAt(at) || covered(at)) return;
     // The app must not see this press. The release then finds nobody who holds the button, and only ends the drag.
     info.cancelled = true;
+    if (g_pSeatManager->m_seatGrab) g_pSeatManager->setGrab(nullptr);
     g_layoutManager->beginDragTarget(w->layoutTarget(), MBIND_RESIZE, std::nullopt, true);
 }
 
 void Plugin::touched(const ITouch::SDownEvent &e, Event::SCallbackInfo &info) {
-    if (bars.empty() || !e.device || !m_touch.expired() || g_pSessionLockManager->isSessionLocked()) return;
+    if (const auto bar = m_touch.lock(); bar && e.touchID == m_finger) bar->letGo(), m_touch.reset(); // its end got lost
+    if (bars.empty() || !e.device || !m_touch.expired()) return;
     auto m = State::monitorState()->query().name(e.device->m_boundOutput).run();
     if (!m) m = Desktop::focusState()->monitor();
     if (!m) return;
     const Vector2D at = m->m_position + e.pos * m->m_size;
     const auto w = top(at);
     const auto it = w ? bars.find(w.get()) : bars.end();
-    if (it == bars.end() || !it->second->shown() || !it->second->box().containsPoint(at) || w->hasPopupAt(at)) return;
-    Vector2D local;
-    PHLLS layer;
-    for (const auto level : {ZWLR_LAYER_SHELL_V1_LAYER_TOP, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY})
-        if (Desktop::viewState()->hitTest().layerSurfaceAt(at, &m->m_layerSurfaceLayers[level], &local, &layer)) return;
+    if (it == bars.end() || !it->second->shown() || !it->second->box().containsPoint(at) || w->hasPopupAt(at) || covered(at)) return;
     info.cancelled = true;
     m_touch = it->second;
+    m_touchOn = m;
     m_finger = e.touchID;
     m_touchAt = at - it->second->box().pos();
     const auto keep = it->second;
@@ -649,8 +690,12 @@ CFunctionHook *hook(const std::string &name, const std::string &arguments, void 
 
 void Plugin::configure(const titlebar::Look &wanted) {
     if (wanted == look) return;
+    const bool turned = wanted.left != look.left;
     look = wanted;
-    for (const auto &[w, bar] : bars) bar->damageEntire();
+    for (const auto &[w, bar] : bars) {
+        if (turned) bar->letGo(), bar->hover(Button::none); // the button is no longer under the cursor
+        bar->damageEntire();
+    }
 }
 
 Plugin::Plugin() {
@@ -658,8 +703,14 @@ Plugin::Plugin() {
     auto &on = Event::bus()->m_events;
     const auto listen = [this](auto &event, auto what) { m_listeners.push_back(event.listen(std::move(what))); };
     listen(on.window.create, [this](PHLWINDOW w) { watch(w); });
-    listen(on.window.open, [this](PHLWINDOW w) { watch(w); consider(w, true); });
-    listen(on.window.close, [this](PHLWINDOW w) { bars.erase(w.get()); }); // the window keeps the decoration while it fades
+    listen(on.window.open, [this](PHLWINDOW w) {
+        if (w) detach(w); // hidden and shown again, it still has the bar from before
+        watch(w);
+        consider(w, true);
+    });
+    listen(on.window.close, [this](PHLWINDOW w) {
+        if (auto *bar = w ? of(w.get()) : nullptr) bar->letGo(), bar->gone = true;
+    });
     listen(on.window.destroy, [this](PHLWINDOWREF w) { forget(w.get()); });
     listen(on.window.updateState, [this](PHLWINDOW w, const SWindowStateUpdate &) { consider(w); });
     listen(on.window.pin, [this](PHLWINDOW w) { consider(w); });
@@ -675,16 +726,14 @@ Plugin::Plugin() {
     listen(on.window.title, [this](PHLWINDOW w) {
         if (auto *bar = w ? of(w.get()) : nullptr) bar->damageEntire();
     });
-    listen(on.input.mouse.move, [this](Vector2D at, Event::SCallbackInfo &) { moved(at); });
+    listen(on.input.mouse.move, [this](Vector2D, Event::SCallbackInfo &) { moved(); });
     listen(on.input.mouse.button, [this](IPointer::SButtonEvent e, Event::SCallbackInfo &info) { clicked(e, info); });
     listen(on.input.touch.down, [this](ITouch::SDownEvent e, Event::SCallbackInfo &info) { touched(e, info); });
     listen(on.input.touch.motion, [this](ITouch::SMotionEvent e, Event::SCallbackInfo &info) {
         if (m_touch.expired() || e.touchID != m_finger) return;
         info.cancelled = true;
         const auto bar = m_touch.lock();
-        const auto w = bar->window.lock();
-        const auto m = w ? w->m_monitor.lock() : nullptr;
-        if (m) m_touchAt = m->m_position + e.pos * m->m_size - bar->box().pos();
+        if (const auto m = m_touchOn.lock(); m && !bar->window.expired()) m_touchAt = m->m_position + e.pos * m->m_size - bar->box().pos();
     });
     listen(on.input.touch.up, [this](ITouch::SUpEvent e, Event::SCallbackInfo &info) {
         if (m_touch.expired() || e.touchID != m_finger) return;
@@ -696,8 +745,9 @@ Plugin::Plugin() {
             bar->hover(Button::none);
         }
     });
-    listen(on.input.touch.cancel, [this](ITouch::SCancelEvent, Event::SCallbackInfo &) {
-        if (const auto bar = m_touch.lock()) bar->letGo();
+    listen(on.input.touch.cancel, [this](ITouch::SCancelEvent e, Event::SCallbackInfo &) {
+        if (e.touchID != m_finger) return;
+        if (const auto bar = m_touch.lock()) bar->letGo(), bar->hover(Button::none);
         m_touch.reset();
     });
 }
@@ -707,10 +757,10 @@ Plugin::~Plugin() {
     m_requests.clear();
     m_busy = true;
     if (m_edge) Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_WINDOW_EDGE);
-    for (const auto &w : std::vector(Desktop::windowState()->windows())) {
-        remove(w);
+    for (const auto &[w, bar] : std::unordered_map(bars)) // those of windows that are fading out, too
+        if (const auto window = bar->window.lock()) remove(window);
+    for (const auto &w : std::vector(Desktop::windowState()->windows()))
         if (validMapped(w)) tellCapabilities(w, false);
-    }
     bars.clear();
     HyprlandAPI::removeFunctionHook(plugin, textures);
 }

@@ -525,7 +525,12 @@ void Overlay::ensureHost() {
     if (keyHandler_) {
         host_->setKeyHandler(keyHandler_);
     }
-    host_->setClosedHandler([this] { later_.run([this] { hide(); }); });
+    // Asked for again by then, it is up once more and stays
+    host_->setClosedHandler([this] {
+        later_.run([this, opening = opening_] {
+            if (opening == opening_) hide();
+        });
+    });
 }
 
 LinuxHost &Overlay::host() {
@@ -557,6 +562,7 @@ void Overlay::open(const std::string &output, double duration, std::function<voi
     hideTimer_.stop();
     trimTimer_.stop();
     open_ = true;
+    ++opening_;
     const bool outputChanged = output != output_;
     output_ = output;
     const bool freshHost = !host_;
@@ -579,6 +585,9 @@ void Overlay::open(const std::string &output, double duration, std::function<voi
 // longer than that to come up: what it brings in would pop. So it starts once the first frame has been handed over,
 // or without one after a quarter of a second.
 void Overlay::enterWhenSeen() {
+    if (!host_ || !enter_) {
+        return;
+    }
     if (host_->surface().stats().presents == framesBefore_ && enterLooks_++ < kEnterLooks) {
         enterTimer_.start(std::chrono::milliseconds(4));
         return;
@@ -610,6 +619,7 @@ void Overlay::close(double duration, std::function<void()> leave, std::function<
     open_ = false;
     trimTimer_.stop();
     enterTimer_.stop();
+    enter_ = nullptr;
     after_ = std::move(after);
     easeOut(duration, leave);
     // A timer and not the animation's end, which never comes while the output is off
@@ -632,30 +642,42 @@ void Overlay::hide() {
     hideTimer_.stop();
     trimTimer_.stop();
     enterTimer_.stop();
+    enter_ = nullptr;
     open_ = false;
     if (onWillHide) {
         onWillHide();
     }
-    if (host_) {
-        retiredFrames_ += host_->surface().stats().presents;
-        host_->hide();
+    if (open_) {
+        return; // opened again from there
     }
+    retire();
     if (onHidden) {
         onHidden();
-    }
-    if (host_) {
-        // Release the Vulkan LayerRenderer, pipelines, and Window while the overlay is closed;
-        // root_ stays alive so listeners and MenuPopup's card can re-mount on the next open().
-        auto oldHost = std::move(host_);
-        if (root_) {
-            root_->removeFromSuperview();
-        }
-        oldHost.reset();
-        ::malloc_trim(0);
     }
     if (after_) {
         afterTimer_.start(std::chrono::milliseconds(20));
     }
+}
+
+// Releases the Vulkan renderer, its pipelines and the window. root_ stays for the next time. Off the screen at once, but
+// destroyed only after the current event: that may be a key or a click the host is still in the middle of handing out.
+void Overlay::retire() {
+    if (!host_) {
+        return;
+    }
+    host_->hide();
+    retiredFrames_ += host_->surface().stats().presents;
+    // A view belongs to one controller, and root_ may be wanted in the next host before this one is gone
+    const auto controller = host_->contentWindow()->rootViewController();
+    host_->contentWindow()->setRootViewController(nullptr);
+    if (controller) {
+        controller->setView(nullptr);
+    }
+    retired_.push_back(std::move(host_));
+    later_.run([this] {
+        retired_.clear();
+        ::malloc_trim(0);
+    });
 }
 
 wayland::OutputInfo outputInfo(const wayland::WaylandApp &app, const std::string &name) {

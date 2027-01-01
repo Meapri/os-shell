@@ -14,11 +14,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace os_services {
 namespace {
 
 constexpr int kCaptureTimeoutMs = 4000;
+constexpr int kWindowTimeoutMs = 1500; // drawn with the next frame or, outside the screen, never
+constexpr int kEmptyTimeoutMs = 500;  // for a window without a size to get one
+constexpr int kCapturesMax = 4;       // single shots at a time: each holds a picture in full size
+constexpr int kStalledMs = 200;       // from then on one only waits and holds up nobody
 constexpr int kStillFrames = 4;       // equal pictures before the preview slows down
 constexpr int kStillIntervalMs = 500; // the slowest it gets
 constexpr int kRetriesMax = 5;
@@ -139,10 +144,11 @@ struct ScreencopyService::Capture {
     uint32_t bufferFormat = 0;
 
     bool started = false, waiting = false, flipped = false, received = false;
+    bool lookedAgain = false, secondConnection = false;
     int retries = 0;
     ImagePtr shown;      // last picture of a live preview
     int unchanged = 0;   // how many times in a row it came again
-    int64_t requestedAt = 0;
+    int64_t requestedAt = 0, startedAt = 0;
     Reactor::Id timeout = 0;
 
     ~Capture() {
@@ -152,6 +158,7 @@ struct ScreencopyService::Capture {
         if (source) ext_image_capture_source_v1_destroy(source);
         dropBuffer();
     }
+    int timeoutMs() const { return target.kind == CaptureTarget::Kind::Window ? kWindowTimeoutMs : kCaptureTimeoutMs; }
     void dropFrame() {
         if (wlrFrame) zwlr_screencopy_frame_v1_destroy(wlrFrame);
         if (frame) ext_image_copy_capture_frame_v1_destroy(frame);
@@ -256,13 +263,20 @@ struct ScreencopyService::Listeners {
             Capture& c = capture(d);
             c.constraintsStarted = false;
             PixelLayout layout{};
-            if (!pixelLayout(c.format, layout)) {
+            if (c.formatScore <= 0 || !pixelLayout(c.format, layout)) {
                 c.self->frameFailed(c, "no usable pixel format", false);
+                return;
+            }
+            if (c.width <= 0 || c.height <= 0) {
+                // A window that is only just opening. Another round follows when it has a size.
+                c.constrained = false;
+                if (!c.live) c.self->arm(c, kEmptyTimeoutMs, "the source is empty");
                 return;
             }
             c.stride = c.width * layout.bytes;
             // Later rounds announce a new size. The frame in flight then fails and asks again.
             if (std::exchange(c.constrained, true)) return;
+            if (!c.live) c.self->arm(c, c.timeoutMs(), "timed out");
             c.self->nextFrame(c);
         },
         .stopped = [](void* d, ext_image_copy_capture_session_v1*) {
@@ -401,8 +415,25 @@ ScreencopyService::ScreencopyService(std::string display) : display_(std::move(d
     };
     wayland_.onDisconnected = [this] {
         const bool wasLive = hasPreview_ && visible_;
+        // Hyprland breaks the connection when it is asked for a window that has closed this moment. The
+        // others get a second chance on a new one, where that window is no longer listed.
+        std::vector<std::unique_ptr<Capture>> again;
+        for (const auto& c : captures_) {
+            if (c->live || c->secondConnection) continue;
+            auto copy = std::make_unique<Capture>();
+            copy->self = this;
+            copy->target = c->target;
+            copy->reply = std::move(c->reply);
+            c->reply = {};
+            copy->maxWidth = c->maxWidth;
+            copy->maxHeight = c->maxHeight;
+            copy->secondConnection = true;
+            again.push_back(std::move(copy));
+        }
         teardown("the connection to the compositor broke");
-        if (wasLive) previewFailed.emit("the connection to the compositor broke");
+        const bool resumed = !again.empty() && ensureConnected(); // the preview then starts by itself
+        for (auto& capture : again) add(std::move(capture));
+        if (wasLive && !resumed) previewFailed.emit("the connection to the compositor broke");
     };
 }
 
@@ -445,7 +476,8 @@ void ScreencopyService::teardown(const std::string& reason) {
     lost.clear(); // destroys their Wayland objects while the connection still exists
     reactor_.cancel(previewTimer_);
     reactor_.cancel(idleTimer_);
-    previewTimer_ = idleTimer_ = 0;
+    reactor_.cancel(queueTimer_);
+    previewTimer_ = idleTimer_ = queueTimer_ = 0;
     ready_ = false;
     if (wayland_) {
         for (const auto& w : windows_) ext_foreign_toplevel_handle_v1_destroy(w->proxy);
@@ -476,10 +508,6 @@ void ScreencopyService::teardown(const std::string& reason) {
 }
 
 void ScreencopyService::capture(const CaptureTarget& target, Reply reply, int maxWidth, int maxHeight) {
-    if (!ensureConnected()) {
-        if (reply) reactor_.post([reply = std::move(reply)] { reply(nullptr, "no Wayland compositor"); });
-        return;
-    }
     auto capture = std::make_unique<Capture>();
     Capture* c = capture.get();
     c->self = this;
@@ -487,24 +515,82 @@ void ScreencopyService::capture(const CaptureTarget& target, Reply reply, int ma
     c->reply = std::move(reply);
     c->maxWidth = maxWidth;
     c->maxHeight = maxHeight;
-    c->timeout = reactor_.after(kCaptureTimeoutMs, [this, c] {
-        c->timeout = 0;
-        finish(*c, nullptr, "timed out");
-    });
+    add(std::move(capture));
+}
+
+void ScreencopyService::add(std::unique_ptr<Capture> capture) {
+    if (!ensureConnected()) {
+        if (capture->reply) reactor_.post([reply = std::move(capture->reply)] { reply(nullptr, "no Wayland compositor"); });
+        return;
+    }
+    arm(*capture, kCaptureTimeoutMs, "timed out"); // the connection may hang as well
     captures_.push_back(std::move(capture));
     if (ready_) reactor_.post([this] { startWaiting(); });
 }
 
+ScreencopyService::Capture* ScreencopyService::find(uint64_t serial) {
+    const auto at = std::find_if(captures_.begin(), captures_.end(), [serial](const auto& c) { return c->serial == serial; });
+    return at == captures_.end() ? nullptr : at->get();
+}
+
+void ScreencopyService::arm(Capture& c, int ms, const char* error) {
+    reactor_.cancel(c.timeout);
+    c.timeout = reactor_.after(ms, [this, &c, error] {
+        c.timeout = 0;
+        finish(c, nullptr, error);
+    });
+}
+
+// As many single shots as may run at a time, oldest first. finish() comes back for the others.
 void ScreencopyService::startWaiting() {
     if (!ready_) return;
-    std::vector<Capture*> waiting;
-    for (const auto& c : captures_)
-        if (!c->started && !c->live) waiting.push_back(c.get());
-    for (Capture* c : waiting) {
+    const int64_t time = nowMs();
+    int running = 0;
+    std::vector<uint64_t> next; // a reply may ask for more pictures, which wait for the next round
+    for (const auto& c : captures_) {
+        if (c->live) continue;
+        if (c->started) {
+            running += time - c->startedAt < kStalledMs;
+        } else {
+            next.push_back(c->serial);
+            // Its time starts with the capture. The ones before it end by theirs.
+            reactor_.cancel(c->timeout);
+            c->timeout = 0;
+        }
+    }
+    for (const uint64_t serial : next) {
+        if (running >= kCapturesMax) {
+            reactor_.cancel(queueTimer_);
+            queueTimer_ = reactor_.after(kStalledMs, [this] {
+                queueTimer_ = 0;
+                startWaiting();
+            });
+            break;
+        }
+        Capture* c = find(serial);
+        if (!c) continue;
         c->started = true;
-        if (const std::string error = begin(*c); !error.empty()) finish(*c, nullptr, error);
+        c->startedAt = time;
+        arm(*c, c->timeoutMs(), "timed out");
+        start(*c);
+        if (find(serial)) running++;
     }
     wayland_.flush();
+}
+
+void ScreencopyService::start(Capture& c) {
+    const std::string error = begin(c);
+    if (error.empty()) return;
+    // Hyprland's socket can tell about a window before its Wayland event has been read here
+    const bool listed = c.target.kind == CaptureTarget::Kind::Window || c.target.kind == CaptureTarget::Kind::Workspace;
+    if (!listed || std::exchange(c.lookedAgain, true)) {
+        finish(c, nullptr, error);
+        return;
+    }
+    wayland_.sync([this, serial = c.serial] {
+        if (Capture* again = find(serial)) start(*again);
+        wayland_.flush();
+    });
 }
 
 std::string ScreencopyService::begin(Capture& c) {
@@ -513,7 +599,7 @@ std::string ScreencopyService::begin(Capture& c) {
     if (t.kind == CaptureTarget::Kind::Output || t.kind == CaptureTarget::Kind::Region) {
         if (!screencopy_) return "the compositor does not support wlr-screencopy";
         nextFrame(c);
-        return c.wlrFrame ? "" : "no such output";
+        return "";
     }
     if (!copyCapture_) return "the compositor does not support image-copy-capture";
     if (t.kind == CaptureTarget::Kind::Workspace) {
@@ -542,6 +628,7 @@ void ScreencopyService::nextFrame(Capture& c) {
     c.dropFrame();
     c.requestedAt = nowMs();
     if (c.session) {
+        if (!c.constrained) return; // without a size for now
         if (!c.ensureBuffer()) {
             frameFailed(c, "no memory for the picture", false);
             return;
@@ -560,7 +647,7 @@ void ScreencopyService::nextFrame(Capture& c) {
     const auto output = std::find_if(outputs_.begin(), outputs_.end(),
                                      [&t](const Output& o) { return t.output.empty() || o.name == t.output; });
     if (output == outputs_.end()) {
-        if (c.live) frameFailed(c, "no such output", false);
+        frameFailed(c, "no such output", false); // also when it went away between two tries
         return;
     }
     c.formatScore = -1;
@@ -623,20 +710,19 @@ void ScreencopyService::frameFailed(Capture& c, const std::string& error, bool r
     if (retry && ++c.retries <= kRetriesMax) {
         // Mostly a size change that crossed our request
         reactor_.after(30 * c.retries, [this, serial = c.serial] {
-            const auto at = std::find_if(captures_.begin(), captures_.end(), [serial](const auto& x) { return x->serial == serial; });
-            if (at != captures_.end() && !(*at)->waiting) nextFrame(**at);
+            if (Capture* again = find(serial); again && !again->waiting) nextFrame(*again);
         });
         return;
     }
     // From the loop: this runs inside an event of an object that finish() destroys
     reactor_.post([this, serial = c.serial, error] {
-        const auto at = std::find_if(captures_.begin(), captures_.end(), [serial](const auto& x) { return x->serial == serial; });
-        if (at == captures_.end()) return;
-        if ((*at)->live) {
+        Capture* failed = find(serial);
+        if (!failed) return;
+        if (failed->live) {
             stopPreview();
             previewFailed.emit(error);
         } else {
-            finish(**at, nullptr, error);
+            finish(*failed, nullptr, error);
         }
     });
 }
@@ -649,6 +735,8 @@ void ScreencopyService::finish(Capture& c, ImagePtr image, const std::string& er
     const Reply reply = std::move(done->reply);
     done.reset();
     wayland_.flush();
+    if (std::any_of(captures_.begin(), captures_.end(), [](const auto& x) { return !x->live && !x->started; }))
+        reactor_.post([this] { startWaiting(); });
     if (reply) reply(std::move(image), error);
     disconnectIfIdle();
 }

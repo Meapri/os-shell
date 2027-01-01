@@ -9,6 +9,10 @@
 namespace titlebar {
 namespace {
 
+double fromEdge(Button button) { // of the bar, to the button's center
+    return kMargin + kButton / 2 + kPitch * (button == Button::close ? 0 : button == Button::maximize ? 1 : 2);
+}
+
 int device(double logical, double scale) { return static_cast<int>(std::lround(logical * scale)); }
 
 void glyph(cairo_t *cr, Button button, bool maximized) { // Adwaita's symbolic icons, on their 16 pixel grid
@@ -51,18 +55,19 @@ std::optional<Color> parseColor(const std::string &hex) {
 }
 
 double center(Button button, double width, bool left) {
-    const int fromClose = button == Button::close ? 0 : button == Button::maximize ? 1 : 2;
-    const double x = kMargin + kButton / 2 + fromClose * kPitch;
+    const double x = fromEdge(button);
     return left ? x : width - x;
 }
+
+bool fits(Button button, double width) { return button != Button::none && fromEdge(button) + kButton / 2 <= width; }
 
 Button buttonAt(double x, double y, double width, bool left) {
     if (y < 0 || y >= kHeight || x < 0 || x >= width) return Button::none;
     for (const auto button : {Button::close, Button::maximize, Button::minimize})
-        if (std::abs(x - center(button, width, left)) <= kPitch / 2) return button;
+        if (fits(button, width) && std::abs(x - center(button, width, left)) <= kPitch / 2) return button;
     // The corner past the outermost button is its own too
     const double out = left ? x : width - x;
-    return out < kMargin ? Button::close : Button::none;
+    return out < kMargin && fits(Button::close, width) ? Button::close : Button::none;
 }
 
 std::optional<double> titleWidth(double width) {
@@ -70,13 +75,15 @@ std::optional<double> titleWidth(double width) {
     return room >= 24 ? std::optional(room) : std::nullopt;
 }
 
-cairo_surface_t *drawButtons(const Look &look, const State &state, double scale) {
-    auto *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, device(kBlock, scale), device(kHeight, scale));
+cairo_surface_t *drawButtons(const Look &look, const State &state, double scale, double width) {
+    const double block = std::clamp(width, 1.0, kBlock);
+    auto *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, std::max(device(block, scale), 1), device(kHeight, scale));
     auto *cr = cairo_create(surface);
     const auto &[r, g, b] = look.foreground;
     const double dim = state.focused ? 1 : 0.5;
     for (const auto button : {Button::minimize, Button::maximize, Button::close}) {
-        const double x = std::round((center(button, kBlock, look.left) - kGlyph / 2) * scale);
+        if (!fits(button, block)) continue;
+        const double x = std::round((center(button, block, look.left) - kGlyph / 2) * scale);
         const double y = std::round((kHeight - kGlyph) / 2 * scale); // whole pixels keep the glyphs sharp
         const double ground = state.pressed == button && state.hovered == button ? 0.30 : state.hovered == button ? 0.15 : 0.10;
         const double half = kGlyph * scale / 2;
@@ -105,7 +112,10 @@ cairo_surface_t *drawTitle(const Look &look, const std::string &title, bool focu
     pango_layout_set_font_description(layout, font);
     pango_font_description_free(font);
     pango_layout_set_single_paragraph_mode(layout, true); // a title with line breaks stays one line
-    pango_layout_set_text(layout, title.c_str(), static_cast<int>(title.size()));
+    // More than fits on any screen, but X11 programs can set a megabyte, and laying that out takes a quarter of a second
+    size_t size = std::min<size_t>(title.size(), 2048);
+    while (size && size < title.size() && (title[size] & 0xC0) == 0x80) --size; // not through the middle of a character
+    pango_layout_set_text(layout, title.c_str(), static_cast<int>(size));
     pango_layout_set_width(layout, static_cast<int>(width * scale) * PANGO_SCALE);
     pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
     int w = 0, h = 0;
