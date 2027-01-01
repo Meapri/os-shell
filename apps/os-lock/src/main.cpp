@@ -434,10 +434,11 @@ private:
             covers_.clear();
         }
         if (covers_.empty()) return false;
+        // Must enter Hanging before showScreen(): showScreen() releases HeldOutput when stage_ == Covered.
+        stage_ = Stage::Hanging;
         for (const auto &output : app_.outputs()) { // all but their picture on the screen, while nothing moves yet
             if (!output.name.empty()) showScreen(output.name);
         }
-        stage_ = Stage::Hanging;
         stageTimer_.start(std::chrono::milliseconds(4), std::chrono::milliseconds(4));
         return true;
     }

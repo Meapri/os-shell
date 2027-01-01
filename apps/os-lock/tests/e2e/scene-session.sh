@@ -9,6 +9,9 @@ expect "the session is open" "$(locked) == 0"
 echo "lock"
 session "the compositor confirms ext-session-lock-v1" --mock-password secret --stats
 yes_ "and tells os-lock" 'grep -q "^locked after" $O/probe.log'; echo "        $(grep '^locked after' $O/probe.log), without a shader cache"
+closing_ms=$(awk '/^closing after/ {print $3; exit}' $O/probe.log)
+locked_ms=$(awk '/^locked after/ {print $3; exit}' $O/probe.log)
+expect "the entry cover runs before locking (${closing_ms:-?} -> ${locked_ms:-?} ms)" "${closing_ms:-0} > 0 && ${locked_ms:-0} - ${closing_ms:-0} >= 180"
 says 'light=0 .*checking=0 .*unlocked=0 .*failures=0 dots=0' "dark, and empty"
 sleep 1; away; settle_minute 45; shot locked-real-dark
 expect "the window is covered" "$([[ $(pixel 640 60) != "$desktop" ]]; echo $((!$?)))"
