@@ -414,6 +414,7 @@ std::string Shell::status() {
     add("bar", &p.taskbar.barHost());
     addLazy("barSensor", p.taskbar.sensorHostIfCreated());
     addLazy("barMenu", p.taskbar.menuHostIfCreated(), p.taskbar.menuRetiredFrames());
+    addLazy("barPreview", p.taskbar.previewHostIfCreated(), p.taskbar.previewRetiredFrames());
     addLazy("osd", p.osd.host(), p.osd.retiredFrames());
     addLazy("bubbles", p.bubbles.host());
     addLazy("bubblesTooltip", p.bubbles.tooltipHost());

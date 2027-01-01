@@ -2,6 +2,7 @@
 
 #include "Vulkan/LayerRenderer.h"
 #include "menu_popup.hpp"
+#include "window_preview_popup.hpp"
 
 #include <malloc.h>
 #include <sys/epoll.h>
@@ -232,9 +233,10 @@ void divide(MenuItem &menu) {
 
 struct TaskbarPanel::Impl {
     Impl(ShellContext &shell, std::string wantedOutput)
-        : context(shell), output(std::move(wantedOutput)), later(shell.app.loop()), menu(shell),
+        : context(shell), output(std::move(wantedOutput)), later(shell.app.loop()), menu(shell), preview(shell),
           clockTimer(shell.app.loop(), [this] { refreshClock(); }), graceTimer(shell.app.loop(), [this] { evaluate(); }),
           hideTimer(shell.app.loop(), [this] { finishHide(); }), tipTimer(shell.app.loop(), [this] { updateTip(); }),
+          previewHideTimer(shell.app.loop(), [this] { if (!preview.isPointerInside()) preview.close(); }),
           menuTimer(shell.app.loop(), [this] { forgetMenu(); }), clockJump(shell.app.loop(), [this] { if (shown) refreshClock(); }) {
         const auto info = outputInfo();
         output = info.name;
@@ -304,11 +306,13 @@ struct TaskbarPanel::Impl {
     std::set<PanelId> openPanels;
     std::unique_ptr<LinuxHost> host, sensor;
     MenuPopup menu;
+    WindowPreviewPopup preview;
     std::string wantedMenu; // of a tray icon, while its app is asked for it
     std::string trayMenu;   // whose menu was the last to open, if it was an icon's
     MenuRefresh menuRefresh;
     uint64_t menuTurn = 0;
-    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer, menuTimer, refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
+    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer, previewHideTimer, menuTimer,
+        refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
     ClockJump clockJump;
     ui::Connections connections;
 
@@ -338,7 +342,10 @@ struct TaskbarPanel::Impl {
         button->onPress = [this, weak](bool down) {
             const auto key = weak.lock();
             if (!key) return;
-            if (down) hideTip();
+            if (down) {
+                hideTip();
+                hidePreview();
+            }
             paint(key);
         };
         button->addAction([this](const auto &) {
@@ -350,6 +357,7 @@ struct TaskbarPanel::Impl {
             later.run([this, key, button = key->button->mouseButton, action] {
                 if (down || !key->button->window()) return;
                 hideTip();
+                hidePreview();
                 action(button);
                 evaluate();
             });
@@ -496,6 +504,7 @@ struct TaskbarPanel::Impl {
     void setAppearance(UserInterfaceStyle style) {
         host->setAppearance(style);
         menu.setAppearance(style);
+        preview.setAppearance(style);
     }
 
     // ---- Surfaces ----
@@ -601,6 +610,7 @@ struct TaskbarPanel::Impl {
         }
         prefs = next;
         hideTip();
+        hidePreview();
         menu.close();
         const bool wasShown = shown;
         geometry = barGeometry(parseEdge(prefs.edge), prefs.autoHide, outputSize);
@@ -650,6 +660,7 @@ struct TaskbarPanel::Impl {
         dirtyMask |= DirtyAll;
         lastInputRect.reset();
         hideTip();
+        hidePreview(true);
         if (menu.isOpen()) menu.closeNow();
         orphaned = !hasScreen();
         if (orphaned) {
@@ -705,8 +716,8 @@ struct TaskbarPanel::Impl {
         in.enabled = enabled;
         in.autoHide = prefs.autoHide;
         in.workspaceHasWindows = hypr && hypr->workspaceHasWindows();
-        in.popupOpen = !openPanels.empty() || menu.isOpen() || !wantedMenu.empty();
-        in.pointerOnBar = pointerInside || pressed();
+        in.popupOpen = !openPanels.empty() || menu.isOpen() || !wantedMenu.empty() || preview.isOpen();
+        in.pointerOnBar = pointerInside || preview.isPointerInside() || pressed();
         in.grace = graceTimer.isActive();
         const bool show = barShouldShow(in);
         if (show != shown) {
@@ -743,6 +754,7 @@ struct TaskbarPanel::Impl {
     void conceal() {
         shown = false;
         hideTip();
+        hidePreview();
         const auto away = geometry.hiddenOffset();
         const auto rest = restCenter();
         ui::easeOut(kSlideOut, [&] {
@@ -812,8 +824,13 @@ struct TaskbarPanel::Impl {
         if (changes & (DirtyLayout | DirtyStatus)) layout |= refreshStatus();
         if (layout) layoutAll();
         if (layout || (changes & (DirtyPanels | DirtyHypr | DirtyApps))) choose();
-        if (!openPanels.empty() || menu.isOpen()) hideTip();
-        else if (!tipHolder->isHidden()) updateTip();
+        if (!openPanels.empty() || menu.isOpen()) {
+            hideTip();
+            hidePreview();
+        } else {
+            if (!tipHolder->isHidden()) updateTip();
+            if (preview.isOpen() && (changes & (DirtyHypr | DirtyApps))) syncPreview();
+        }
     }
 
     void refreshClock() {
@@ -1202,12 +1219,78 @@ struct TaskbarPanel::Impl {
         for (const auto &entry : tray) setChosen(entry.item, false);
     }
 
+    const App *appFor(const Key &key) const {
+        if (!key) return nullptr;
+        const auto it = std::ranges::find(apps, key, &App::item);
+        return it == apps.end() ? nullptr : &*it;
+    }
+
+    void hidePreview(bool now = false) {
+        previewHideTimer.stop();
+        if (now) preview.closeNow();
+        else preview.close();
+    }
+
+    void syncPreview() {
+        if (!preview.isOpen()) return;
+        const auto it = std::ranges::find_if(apps, [this](const App &app) { return app.group.key == preview.appKey(); });
+        if (it == apps.end() || !it->group.running() || it->item->button->isHidden()) {
+            hidePreview();
+            return;
+        }
+        showPreviewFor(*it);
+    }
+
+    void showPreviewFor(const App &app) {
+        if (!shown || !openPanels.empty() || menu.isOpen() || !wantedMenu.empty() || !app.group.running() ||
+            app.item->button->isHidden() || app.item->button->isTracking()) {
+            hidePreview();
+            return;
+        }
+        hideTip();
+        previewHideTimer.stop();
+        WindowPreviewPopup::Request request;
+        request.appKey = app.group.key;
+        request.appId = app.group.appId;
+        request.output = output;
+        request.edge = geometry.edge;
+        request.anchor = anchorOf(app.item);
+        request.windows = app.group.windows;
+        request.onPointerInside = [this](bool inside) {
+            if (down) return;
+            if (inside) {
+                previewHideTimer.stop();
+                tipTimer.stop();
+            } else {
+                const auto cur = hovered.lock();
+                const auto *curApp = appFor(cur);
+                if (!curApp || !curApp->group.running()) previewHideTimer.start(180ms);
+            }
+            later.run([this] { evaluate(); });
+        };
+        request.onFocus = [this](const std::string &addr) {
+            if (context.services.hypr) context.services.hypr->focusWindow(addr);
+        };
+        request.onCloseWindow = [this](const std::string &addr) {
+            if (context.services.hypr) context.services.hypr->closeWindow(addr);
+        };
+        request.onClosed = [this] {
+            if (down) return;
+            warmUntil = std::chrono::steady_clock::now() + 420ms;
+            if (prefs.autoHide && !pointerInside) extendGrace(kLeaveGrace);
+            later.run([this] { evaluate(); });
+        };
+        preview.show(std::move(request));
+        evaluate();
+    }
+
     void hover(const Key &key, bool inside) {
         if (down) return;
         if (!inside) {
             if (hovered.lock() != key) return;
             hovered.reset();
             hideTip();
+            if (preview.isOpen() && !preview.isPointerInside()) previewHideTimer.start(260ms);
             paint(key);
             // Let a neighbor take the wash over before it goes
             later.run([this, owner = key->strip] {
@@ -1219,6 +1302,7 @@ struct TaskbarPanel::Impl {
         }
         const auto old = hovered.lock();
         hovered = key;
+        previewHideTimer.stop();
         if (old && old != key) {
             if (old->strip && old->strip != key->strip) old->strip->wash.clear();
             paint(old);
@@ -1226,8 +1310,11 @@ struct TaskbarPanel::Impl {
         if (key->strip) key->strip->wash.aim(key->seat, key->radius);
         paint(key);
         if (openPanels.empty() && !menu.isOpen() && wantedMenu.empty()) {
-            auto delay = std::chrono::steady_clock::now() < warmUntil ? 65ms : 360ms;
-            tipTimer.start(delay);
+            const auto *app = appFor(key);
+            const bool isRunningApp = app && app->group.running();
+            if (preview.isOpen() && !isRunningApp) hidePreview();
+            const bool warm = preview.isOpen() || std::chrono::steady_clock::now() < warmUntil;
+            tipTimer.start(warm ? 65ms : 340ms);
         }
     }
 
@@ -1256,9 +1343,15 @@ struct TaskbarPanel::Impl {
     void updateTip() {
         const auto key = hovered.lock();
         if (!key || !shown || !openPanels.empty() || menu.isOpen() || !wantedMenu.empty() ||
-            key->button->isHidden() || key->button->isTracking() || key->tip.empty()) {
+            key->button->isHidden() || key->button->isTracking()) {
             return hideTip();
         }
+        if (const auto *app = appFor(key); app && app->group.running()) {
+            showPreviewFor(*app);
+            return;
+        }
+        hidePreview();
+        if (key->tip.empty()) return hideTip();
         ui::setText(*tipWord, key->tip);
         const double width = std::min({rail() ? 240. : kTipWidth, outputSize.width - 2 * kEndMargin, std::ceil(ui::textWidth(*tipWord)) + 2 * kTipPad});
         constexpr double height = kTipHeight;
@@ -1306,6 +1399,7 @@ struct TaskbarPanel::Impl {
 
     void openMenu(const Key &anchor, MenuPopup::Request request) {
         hideTip();
+        hidePreview();
         forgetMenu();
         trayMenu.clear();
         refreshTimer.stop();
@@ -1435,6 +1529,7 @@ struct TaskbarPanel::Impl {
         wantedMenu = key;
         menuTimer.start(kMenuPatience);
         hideTip();
+        hidePreview();
         service->fetchMenu(key, later.guard([this, key](bool ok, const MenuItem &tree) {
             later.run([this, ok, key, tree] {
                 if (wantedMenu != key || down) return;
@@ -1535,6 +1630,7 @@ struct TaskbarPanel::Impl {
         gatheredIn = true;
         stayForUnlock();
         hideTip();
+        hidePreview();
         hideTimer.stop();
         if (!shown) {
             shown = true;
@@ -1581,6 +1677,7 @@ struct TaskbarPanel::Impl {
         }
         stayForUnlock();
         hideTip();
+        hidePreview();
         hideTimer.stop();
         gatheredIn = true;
         View::animateSpring(kLockSink, 0, kUnlockPush * 2 * std::numbers::pi / kLockSink, 0, {}, [this] {
@@ -1595,7 +1692,8 @@ struct TaskbarPanel::Impl {
         if (std::exchange(down, true)) return;
         connections.clear();
         reserve();
-        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &menuTimer, &refreshTimer}) timer->stop();
+        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
+        hidePreview(true);
         menu.closeNow();
         shown = false;
         host->hide();
@@ -1630,7 +1728,10 @@ void TaskbarPanel::syncOutputs() {
 }
 void TaskbarPanel::setPanelOpen(PanelId panel, bool open) {
     if (open ? impl_->openPanels.insert(panel).second : impl_->openPanels.erase(panel) > 0) {
-        if (!open) {
+        if (open) {
+            impl_->hideTip();
+            impl_->hidePreview();
+        } else {
             impl_->extendGrace(kLeaveGrace);
         }
         impl_->syncSoon(Impl::DirtyPanels);
@@ -1655,6 +1756,7 @@ void TaskbarPanel::openTrayMenu(const std::string &key) {
 }
 void TaskbarPanel::closeMenus() {
     impl_->forgetMenu();
+    impl_->hidePreview();
     impl_->menu.close();
 }
 bool TaskbarPanel::isMenuOpen() const {
@@ -1684,6 +1786,12 @@ LinuxHost *TaskbarPanel::menuHostIfCreated() const {
 }
 uint64_t TaskbarPanel::menuRetiredFrames() const {
     return impl_->menu.overlay().retiredFrames();
+}
+LinuxHost *TaskbarPanel::previewHostIfCreated() const {
+    return impl_->preview.hostIfCreated();
+}
+uint64_t TaskbarPanel::previewRetiredFrames() const {
+    return impl_->preview.retiredFrames();
 }
 
 } // namespace os_shell::bar

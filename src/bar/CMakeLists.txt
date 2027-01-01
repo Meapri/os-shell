@@ -16,6 +16,7 @@ add_library(os_shell_bar STATIC
     src/spatial_ring_panel.cpp
     src/taskbar_panel.cpp
     src/ui.cpp
+    src/window_preview_popup.cpp
 )
 add_library(OsShell::Bar ALIAS os_shell_bar)
 target_compile_features(os_shell_bar PUBLIC cxx_std_20)
