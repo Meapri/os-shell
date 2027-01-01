@@ -763,8 +763,8 @@ int main(int argc, char **argv) {
     // Reading a picture of one's own takes as long. The painters wait for this one, and read none themselves.
     auto wallpaperFuture = std::async(std::launch::async, os_shell::core::loadWallpaper);
 
-    // So does tracing the digits. The clock waits for it.
-    const auto clockFuture = std::async(std::launch::async, [] { clockShape(clockText(localTime(std::time(nullptr)))); });
+    // Measure the solid clock glyphs concurrently while Vulkan starts up.
+    const auto clockFuture = std::async(std::launch::async, [] { clockSolidLayout(clockText(localTime(std::time(nullptr)))); });
 
     std::string error;
     const auto app = wayland::WaylandApp::connect(&error);

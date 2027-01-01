@@ -14,27 +14,21 @@
 
 namespace os_lock {
 
-// The shell's own tones (os_shell::core::tone, menus::tone): black on light glass, and white on dark glass and straight on the
-// shaded wallpaper. One object per color, since views compare dynamic ones by identity.
+// White, in the light and the dark: on clear glass and straight on the shaded wallpaper alike.
 namespace ShellPalette {
-inline uiui::Color onGlass(uiui::Color light, uiui::Color dark) {
-    return uiui::Color::dynamic([light = std::move(light), dark = std::move(dark)](const uiui::TraitCollection &traits) {
-        return traits.userInterfaceStyle == uiui::UserInterfaceStyle::Dark ? dark : light;
-    });
-}
-inline uiui::Color ink(float onLight, float onDark) { return onGlass(uiui::Color(0, 0, 0, onLight), uiui::Color(1, 1, 1, onDark)); }
+inline uiui::Color white(float alpha) { return uiui::Color(1, 1, 1, alpha); }
 
-inline const uiui::Color primary = ink(0.70f, 1), secondary = ink(0.70f, 0.86f);
-inline const uiui::Color faint = ink(0.08f, 0.06f), pressed = ink(0.16f, 0.18f);
+inline const uiui::Color primary = white(1), secondary = white(0.90f);
+// What lies under a sign: a place for a picture, a button under the pointer, and a pressed one. Clear glass is as bright as what is
+// behind it, so these are deeper than on the shell's.
+inline const uiui::Color faint = white(0.08f), hovered = white(0.18f), pressed = white(0.30f);
 // A filled button, the same under the pointer and pressed, and the sign on it
-inline const uiui::Color solid = ink(0.70f, 0.70f), solidHovered = ink(0.78f, 0.80f), solidPressed = ink(0.58f, 0.55f);
-inline const uiui::Color paper = onGlass(uiui::Color(0.96f, 0.96f, 0.96f), uiui::Color(0.07f, 0.07f, 0.07f));
-// Caps Lock: amber writing cannot be read on light glass, so there the glass has the color
-inline const uiui::Color warning = onGlass(uiui::Color(0, 0, 0, 0.70f), uiui::Color(1.0f, 0.87f, 0.58f));
-inline const uiui::Color warningFill = onGlass(uiui::Color(1, 0.62f, 0.04f, 0.40f), uiui::Color(1, 0.62f, 0.04f, 0.05f));
+inline const uiui::Color solid = white(0.80f), solidHovered = white(0.90f), solidPressed = white(0.64f);
+inline const uiui::Color paper = uiui::Color(0.07f, 0.07f, 0.07f);
+inline const uiui::Color warning = uiui::Color(1.0f, 0.92f, 0.70f), warningFill = uiui::Color(1, 0.62f, 0.04f, 0.05f); // Caps Lock
 } // namespace ShellPalette
 
-// On glass: white ink has the shell's soft shadow there, black ink has none
+// On glass: with the shell's soft shadow of white ink
 std::shared_ptr<uiui::Label> makeLabel(double pointSize, uiui::FontWeight weight, uiui::Color color,
                                        uiui::TextAlignment alignment = uiui::TextAlignment::Left);
 // Straight on the wallpaper, which may be as bright as the writing: with a deeper shadow than on glass
@@ -109,7 +103,7 @@ private:
     uiui::ImageSymbolWeight weight_;
 };
 
-// Makes UiUi's Regular glass that of the shell. Before the first glass of the process.
+// Has UiUi take every pixel behind its glass, as the shell does. Before the first glass of the process.
 void useShellGlass();
 
 // How dense the desktop's glass is, 0 clear to 1 tinted: the number os-settings keeps in ~/.local/state/glass-tint and
@@ -118,8 +112,9 @@ double parseGlassTint(std::string_view text);
 // The same for all the glass of this process, which then lives on with it. Once, before the first glass.
 void followGlassTint();
 
-// The same glass as the shell's, drawn by UiUi: it lies over the wallpaper of the same scene. Light or dark as its traits are
-// (LockScreenView::setLightGlass), and the ink on it with it.
+// What Clear glass is given for the desktop's `tint`. Without any blur the rim squeezes fine lines into dots, so a little of it stays.
+double clearGlassTint(double tint);
+// UiUi's stock Clear glass, over the wallpaper of the same scene. What is written on it is white.
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius);
 
 // A photo as a circle of `diameter` points: its middle, drawn for the very pixels it is shown on, with a smooth

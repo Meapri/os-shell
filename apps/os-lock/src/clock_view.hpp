@@ -1,10 +1,11 @@
-// The date, and under it the time in glass.
+// The date, and under it the time in iOS 26 Solid (translucent frosted vibrant) style.
 #pragma once
 
+#include "Scene/BackdropLayer.h"
+#include "UiUi/Views/ImageView/ImageView.h"
 #include "UiUi/Views/Label/Label.h"
 
 #include <memory>
-#include <optional>
 #include <string>
 
 namespace os_lock {
@@ -17,8 +18,8 @@ public:
     ~ClockView() override;
     void assemble();
     void setTime(const std::string &date, const std::string &time);
-    void setMoving(bool moving); // it is drawn faster then, without the light of the pointer
-    void setPointer(ipr::Point at); // in this view: the light on the glass follows it
+    void setMoving(bool) {}
+    void setPointer(ipr::Point) {}
     const std::string &date() const { return date_->text(); }
     const std::string &time() const { return time_; }
 
@@ -27,15 +28,13 @@ protected:
     void traitCollectionDidChange(const uiui::TraitCollection &previous) override;
 
 private:
-    struct Digits;
-    void follow();
+    std::shared_ptr<uiui::View> vibrantHost_;
+    std::shared_ptr<ipr::BackdropLayer> backdrop_;
+    std::shared_ptr<uiui::View> maskView_;
     std::shared_ptr<uiui::Label> date_;
-    std::shared_ptr<uiui::View> glass_, rim_;
-    std::unique_ptr<Digits> digits_;
+    std::shared_ptr<uiui::ImageView> digits_;
     std::string time_, drawnTime_;
     double drawnScale_ = 0;
-    std::optional<ipr::Point> pointer_;
-    bool moving_ = false;
 };
 
 } // namespace os_lock

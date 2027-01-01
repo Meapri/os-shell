@@ -28,7 +28,7 @@ namespace os_lock {
 
 class LumenIdPill final : public uiui::View {
 public:
-    static constexpr double kEdge = 68;              // the room it has, up to 14 points from the top
+    static constexpr double kEdge = 52;              // the room it has, up to 10 points from the top
     static constexpr double kCanvas = kFaceIdCanvas; // its own size, with the glyph in the middle
     static constexpr double kRetract = 0.28;         // seconds
 

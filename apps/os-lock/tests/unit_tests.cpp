@@ -16,7 +16,9 @@
 #include "view_helpers.hpp"
 
 #include "Scene/ImageContent.h"
+#include "UiUi/VisualEffects/GlassEffect.h"
 
+#include <cairo.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
@@ -32,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
@@ -474,15 +477,26 @@ TEST(clock_sleeps_until_the_next_minute) {
     CHECK_EQ(changes, 0);
 }
 
-TEST(digits_keep_their_width) {
+TEST(digits_are_spaced_by_eye) {
     const auto ones = clockShape("11:11"), eights = clockShape("08:48");
-    CHECK_EQ(ones.width, eights.width);
+    CHECK(ones.width < .75 * eights.width); // no holes around a 1
     CHECK_EQ(ones.height, eights.height);
+    CHECK_EQ(ones.stroke, eights.stroke);
     CHECK(eights.width > 200 && eights.height > 70);
     CHECK(clockShape("08:48").pieces == eights.pieces);
     CHECK(eights.pieces.size() > ones.pieces.size());
-    CHECK(eights.pieces.size() < 500); // the glass goes through all of them for every pixel of its shape
-    for (const auto &piece : eights.pieces) CHECK(2 * piece.radius() <= eights.stroke);
+    for (const auto *time : {"00:00", "08:48", "20:38", "23:59", "19:46", "17:07"}) {
+        const auto shape = clockShape(time);
+        CHECK(shape.pieces.size() < 320); // the glass goes through all of them for every pixel of its shape
+        for (const auto &piece : shape.pieces) {
+            CHECK(piece.x - piece.reachX() > 0 && piece.x + piece.reachX() < shape.width);
+            CHECK(piece.y - piece.reachY() > 0 && piece.y + piece.reachY() < shape.height);
+        }
+    }
+    // The dots of the colon stand evenly above and below the middle
+    const auto colon = clockShape(":");
+    CHECK_EQ(colon.pieces.size(), size_t(2));
+    CHECK(std::abs(colon.pieces[0].y + colon.pieces[1].y - colon.height) < .01);
 }
 
 TEST(digits_come_in_rounds_that_do_not_touch) {
@@ -495,7 +509,7 @@ TEST(digits_come_in_rounds_that_do_not_touch) {
     for (size_t at = 0; at < ordered.size(); ++at) {
         const auto &a = ordered[at];
         const bool touches = std::any_of(ordered.begin() + long(start), ordered.begin() + long(at), [&](const ClockPiece &b) {
-            return a.x < b.x + b.width + 40 && b.x < a.x + a.width + 40 && a.y < b.y + b.height + 40 && b.y < a.y + a.height + 40;
+            return std::abs(a.x - b.x) < a.reachX() + b.reachX() + 40 && std::abs(a.y - b.y) < a.reachY() + b.reachY() + 40;
         });
         if (touches) ++rounds, start = at;
     }
@@ -518,20 +532,16 @@ TEST(digits_of_glass_have_the_shape_of_the_font) {
             for (int x = 0; x < mask.width; ++x) {
                 const double px = (x + .5) / kFine, py = (y + .5) / kFine;
                 double away = 1e9;
-                for (const auto &piece : pieces) {
-                    const double r = piece.radius();
-                    const double dx = px - std::clamp(px, piece.x + r, piece.x + piece.width - r), dy = py - std::clamp(py, piece.y + r, piece.y + piece.height - r);
-                    away = std::min(away, std::hypot(dx, dy) - r);
-                }
+                for (const auto &piece : pieces) away = std::min(away, piece.distance(px, py));
                 const bool in = mask.inside[size_t(y) * size_t(mask.width) + size_t(x)];
                 inside += in;
-                missing += in && away > .5;
+                missing += in && away > .25;
                 stray += !in && away < -.2;
             }
         }
         CHECK(inside > 0);
         CHECK_EQ(stray, 0);
-        CHECK(missing * 500 < inside); // less than 0.2 %: the very tips of corners
+        CHECK_EQ(missing, 0);
     }
 }
 
@@ -550,8 +560,11 @@ static uiui::TraitCollection traitsOf(uiui::UserInterfaceStyle style) {
 }
 
 TEST(what_lies_on_the_wallpaper_can_be_read) {
-    // White on the dark silk and on the light one, with its shade over it, where the silk is brightest. The soft shadows
-    // behind the date, the name and Lumen ID are left out: they come on top.
+    // White on the dark silk and on the light one, with the lock screen's shade over it, where the silk is brightest. The soft
+    // shadows behind the date and the name are left out: they come on top. Lumen ID has none.
+    const char *const set = std::getenv("OS_SHELL_WALLPAPER");
+    const std::optional<std::string> before = set ? std::optional<std::string>(set) : std::nullopt;
+    setenv("OS_SHELL_WALLPAPER", "silk", 1);
     struct Place {
         const char *name;
         double x, y, width, height;
@@ -568,7 +581,7 @@ TEST(what_lies_on_the_wallpaper_can_be_read) {
         for (const bool light : {false, true}) {
             const int width = int(w * 1.5), height = int(h * 1.5);
             std::vector<uint8_t> silk(size_t(width) * size_t(height) * 4);
-            os_shell::core::renderSilk(silk, width, height, width * 4, light, os_lock::SilkShade{}.of(light));
+            renderLockWallpaper(silk, width, height, width * 4, light, os_lock::SilkShade{}.of(light));
             for (const auto &place : places) {
                 // The ink as it is painted: what is covered most in a picture of the glyph
                 FaceIdPose pose;
@@ -596,48 +609,82 @@ TEST(what_lies_on_the_wallpaper_can_be_read) {
                     }
                 }
                 std::printf("        %s, %s, at %.0fx%.0f: at least %.2f to 1\n", place.name, light ? "light" : "dark", w, h, worst);
-                // The lock shows the desktop's own picture and darkens nothing for the sake of the text: over the brightest fold of the
-                // light silk, on a display on its side, white has only its soft shadow to help it
                 CHECK(worst >= (light ? place.green ? 1.3 : w > h ? 2.5 : 1.9 : place.green ? 3 : 4.5));
             }
         }
     }
+    before ? setenv("OS_SHELL_WALLPAPER", before->c_str(), 1) : unsetenv("OS_SHELL_WALLPAPER");
 }
 
-TEST(glass_is_as_light_as_what_lies_behind) {
-    constexpr int kWidth = 64, kHeight = 40;
-    const auto of = [](uint8_t blue, uint8_t green, uint8_t red) {
-        std::vector<uint8_t> picture;
-        for (int i = 0; i < kWidth * kHeight; ++i) picture.insert(picture.end(), {blue, green, red, 255});
-        return perceivedBrightness(picture, kWidth, kHeight, kWidth * 4);
-    };
-    CHECK(std::abs(of(0, 0, 0)) < .001 && std::abs(of(255, 255, 255) - 1) < .001);
-    CHECK(std::abs(of(128, 128, 128) - 128 / 255.) < .001); // a grey is its own value
-    CHECK(std::abs(of(0, 0, 255) - std::sqrt(.2126)) < .001);
+TEST(lock_wallpaper_compresses_only_bright_highlights) {
+    constexpr int kWidth = 192, kHeight = 120;
     const char *const set = std::getenv("OS_SHELL_WALLPAPER");
     const std::optional<std::string> before = set ? std::optional<std::string>(set) : std::nullopt;
     setenv("OS_SHELL_WALLPAPER", "silk", 1); // not the picture of whoever runs this
     for (const bool light : {true, false}) {
-        SilkPrefetch silk;
         const float shade = SilkShade{}.of(light);
-        silk.start(192, 120, light, shade);
-        const auto brightness = silk.brightness(192, 120, light, shade);
-        REQUIRE(brightness);
-        CHECK_EQ(*brightness > kLightGlassAbove, light);
-        CHECK(!silk.brightness(192, 120, !light, shade)); // another picture
-        std::vector<uint8_t> pixels;
-        CHECK(silk.take(192, 120, light, shade, pixels) && perceivedBrightness(pixels, 192, 120, 192 * 4) == *brightness);
+        std::vector<uint8_t> pixels(size_t(kWidth * kHeight * 4)), raw(size_t(kWidth * kHeight * 4)), taken;
+        const auto whole = renderLockWallpaper(pixels, kWidth, kHeight, kWidth * 4, light, shade);
+        os_shell::core::renderWallpaper(raw, kWidth, kHeight, kWidth * 4, light, 0.f);
+        CHECK_EQ(whole.top, shade);
+        CHECK_EQ(whole.foot, shade);
+        if (!light) {
+            CHECK(pixels == raw); // dark wallpaper stays byte-for-byte identical
+        } else {
+            // Subtle gamma keeps local contrast crisp while gently deepening midtones below desktop shading
+            std::vector<uint8_t> desktop(size_t(kWidth * kHeight * 4));
+            os_shell::core::renderWallpaper(desktop, kWidth, kHeight, kWidth * 4, light, shade);
+            double lockSum = 0, deskSum = 0;
+            for (size_t i = 0; i < pixels.size(); i += 4) {
+                lockSum += 19. * pixels[i] + 183. * pixels[i + 1] + 54. * pixels[i + 2];
+                deskSum += 19. * desktop[i] + 183. * desktop[i + 1] + 54. * desktop[i + 2];
+            }
+            CHECK(lockSum < deskSum && lockSum > 0.78 * deskSum);
+        }
+        // The cover, the lock and the curtain get the same picture, painted beforehand or not
+        SilkPrefetch silk;
+        silk.start(kWidth, kHeight, light, shade);
+        CHECK(!silk.take(kWidth, kHeight, !light, shade, taken)); // another picture
+        silk.start(kWidth, kHeight, light, shade);
+        CHECK(silk.take(kWidth, kHeight, light, shade, taken) && taken == pixels);
     }
     before ? setenv("OS_SHELL_WALLPAPER", before->c_str(), 1) : unsetenv("OS_SHELL_WALLPAPER");
 }
 
-TEST(ink_follows_the_glass) {
-    const auto light = traitsOf(uiui::UserInterfaceStyle::Light), dark = traitsOf(uiui::UserInterfaceStyle::Dark);
-    for (const auto &ink : {ShellPalette::primary, ShellPalette::secondary}) {
-        CHECK(ink.components(light).red == 0 && ink.components(dark).red == 1);
-        CHECK(!os_shell::isWhiteInk(ink, light) && os_shell::isWhiteInk(ink, dark)); // only white has a shadow
+TEST(all_writing_is_white_on_clear_glass) {
+    for (const auto style : {uiui::UserInterfaceStyle::Light, uiui::UserInterfaceStyle::Dark}) {
+        for (const auto &ink : {ShellPalette::primary, ShellPalette::secondary}) CHECK_EQ(ink.components(traitsOf(style)).red, 1.f);
     }
-    CHECK(ShellPalette::paper.components(light).red > .9f && ShellPalette::paper.components(dark).red < .1f);
+    // With the shell's soft shadow, for the lock screen is dark to its views whatever the desktop is
+    CHECK(os_shell::isWhiteInk(ShellPalette::secondary, traitsOf(uiui::UserInterfaceStyle::Dark)));
+    CHECK(ShellPalette::paper.components(traitsOf(uiui::UserInterfaceStyle::Dark)).red < .1f);
+
+    const auto glass = makeGlass(20);
+    const auto effect = std::dynamic_pointer_cast<uiui::GlassEffect>(glass->effect());
+    REQUIRE(effect);
+    CHECK(effect->style() == uiui::GlassEffectStyle::Clear);
+    CHECK_EQ(clearGlassTint(0), .35);
+    CHECK(std::abs(clearGlassTint(.5) - .5) < 1e-9); // stock Clear from here up
+    CHECK_EQ(clearGlassTint(.8), .8);
+    CHECK_EQ(clearGlassTint(1), 1.);
+}
+
+TEST(lumen_id_has_only_soft_ambient_shadow_and_no_edge) {
+    EventLoop loop;
+    const auto pill = makeView<LumenIdPill>(loop, [] {});
+    const auto clean = [](uiui::View &view) {
+        const auto &layer = view.layer();
+        const bool noBg = view.backgroundColor().components(view.traitCollection()).alpha == 0;
+        const bool softShadow = layer->shadowOpacity() == 0 || (layer->shadowOpacity() <= 0.30f && layer->shadowRadius() >= 6.0);
+        return noBg && softShadow;
+    };
+    for (const auto phase : {LumenIdPhase::Scanning, LumenIdPhase::FaceDetected, LumenIdPhase::Matched, LumenIdPhase::NotRecognized, LumenIdPhase::Timeout}) {
+        pill->setPhase(phase);
+        pill->setNeedsLayout();
+        pill->layoutIfNeeded();
+        CHECK(clean(*pill));
+        for (const auto &view : pill->allSubviews()) CHECK(clean(*view));
+    }
 }
 
 // ---- Power ----
@@ -1573,6 +1620,76 @@ TEST(lumen_id_wait_for_key_dismiss) {
     REQUIRE(runUntil(loop, [&] { return unlocked; }, 2000ms));
     CHECK(controller->state().unlocked);
     server.join();
+}
+
+TEST(clock_stays_fixed_when_lumen_id_changes) {
+    EventLoop loop;
+    MockBiometricClient client(loop, {
+        .mode = MockBiometricClient::Mode::NotRecognized,
+        .detectDelay = 20ms,
+        .finishDelay = 50ms,
+    });
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+    const auto root = controller->view();
+    root->setFrame({0, 0, 1280, 800});
+    root->layoutIfNeeded();
+
+    auto findClock = [&]() -> std::shared_ptr<uiui::View> {
+        for (const auto &sub : root->subviews()) {
+            if (std::dynamic_pointer_cast<ClockView>(sub)) return sub;
+        }
+        return nullptr;
+    };
+    const auto clock = findClock();
+    REQUIRE(clock != nullptr);
+    const double yScanning = clock->center().y;
+
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "not_recognized"; }));
+    root->layoutIfNeeded();
+    CHECK_EQ(clock->center().y, yScanning);
+
+    client.cancel();
+    root->layoutIfNeeded();
+    CHECK_EQ(clock->center().y, yScanning);
+}
+
+TEST(any_key_retries_lumen_id_after_failure) {
+    EventLoop loop;
+    MockBiometricClient client(loop, {
+        .mode = MockBiometricClient::Mode::NotRecognized,
+        .detectDelay = 20ms,
+        .finishDelay = 50ms,
+    });
+    LockScreenOptions lock;
+    lock.auth = std::make_unique<MockAuthBackend>(MockAuthBackend::Options{.password = "lumen"});
+    lock.biometric = &client;
+    lock.capsLock = false;
+    const auto controller = LockScreenController::create(loop, std::move(lock));
+
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "not_recognized"; }));
+
+    // Space retries without inserting a dot into the empty password field
+    controller->handleKey(press(XKB_KEY_space, " "));
+    CHECK_EQ(controller->state().lumenId, "scanning");
+    CHECK_EQ(controller->state().dots, size_t(0));
+
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "not_recognized"; }));
+
+    // Modifier key also triggers retry without adding dots
+    controller->handleKey(press(XKB_KEY_Shift_L));
+    CHECK_EQ(controller->state().lumenId, "scanning");
+    CHECK_EQ(controller->state().dots, size_t(0));
+
+    REQUIRE(runUntil(loop, [&] { return controller->state().lumenId == "not_recognized"; }));
+
+    // Typing a regular character retries in the background while keeping the keystroke
+    controller->handleKey(letter('l'));
+    CHECK_EQ(controller->state().lumenId, "scanning");
+    CHECK_EQ(controller->state().dots, size_t(1));
 }
 
 int main(int argc, char **argv) {

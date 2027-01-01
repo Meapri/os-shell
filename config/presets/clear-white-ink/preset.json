@@ -1,0 +1,81 @@
+{
+  "name": "clear-white-ink",
+  "saved_at": "2027-01-01T19:42:00+09:00",
+  "description": "Crystal Clear desktop shell chrome with white-ink-preferring adaptive tone, Clear lock screen cards, iOS 26 Vibrant Solid clock & date, OLED glare-free highlight roll-off, and laptop-proportioned lock screen layout.",
+  "repos": {
+    "liquid-glass-engine": "0c9b2adf6952f585f5a1036526986d97b799d1b4",
+    "uiui-linux": "478bdef"
+  },
+  "desktop": {
+    "system_theme": "light",
+    "glass_tint": 0.50,
+    "adaptive": true,
+    "adaptive_tone_band": {
+      "independent": [0.68, 0.75],
+      "member_light": [0.58, 0.68],
+      "member_dark": [0.78, 0.84]
+    },
+    "clear_layer_tint_curve": {
+      "at_0_0": 0.00,
+      "at_0_5": 0.05,
+      "at_1_0": 0.50
+    },
+    "clear_layers": [
+      "os-bar",
+      "os-osd",
+      "os-bubbles",
+      "os-bubbles-tooltip",
+      "os-start-menu",
+      "os-control-center",
+      "os-notifications",
+      "os-quick-agent",
+      "os-launcher",
+      "os-agent-hub",
+      "os-session",
+      "os-tray-menu",
+      "os-spatial-ring",
+      "os-overview",
+      "os-snap-preview"
+    ],
+    "tone_follows": {
+      "os-tray-menu": "os-bar",
+      "os-bubbles-tooltip": "os-bubbles"
+    },
+    "firefox_toolbar": "stock_regular_adaptive"
+  },
+  "lock_screen": {
+    "cards_style": "Clear",
+    "ink": "white",
+    "clock_and_date": {
+      "style": "ios26_vibrant_solid",
+      "backdrop_scale": 0.5,
+      "frosted_blur_radius_pt": 18.0,
+      "blur_hard_edges": true,
+      "blur_margin_pt": 54.0,
+      "vibrancy_matrix": {
+        "luminance_gain": 0.32,
+        "chroma_gain": 0.68,
+        "white_bias": 0.74
+      },
+      "shadow": {
+        "radius_pt": 10.0,
+        "offset_y_pt": 2.0,
+        "opacity": 0.28
+      },
+      "fixed_clock_top": "clamp(height * 0.106, 82, 108)"
+    },
+    "wallpaper_tone_curve": {
+      "exposure": 0.91,
+      "highlight_knee": 0.52,
+      "highlight_ceiling": 0.72,
+      "chroma_soften": 0.08,
+      "dark_wallpaper_untouched": true
+    },
+    "layout_pt": {
+      "media_card": { "anchor": "bottom-left", "left": 18, "bottom": 16, "width": 312, "height": 72, "radius": 18, "art": 48, "button": 28 },
+      "password_field": { "width": 248, "height": 38, "button": 26, "dot": 7.0, "bottom_message_margin": 62 },
+      "status_pills": { "right": 18, "top": 16, "height": 28 },
+      "lumen_id": { "top": 10, "edge": 52, "drop_px": 40, "glyph_half": 15.0, "button_glyph_half": 9.6, "shadow_radius": 8.0, "shadow_opacity": 0.28, "any_key_auto_retry": true }
+    }
+  }
+}

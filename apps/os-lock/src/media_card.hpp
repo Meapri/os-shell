@@ -15,7 +15,7 @@ std::string localArtPath(const std::string &url);
 
 class MediaCard final : public uiui::View {
 public:
-    static constexpr double kWidth = 360, kHeight = 88;
+    static constexpr double kWidth = 312, kHeight = 72;
 
     struct Actions {
         std::function<void()> previous, playPause, next;
@@ -38,7 +38,7 @@ private:
     Button makeButton(const char *symbol, double pointSize, std::function<void()> action);
     void showArt(const std::string &url);
 
-    std::shared_ptr<uiui::VisualEffectView> glass_ = makeGlass(22);
+    std::shared_ptr<uiui::VisualEffectView> glass_ = makeGlass(18);
     std::shared_ptr<uiui::View> art_ = std::make_shared<uiui::View>();
     std::shared_ptr<SymbolView> note_;
     std::shared_ptr<uiui::ImageView> cover_ = std::make_shared<uiui::ImageView>();

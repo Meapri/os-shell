@@ -8,7 +8,7 @@ namespace os_lock {
 
 class StatusPills final : public uiui::View {
 public:
-    static constexpr double kHeight = 34;
+    static constexpr double kHeight = 28;
 
     StatusPills();
     void assemble();

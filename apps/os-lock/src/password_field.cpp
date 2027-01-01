@@ -5,7 +5,7 @@
 namespace os_lock {
 namespace {
 
-constexpr double kInset = 20, kDot = 8.5, kPitch = 12.4, kButton = 32;
+constexpr double kInset = 16, kDot = 7.0, kPitch = 10.5, kButton = 26;
 constexpr double kButtonInset = (PasswordField::kHeight - kButton) / 2;
 
 const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
@@ -14,7 +14,7 @@ const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, fals
 
 PasswordField::PasswordField(std::function<void()> submit) {
     const auto &content = glass_->contentView();
-    placeholder_ = makeLabel(15, uiui::FontWeight::Medium, ShellPalette::secondary);
+    placeholder_ = makeLabel(13.5, uiui::FontWeight::Medium, ShellPalette::secondary);
     content->addSubview(placeholder_);
 
     window_->setClipsToBounds(true);
@@ -33,7 +33,7 @@ PasswordField::PasswordField(std::function<void()> submit) {
 
     submit_ = PressableView::create(kButton / 2);
     submit_->onPrimary = std::move(submit);
-    arrow_ = makeView<SymbolView>("arrow.right", 15, ShellPalette::secondary, uiui::ImageSymbolWeight::Bold);
+    arrow_ = makeView<SymbolView>("arrow.right", 13, ShellPalette::secondary, uiui::ImageSymbolWeight::Bold);
     arrow_->setBox({0, 0, kButton, kButton});
     submit_->addSubview(arrow_);
     content->addSubview(submit_);

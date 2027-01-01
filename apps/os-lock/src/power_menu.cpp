@@ -28,7 +28,7 @@ ipr::Transform3D shrunk(double scale) {
 
 PowerMenu::PowerMenu(std::function<void(PowerAction)> perform) : menu_(makeGlass(kRadius)) {
     const PressableView::Fill fill{
-        .rest = uiui::Color::clear(), .hovered = ShellPalette::faint, .pressed = ShellPalette::pressed};
+        .rest = uiui::Color::clear(), .hovered = ShellPalette::hovered, .pressed = ShellPalette::pressed};
     button_->setFill(fill);
     button_->onPrimary = [this] { setOpen(!open_); };
     icon_ = makeView<SymbolView>("power", 15, ShellPalette::primary, uiui::ImageSymbolWeight::Semibold);

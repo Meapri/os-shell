@@ -30,11 +30,10 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr double kAvatar = 52;
-constexpr double kJewelTop = 14;
+constexpr double kJewelTop = 10;
 // The checkmark is drawn after 0.35 s. Then it is seen for a while, and glides back up into the camera's edge: sooner when the
 // lock opens by itself.
 constexpr auto kCheckmarkHold = 560ms, kCheckmarkHoldWaiting = 850ms;
-constexpr auto kLongestExpectation = 2500ms; // the daemon may have to start first
 
 os_services::SystemControlService::Options quietOptions() {
     os_services::SystemControlService::Options options;
@@ -65,8 +64,6 @@ public:
         face_ ? addSubview(face_) : addSubview(ring_);
         addSubview(name_);
     }
-    // The name lies on the wallpaper, and only a circle without a photo is glass
-    std::shared_ptr<uiui::View> glass() const { return ring_; }
 
 protected:
     void layoutSubviews() override {
@@ -151,7 +148,7 @@ public:
         using uiui::Color;
         button_->setFill({
             .rest = Color::clear(),
-            .hovered = ShellPalette::faint,
+            .hovered = ShellPalette::hovered,
             .pressed = ShellPalette::pressed,
         });
         icon_ = makeView<SymbolView>("lock.open.fill", 13.5, ShellPalette::secondary, uiui::ImageSymbolWeight::Medium);
@@ -214,16 +211,13 @@ public:
     std::shared_ptr<uiui::Label> message;
     std::shared_ptr<CaptionView> caption;
     std::shared_ptr<PowerMenu> power;
-    bool expectsLumenId = false; // it is not there yet
-
-    bool hasRoomForLumenId() const { return expectsLumenId || lumenId->isVisible(); }
 
     void assemble() {
         message = makeWallpaperLabel(12.5, uiui::FontWeight::Semibold, uiui::Color(1, 0.84f, 0.82f));
         message->setAlpha(0);
         addSubview(wallpaper);
         for (const auto &view : overlays()) {
-            // What lies straight on the wallpaper is white, in the light and the dark. What lies on glass follows that: setLightGlass.
+            // All of it is white, in the light and the dark
             view->setOverrideUserInterfaceStyle(uiui::UserInterfaceStyle::Dark);
             addSubview(view);
         }
@@ -237,30 +231,12 @@ public:
         if (const auto at = recognizer.locationInView(clock)) clock->setPointer(*at);
     }
 
-    // As the desktop's glass would be over this wallpaper, and all of it alike. The digits of the clock are always light.
-    void setLightGlass(bool light) {
-        if (lightGlass == light) return;
-        lightGlass = light;
-        const auto style = light ? uiui::UserInterfaceStyle::Light : uiui::UserInterfaceStyle::Dark;
-        uiui::View::performWithoutAnimation([&] {
-            for (const auto &view : std::initializer_list<std::shared_ptr<uiui::View>>{status, media, profile->glass(), field, power}) {
-                if (view) view->setOverrideUserInterfaceStyle(style);
-            }
-        });
-    }
-    std::optional<bool> lightGlass;
-
     // Everything the desktop does not have
     std::vector<std::shared_ptr<uiui::View>> overlays() const {
         return {clock, status, media, profile, lumenId, field, dismissPill, message, caption, power};
     }
 
 protected:
-    void traitCollectionDidChange(const uiui::TraitCollection &previous) override {
-        View::traitCollectionDidChange(previous);
-        setNeedsLayout(); // the silk may be another one
-    }
-
     void layoutSubviews() override {
         const auto size = bounds().size;
         // Not their frames: the controls may be on their way in or out
@@ -281,12 +257,16 @@ protected:
         const auto jewel = snapped({(size.width - kCanvas) / 2, kJewelTop - (kCanvas - LumenIdPill::kEdge) / 2, kCanvas, kCanvas}, *this);
         lumenId->setCenter({jewel.origin.x + kCanvas / 2, jewel.origin.y + kCanvas / 2});
 
-        const double clockTop = hasRoomForLumenId() ? std::clamp(size.height * 0.129, 100.0, 126.0)
-                                                     : std::clamp(size.height * 0.088, 48.0, 110.0);
+        // Fixed vertical position so the clock never jumps when Lumen ID appears or retracts.
+        const double clockTop = std::clamp(size.height * 0.106, 82.0, 108.0);
         centered(*clock, clockTop, std::min(size.width, 640.0), ClockView::kHeight);
 
         place(*power, {size.width - 18 - PowerMenu::kButton, size.height - 16 - PowerMenu::kButton, PowerMenu::kButton, PowerMenu::kButton});
-        double y = size.height - 110;
+        const double mediaWidth = std::min(MediaCard::kWidth, std::max(240.0, size.width - 36 - PowerMenu::kButton - 16));
+        place(*media, {18, size.height - 16 - MediaCard::kHeight, mediaWidth, MediaCard::kHeight});
+        // Keep the bottom login stack clear of the bottom-left media card on narrow/portrait screens.
+        const bool narrowForMedia = (size.width - PasswordField::kWidth) / 2 < 18 + mediaWidth + 20;
+        double y = narrowForMedia ? size.height - 110 : size.height - 62;
         centered(*message, y, 520, 18);
         centered(*caption, y - 2, CaptionView::kWidth, CaptionView::kHeight);
         y -= 10 + PasswordField::kHeight;
@@ -301,13 +281,6 @@ protected:
         dismissPill->setCenter({dBox.origin.x + DismissPill::kWidth / 2, dBox.origin.y + DismissPill::kHeight / 2});
         y -= 14 + ProfileView::kHeight;
         centered(*profile, y, ProfileView::kWidth, ProfileView::kHeight);
-        y -= 22 + MediaCard::kHeight;
-        centered(*media, y, MediaCard::kWidth, MediaCard::kHeight);
-
-        // The wallpaper may still be painted, and only then it is known how bright it is. The rest goes ahead meanwhile.
-        for (const auto &view : overlays()) view->layoutIfNeeded();
-        wallpaper->layoutIfNeeded();
-        if (const auto light = wallpaper->wantsLightGlass()) setLightGlass(*light);
     }
 };
 
@@ -376,7 +349,7 @@ struct LockScreenController::Impl {
           }),
           biometricRetractDelay(eventLoop, [this] {
               view->lumenId->retract();
-              if (!unlocked) return moveClock();
+              if (!unlocked) return;
               // Its last bit goes with everything else
               const auto way = std::chrono::milliseconds(int(LumenIdPill::kRetract * 1000));
               biometricFadeDelay.start(std::max(1ms, way - options.leaveDuration));
@@ -384,7 +357,6 @@ struct LockScreenController::Impl {
           biometricFadeDelay(eventLoop, [this] {
               playUnlockExit();
           }),
-          expectation(eventLoop, [this] { showPhase(options.biometric->phase()); }),
           unlock(eventLoop, [this] {
               if (const auto done = options.onUnlocked) done(); // may destroy this
           }) {
@@ -412,7 +384,6 @@ struct LockScreenController::Impl {
         showTime();
         connectServices();
         connectBiometric();
-        view->expectsLumenId = options.biometricSoon; // the cover as well, which has no biometric
     }
 
     ~Impl() {
@@ -488,24 +459,11 @@ struct LockScreenController::Impl {
         });
         connections.push_back([bio, id] { bio->unsubscribe(id); });
         onBiometricPhase(bio->phase());
-        if (options.biometricSoon) expectation.start(kLongestExpectation);
         if (options.biometricAutoStart) bio->startScan();
     }
 
-    // The clock makes room for Lumen ID, and takes it back
-    void moveClock() {
-        view->setNeedsLayout();
-        if (!view->window()) return;
-        const uiui::AnimationOptions fromHere(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
-        uiui::View::animateSpring(0.52, 0.12, 0, 0, fromHere, [this] { view->layoutIfNeeded(); });
-    }
-
     void showPhase(LumenIdPhase phase) {
-        const bool hadRoom = view->hasRoomForLumenId();
-        view->expectsLumenId = false;
-        expectation.stop();
         view->lumenId->setPhase(phase);
-        if (hadRoom != view->hasRoomForLumenId()) moveClock();
     }
 
     void onBiometricPhase(LumenIdPhase phase) {
@@ -763,6 +721,18 @@ struct LockScreenController::Impl {
             if (key.pressed && !isModifierKey(key.keysym)) dismissBiometric();
             return;
         }
+        // Any key press after a failed/timed-out Lumen ID scan automatically retries face recognition.
+        if (key.pressed && view->lumenId->isRetryable() && !auth.isBusy()) {
+            retryBiometric();
+            const bool emptyWakeKey = input.secret().empty() &&
+                (isModifierKey(key.keysym) || key.keysym == XKB_KEY_space || key.keysym == XKB_KEY_Return ||
+                 key.keysym == XKB_KEY_KP_Enter || key.keysym == XKB_KEY_Escape || key.keysym == XKB_KEY_Tab);
+            if (emptyWakeKey) {
+                input.track(key);
+                view->status->setCapsLock(input.capsLock());
+                return;
+            }
+        }
         if (auth.isBusy()) {
             input.track(key);
         } else if (input.handle(key) == PasswordInput::Effect::Submit) {
@@ -817,7 +787,7 @@ struct LockScreenController::Impl {
     PamAuthenticator auth;
     std::shared_ptr<LockScreenView> view;
     MinuteClock clock;
-    uiui::wayland::Timer cooldown, biometricRetractDelay, biometricFadeDelay, expectation, unlock;
+    uiui::wayland::Timer cooldown, biometricRetractDelay, biometricFadeDelay, unlock;
     std::vector<std::function<void()>> connections;
     struct Veiled {
         std::shared_ptr<uiui::View> view;
@@ -886,7 +856,6 @@ LockScreenController::State LockScreenController::state() const {
         .powerMenu = view.power->isOpen(),
         .failures = impl_->failures,
         .wallpapers = view.wallpaper->rasterizations(),
-        .lightGlass = view.lightGlass.value_or(false),
     };
 }
 

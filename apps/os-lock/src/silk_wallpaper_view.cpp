@@ -11,28 +11,46 @@
 
 namespace os_lock {
 
-// Sixteen parts, each by the light of its mean color, and the mean of those
-float perceivedBrightness(std::span<const uint8_t> bgra, int width, int height, int stride) {
-    constexpr int kParts = 4, kStep = 4;
-    constexpr double kLight[3]{0.0722, 0.7152, 0.2126}; // blue, green, red
-    double all = 0;
-    for (int part = 0; part < kParts * kParts; ++part) {
-        const int column = part % kParts, row = part / kParts;
-        uint64_t sum[3]{}, count = 0;
-        for (int y = height * row / kParts; y < height * (row + 1) / kParts; y += kStep) {
-            for (int x = width * column / kParts; x < width * (column + 1) / kParts; x += kStep, ++count) {
-                const uint8_t *at = bgra.data() + size_t(y) * size_t(stride) + size_t(x) * 4;
-                for (int c = 0; c < 3; ++c) sum[c] += at[c];
-            }
+namespace {
+
+// Gentle exposure pull + C1-continuous Reinhard soft-knee highlight roll-off: eliminates OLED glare while keeping higher
+// local contrast across midtones, skin, and highlights than aggressive low-knee compression.
+void compressHighlights(std::span<uint8_t> bgra, int width, int height, int stride) {
+    constexpr float kExp = kLockExposure, kKnee = kHighlightKnee, kCeil = kHighlightCeiling;
+    constexpr float kSpan = kExp - kKnee, kHead = kCeil - kKnee;
+    constexpr float kSlope = (kSpan - kHead) / (kSpan * kHead);
+    constexpr float kChromaSoften = .08f;
+    for (int y = 0; y < height; ++y) {
+        uint8_t *row = bgra.data() + size_t(y) * size_t(stride);
+        for (int x = 0; x < width; ++x) {
+            uint8_t *at = row + size_t(x) * 4;
+            const float b = at[0], g = at[1], r = at[2];
+            const float luma = (19.f * b + 183.f * g + 54.f * r) / (256.f * 255.f);
+            const float exposed = luma * kExp;
+            const float target = exposed <= kKnee ? exposed : kKnee + (exposed - kKnee) / (1.f + (exposed - kKnee) * kSlope);
+            const float gain = luma > 1e-4f ? target / luma : kExp;
+            const float rich = 1.f - kChromaSoften * std::max(0.f, 1.f - gain / kExp);
+            const float luma255 = luma * 255.f;
+            uint32_t noise = (uint32_t(x) * 374761393u) ^ (uint32_t(y) * 2246822519u);
+            noise = (noise ^ (noise >> 15)) * 668265263u;
+            const float dither = (float(int(noise >> 20)) + .5f) / 4096.f;
+            const auto map = [&](float channel) {
+                return uint8_t(int(std::clamp((luma255 + (channel - luma255) * rich) * gain, 0.f, 255.f) + dither));
+            };
+            at[0] = map(b);
+            at[1] = map(g);
+            at[2] = map(r);
+            at[3] = 255;
         }
-        double light = 0;
-        for (int c = 0; c < 3; ++c) {
-            const double value = double(sum[c]) / (255. * double(std::max<uint64_t>(count, 1)));
-            light += kLight[c] * value * value;
-        }
-        all += std::sqrt(light);
     }
-    return float(all / (kParts * kParts));
+}
+
+} // namespace
+
+LockShades renderLockWallpaper(std::span<uint8_t> bgra, int width, int height, int stride, bool light, float shade) {
+    os_shell::core::renderWallpaper(bgra, width, height, stride, light, shade);
+    if (shade > 0.f) compressHighlights(bgra, width, height, stride);
+    return {shade, shade};
 }
 
 void SilkPrefetch::start(int width, int height, bool light, float shade) {
@@ -44,15 +62,8 @@ void SilkPrefetch::start(int width, int height, bool light, float shade) {
     shade_ = shade;
     worker_ = std::thread([this, width, height, light, shade] {
         pixels_.resize(size_t(width) * size_t(height) * 4);
-        os_shell::core::renderWallpaper(pixels_, width, height, width * 4, light, shade);
-        brightness_ = perceivedBrightness(pixels_, width, height, width * 4);
+        renderLockWallpaper(pixels_, width, height, width * 4, light, shade);
     });
-}
-
-std::optional<float> SilkPrefetch::brightness(int width, int height, bool light, float shade) {
-    join();
-    if (width != width_ || height != height_ || light != light_ || shade != shade_ || pixels_.empty()) return std::nullopt;
-    return brightness_;
 }
 
 bool SilkPrefetch::take(int width, int height, bool light, float shade, std::vector<uint8_t> &out) {
@@ -102,7 +113,7 @@ public:
             prefetch->clear();
         }
         pixels.resize(width * height * 4);
-        os_shell::core::renderWallpaper(pixels, width_, height_, int(width * 4), light_, shade_);
+        renderLockWallpaper(pixels, width_, height_, int(width * 4), light_, shade_);
         return true;
     }
 
@@ -138,17 +149,8 @@ void SilkWallpaperView::layoutSubviews() {
     height_ = height;
     light_ = light;
     ++rasterizations_;
-    // Painted now rather than when the renderer asks: the glass over it has to know how bright it is
-    auto painted = std::exchange(prefetch_, nullptr);
-    auto brightness = painted ? painted->brightness(width, height, light, shade_.of(light)) : std::nullopt;
-    if (!brightness) {
-        painted = std::make_shared<SilkPrefetch>();
-        painted->start(width, height, light, shade_.of(light));
-        brightness = painted->brightness(width, height, light, shade_.of(light));
-    }
-    wantsLightGlass_ = *brightness > kLightGlassAbove;
     picture_->setImage(uiui::Image::fromSource(
-        std::make_shared<SilkSource>(width, height, light, shade_.of(light), std::move(painted)), scale
+        std::make_shared<SilkSource>(width, height, light, shade_.of(light), std::exchange(prefetch_, nullptr)), scale
     ));
 }
 

@@ -11,7 +11,7 @@ namespace os_lock {
 
 class PasswordField final : public uiui::View {
 public:
-    static constexpr double kWidth = 296, kHeight = 48;
+    static constexpr double kWidth = 248, kHeight = 38;
     static constexpr size_t kVisibleDots = 18;
 
     explicit PasswordField(std::function<void()> submit);

@@ -187,9 +187,12 @@ void followGlassTint() {
     uiui::detail::GlobalState::shared().setGlassTintAmount(parseGlassTint(text.value_or("")));
 }
 
+double clearGlassTint(double tint) { return std::max(tint, 0.35 + 0.3 * tint); }
+
 std::shared_ptr<uiui::VisualEffectView> makeGlass(double radius) {
     useShellGlass();
-    auto glass = std::make_shared<uiui::VisualEffectView>(uiui::GlassEffect::effectWithStyle(uiui::GlassEffectStyle::Regular));
+    auto glass = std::make_shared<uiui::VisualEffectView>(uiui::GlassEffect::effectWithStyle(uiui::GlassEffectStyle::Clear));
+    glass->setGlassTintAmountOverride(clearGlassTint(uiui::detail::GlobalState::shared().glassTintAmount()));
     glass->setContinuousCornerRadius(radius);
     // Colors are drawn as they are on it, as in the shell (core::GlassCard)
     uiui::TraitCollection plain;

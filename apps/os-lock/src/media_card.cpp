@@ -5,7 +5,7 @@
 namespace os_lock {
 namespace {
 
-constexpr double kInset = 16, kArt = 56, kButton = 34;
+constexpr double kInset = 12, kArt = 48, kButton = 28;
 
 int hexDigit(char c) {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
@@ -37,14 +37,14 @@ std::string localArtPath(const std::string &url) {
 }
 
 MediaCard::MediaCard(Actions actions) {
-    title_ = makeLabel(14.5, uiui::FontWeight::Semibold, ShellPalette::primary);
-    artist_ = makeLabel(12.5, uiui::FontWeight::Medium, ShellPalette::secondary);
+    title_ = makeLabel(13, uiui::FontWeight::Semibold, ShellPalette::primary);
+    artist_ = makeLabel(11.5, uiui::FontWeight::Medium, ShellPalette::secondary);
     art_->setBackgroundColor(ShellPalette::faint);
-    art_->layer()->setCornerRadius(12);
+    art_->layer()->setCornerRadius(10);
     art_->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
     art_->setClipsToBounds(true);
     art_->setUserInteractionEnabled(false);
-    note_ = makeView<SymbolView>("music.note", 24, ShellPalette::secondary);
+    note_ = makeView<SymbolView>("music.note", 20, ShellPalette::secondary);
     cover_->setContentGravity(ipr::ContentGravity::ResizeAspectFill);
     cover_->setHidden(true);
     art_->addSubview(note_);
@@ -53,9 +53,9 @@ MediaCard::MediaCard(Actions actions) {
     content->addSubview(art_);
     content->addSubview(title_);
     content->addSubview(artist_);
-    previous_ = makeButton("backward.fill", 16, std::move(actions.previous));
-    play_ = makeButton("play.fill", 21, std::move(actions.playPause));
-    next_ = makeButton("forward.fill", 16, std::move(actions.next));
+    previous_ = makeButton("backward.fill", 14, std::move(actions.previous));
+    play_ = makeButton("play.fill", 18, std::move(actions.playPause));
+    next_ = makeButton("forward.fill", 14, std::move(actions.next));
 }
 
 void MediaCard::assemble() {
@@ -68,7 +68,7 @@ MediaCard::Button MediaCard::makeButton(const char *symbol, double pointSize, st
     Button button{PressableView::create(kButton / 2), makeView<SymbolView>(symbol, pointSize, ShellPalette::primary)};
     button.view->setFill({
         .rest = uiui::Color::clear(),
-        .hovered = ShellPalette::faint,
+        .hovered = ShellPalette::hovered,
         .pressed = ShellPalette::pressed,
     });
     button.view->onPrimary = std::move(action);
@@ -85,7 +85,7 @@ void MediaCard::show(const os_services::MediaPlayer *player, bool animated) {
         if (artist_->text() != detail) artist_->setText(detail);
         if (playing_ != player->playing()) {
             playing_ = player->playing();
-            play_.icon->setSymbol(playing_ ? "pause.fill" : "play.fill", 21);
+            play_.icon->setSymbol(playing_ ? "pause.fill" : "play.fill", 18);
         }
         const auto enable = [](const Button &button, bool enabled) {
             button.view->setUserInteractionEnabled(enabled);
@@ -134,9 +134,9 @@ void MediaCard::layoutSubviews() {
     art_->setFrame(snapped({kInset, (size.height - kArt) / 2, kArt, kArt}, *this));
     note_->setBox({0, 0, kArt, kArt});
     cover_->setFrame({0, 0, kArt, kArt});
-    const double buttons = size.width - 12 - 3 * kButton - 2 * 2, text = kInset + kArt + 12;
-    title_->setFrame(snapped({text, size.height / 2 - 20, buttons - text - 8, 20}, *this));
-    artist_->setFrame(snapped({text, size.height / 2 + 2, buttons - text - 8, 18}, *this));
+    const double buttons = size.width - 10 - 3 * kButton - 2 * 2, text = kInset + kArt + 10;
+    title_->setFrame(snapped({text, size.height / 2 - 18, buttons - text - 6, 18}, *this));
+    artist_->setFrame(snapped({text, size.height / 2 + 2, buttons - text - 6, 16}, *this));
     double x = buttons;
     for (const auto *button : {&previous_, &play_, &next_}) {
         button->view->setFrame(snapped({x, (size.height - kButton) / 2, kButton, kButton}, *this));

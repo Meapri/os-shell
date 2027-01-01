@@ -9,12 +9,10 @@ namespace {
 
 using std::numbers::pi;
 
-constexpr double kGlyph = 18.5, kButtonGlyph = 11.4; // half their extents
+constexpr double kGlyph = 15.0, kButtonGlyph = 9.6; // half their extents
 constexpr double kButtonInk = 0.86;
-constexpr double kTarget = 44;       // what can be clicked
+constexpr double kTarget = 36;       // what can be clicked
 constexpr double kInvisible = 0.1;   // device pixels
-constexpr double kShadow = 2;
-constexpr float kShadowOpacity = 0.95f;
 constexpr auto kFrame = std::chrono::nanoseconds(16'666'667);
 
 const uiui::AnimationOptions kFromCurrent(uiui::AnimationCurve::EaseOut, 1, false, false, false, true);
@@ -34,7 +32,7 @@ double distance(const FaceIdPose &a, const FaceIdPose &b) {
 
 // Where it comes from and goes to: small, and above the edge of the screen
 ipr::Transform3D insideCamera() {
-    return ipr::concat(ipr::Transform3D::scale(0.34, 0.34), ipr::Transform3D::translation(0, -58));
+    return ipr::concat(ipr::Transform3D::scale(0.34, 0.34), ipr::Transform3D::translation(0, -40));
 }
 
 } // namespace
@@ -316,8 +314,8 @@ void LumenIdPill::apply() {
     if (!isVisible()) return;
     const auto next = pose();
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-    // The green is not far from the brightest folds of the light silk
-    addSoftShadow(*face_, kShadow, 0, kShadowOpacity);
+    // Wide, feather-soft ambient shadow (never a tight outline) so white/emerald glyphs stay legible over bright highlights.
+    addSoftShadow(*face_, 8.0, 1.0, 0.28f);
     if (!face_->image() || next != drawn_ || scale != drawnScale_) face_->setImage(faceIdImage(next, scale));
     drawn_ = next;
     drawnScale_ = scale;
