@@ -51,6 +51,7 @@ constexpr auto kLookAhead = 200ms; // into the first wait: a preview then has it
 constexpr auto kPreviewLeave = 140ms, kPreviewAim = 300ms; // the pointer went away from it, or is on its way to it
 constexpr auto kMenuPatience = 4s; // for the menu of an app: one that comes later takes the keyboard out of the blue
 constexpr auto kRevealGrace = 800ms, kLeaveGrace = 220ms, kUnlockGrace = 2600ms;
+constexpr auto kEmptySpaceWait = 280ms, kHideTrimWait = 220ms; // stay out of workspace slide frames
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
 constexpr double kLockScale = .77, kLockSink = .24, kLockWait = .02, kLockFade = .115;
 
@@ -243,6 +244,8 @@ struct TaskbarPanel::Impl {
         : context(shell), output(std::move(wantedOutput)), later(shell.app.loop()), menu(shell), preview(shell),
           clockTimer(shell.app.loop(), [this] { refreshClock(); }), graceTimer(shell.app.loop(), [this] { evaluate(); }),
           hideTimer(shell.app.loop(), [this] { finishHide(); }),
+          trimTimer(shell.app.loop(), [this] { trimHiddenResources(); }),
+          emptyRevealTimer(shell.app.loop(), [this] { evaluate(true); }),
           revealTimer(shell.app.loop(), [this] { revealWhenSeen(); }),
           tipTimer(shell.app.loop(), [this] { updateTip(); }),
           aheadTimer(shell.app.loop(), [this] { lookAhead(); }),
@@ -329,9 +332,10 @@ struct TaskbarPanel::Impl {
     std::string trayMenu;   // whose menu was the last to open, if it was an icon's
     MenuRefresh menuRefresh;
     uint64_t menuTurn = 0;
-    wayland::Timer clockTimer, graceTimer, hideTimer, revealTimer, tipTimer, aheadTimer, previewHideTimer, menuTimer,
+    wayland::Timer clockTimer, graceTimer, hideTimer, trimTimer, emptyRevealTimer, revealTimer, tipTimer, aheadTimer, previewHideTimer, menuTimer,
         refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
     bool pendingReveal = false;
+    bool settledOnce = false;
     uint64_t revealFramesBefore = 0;
     int revealLooks = 0;
     ClockJump clockJump;
@@ -698,6 +702,8 @@ struct TaskbarPanel::Impl {
         orphaned = !hasScreen();
         if (orphaned) {
             hideTimer.stop();
+            trimTimer.stop();
+            emptyRevealTimer.stop();
             revealTimer.stop();
             pendingReveal = false;
             clockTimer.stop();
@@ -742,7 +748,7 @@ struct TaskbarPanel::Impl {
         return false;
     }
 
-    void evaluate() {
+    void evaluate(bool fromEmptyTimer = false) {
         if (down || orphaned) {
             return;
         }
@@ -755,6 +761,14 @@ struct TaskbarPanel::Impl {
         in.pointerOnBar = pointerInside || preview.isPointerInside() || pressed();
         in.grace = graceTimer.isActive();
         const bool show = barShouldShow(in);
+        const bool passiveEmpty = show && !shown && in.autoHide && !in.workspaceHasWindows &&
+                                  !in.popupOpen && !in.pointerOnBar && !in.grace;
+        if (passiveEmpty && settledOnce && !fromEmptyTimer) {
+            if (!emptyRevealTimer.isActive()) emptyRevealTimer.start(kEmptySpaceWait);
+            return;
+        }
+        emptyRevealTimer.stop();
+        settledOnce = true;
         if (show != shown) {
             show ? reveal() : conceal();
         } else if (!show && !hideTimer.isActive()) {
@@ -776,6 +790,8 @@ struct TaskbarPanel::Impl {
     void reveal() {
         shown = true;
         hideTimer.stop();
+        trimTimer.stop();
+        emptyRevealTimer.stop();
         const bool wasMapped = host->surface().isMapped();
         if (std::exchange(gatheredIn, false)) { // for the lock screen, and nobody took it back
             View::performWithoutAnimation([this] {
@@ -857,13 +873,18 @@ struct TaskbarPanel::Impl {
             return;
         }
         host->hide();
+        pointerInside = false;
+        clockTimer.stop();
+        updateSensor();
+        trimTimer.start(kHideTrimWait);
+    }
+
+    void trimHiddenResources() {
+        if (shown || down) return;
         if (auto *backend = dynamic_cast<wayland::IprVulkanSurfaceBackend *>(&host->surface().output())) {
             backend->vulkanRenderer().trimTransientResources();
         }
         ::malloc_trim(0);
-        pointerInside = false;
-        clockTimer.stop();
-        updateSensor();
     }
 
     void updateSensor() {
@@ -1837,7 +1858,7 @@ struct TaskbarPanel::Impl {
         if (std::exchange(down, true)) return;
         connections.clear();
         reserve();
-        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &revealTimer, &tipTimer, &aheadTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
+        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &trimTimer, &emptyRevealTimer, &revealTimer, &tipTimer, &aheadTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
         pendingReveal = false;
         endDesktopPeek();
         hidePreview(true);
