@@ -1,4 +1,5 @@
 #include "Style.h"
+#include "os_shell/accent.hpp"
 #include "os_shell/compact.hpp"
 #include "UiUiLinux/LinuxImages.h"
 #include <map>
@@ -16,16 +17,16 @@ Theme::Theme(bool dark) : dark(dark) {
     side = Color::withWhite(dark ? .085f : .95f);
     card = Color::withWhite(dark ? .115f : 1);
     rule = dark ? white(.12f) : black(.14f);
-    part = dark ? white(.5f) : black(.5f);
-    on = Color::withWhite(.5f);
+    part = dark ? white(.5f) : os_shell::accent::lightPart(.76f);
+    on = dark ? Color::withWhite(.5f) : os_shell::accent::lightSwitchOn(.76f);
     rest = dark ? white(.16f) : black(.1f);
     well = dark ? white(.09f) : black(.06f);
     pill = dark ? white(.22f) : white(1);
-    chosen = dark ? white(.13f) : black(.085f);
+    chosen = dark ? white(.13f) : os_shell::accent::lightChosen(.15f);
     fill = dark ? white(.12f) : black(.07f);
     hover = dark ? white(.17f) : black(.11f);
     press = dark ? white(.23f) : black(.16f);
-    solid = dark ? white(.92f) : black(.70f);
+    solid = dark ? white(.92f) : os_shell::accent::lightSolid(.86f);
     onSolid = Color::withWhite(dark ? .07f : 1);
 }
 

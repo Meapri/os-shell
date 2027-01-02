@@ -1,4 +1,5 @@
 #include "widgets.hpp"
+#include "os_shell/accent.hpp"
 #include "os_shell/compact.hpp"
 #include "os_shell/ink.hpp"
 
@@ -36,8 +37,16 @@ namespace ink {
 Color primary() { return tone({1, 1}, {0, kInk}); }
 Color sub() { return tone({1, .86f}, {0, kInk}); }
 Color fill() { return tone({1, .11f}, {1, .70f}); }
-Color part() { return tone({1, .50f}, {0, .50f}); }
-Color solid() { return tone({1, .70f}, {0, kInk}); }
+Color part() {
+    return Color::dynamic([](const TraitCollection &traits) {
+        return accent::glassPart(traits.userInterfaceStyle != UserInterfaceStyle::Dark);
+    });
+}
+Color solid() {
+    return Color::dynamic([](const TraitCollection &traits) {
+        return traits.userInterfaceStyle == UserInterfaceStyle::Dark ? Color::withWhite(1, .70f) : accent::lightSolid(.86f);
+    });
+}
 Color paper() { return tone({.07f, 1}, {.96f, 1}); }
 } // namespace ink
 

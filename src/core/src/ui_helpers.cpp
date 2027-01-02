@@ -1,4 +1,5 @@
 #include "os_shell/core/ui_helpers.hpp"
+#include "os_shell/accent.hpp"
 #include "os_shell/glass.hpp"
 
 #include "Path/Path.h"
@@ -75,7 +76,7 @@ std::shared_ptr<const uiui::Image> rgbaImageToUiUi(const os_services::ImagePtr &
 namespace tone {
 Color ink(bool light) { return light ? grey(0, .70f) : grey(1, 1); }
 Color sub(bool light) { return light ? grey(0, .70f) : grey(1, .86f); }
-Color part(bool light) { return grey(light ? 0 : 1, .50f); }
+Color part(bool light) { return accent::glassPart(light); }
 Color pill(bool light) { return grey(1, light ? .70f : .11f); }
 Color faint(bool light) { return light ? grey(0, .08f) : grey(1, .06f); }
 } // namespace tone

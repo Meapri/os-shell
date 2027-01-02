@@ -720,8 +720,14 @@ TEST(tones) {
     CHECK(is(tone::ink, false, 1, 1));
     CHECK(is(tone::sub, true, 0, .70f)); // never dimmer than the ink on light glass
     CHECK(is(tone::sub, false, 1, .86f));
-    CHECK(is(tone::part, true, 0, .50f));
-    CHECK(is(tone::part, false, 1, .50f));
+    uiui::TraitCollection lightTraits, darkTraits;
+    lightTraits.userInterfaceStyle = uiui::UserInterfaceStyle::Light;
+    darkTraits.userInterfaceStyle = uiui::UserInterfaceStyle::Dark;
+    const auto lightPart = ink(tone::part).components(lightTraits);
+    const auto darkPart = ink(tone::part).components(darkTraits);
+    CHECK(std::abs(lightPart.alpha - .74f) < .001f);
+    CHECK(lightPart.red > 0.f || lightPart.green > 0.f || lightPart.blue > 0.f);
+    CHECK(!(lightPart == darkPart));
     CHECK(is(tone::pill, true, 1, .70f));
     CHECK(is(tone::pill, false, 1, .11f));
     CHECK(is(tone::faint, true, 0, .08f));

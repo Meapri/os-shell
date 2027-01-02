@@ -1,6 +1,7 @@
 #include "kit.hpp"
 
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
+#include "os_shell/accent.hpp"
 #include "os_shell/glass.hpp"
 #include "os_shell/ink.hpp"
 
@@ -31,12 +32,22 @@ namespace tone {
     }
 TONE(ink, 1, 1, 0, .70f)
 TONE(sub, 1, .86f, 0, .70f)
-TONE(part, 1, .50f, 0, .50f)
 TONE(fill, 1, .11f, 1, .70f)
 TONE(over, 1, .18f, 1, .90f)
-TONE(solid, 1, .70f, 0, .70f)
 TONE(paper, .07f, 1, .96f, 1)
 #undef TONE
+const Color &part() {
+    static const Color color = Color::dynamic([](const TraitCollection &traits) {
+        return accent::glassPart(traits.userInterfaceStyle != UserInterfaceStyle::Dark);
+    });
+    return color;
+}
+const Color &solid() {
+    static const Color color = Color::dynamic([](const TraitCollection &traits) {
+        return traits.userInterfaceStyle == UserInterfaceStyle::Dark ? Color::withWhite(1, .70f) : accent::lightSolid(.86f);
+    });
+    return color;
+}
 const Color &clear() {
     static const Color color = Color::clear();
     return color;

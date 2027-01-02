@@ -301,7 +301,7 @@ SectionList::SectionList(std::function<void(Section)> open)
 }
 
 void SectionList::setTheme(const Theme &theme) {
-    if (themed_ && theme_->dark == theme.dark) return;
+    if (themed_ && theme_->dark == theme.dark && theme_->chosen == theme.chosen) return;
     themed_ = true;
     theme_ = std::make_shared<Theme>(theme);
     View::performWithoutAnimation([&] { // by hand, for the reason in Cards::commit
