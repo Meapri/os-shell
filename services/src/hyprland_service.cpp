@@ -117,7 +117,8 @@ std::string shellQuote(std::string_view text) {
 
 // Hyprland refuses to resize or center maximized windows, and pinned ones can't be parked
 constexpr std::string_view kRestore =
-    "run(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = \"set\", window = win })); "
+    "if (w.fullscreen or 0) ~= 0 then "
+    "run(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = \"set\", window = win })) end; "
     "if w.pinned then run(hl.dsp.window.pin({ action = \"off\", window = win })) end; ";
 
 constexpr std::string_view kBringHere =
@@ -125,10 +126,13 @@ constexpr std::string_view kBringHere =
     "local sp = hl.get_active_special_workspace(); "
     "if sp then run(hl.dsp.workspace.toggle_special((sp.name:gsub(\"^special:\", \"\")))) end; ";
 
-// bring_to_top only ever raises the focused window, alter_zorder takes a target
+// bring_to_top only ever raises the focused window, alter_zorder takes a target.
+// Raise both before and after focus: raising before keeps hit-testing consistent on the current space,
+// and raising after covers switching to another workspace where floating siblings cover the window.
 constexpr std::string_view kFront =
-    "run(hl.dsp.window.alter_zorder({ mode = \"top\", window = win })); "
-    "run(hl.dsp.focus({ window = win })); ";
+    "if w.floating then run(hl.dsp.window.alter_zorder({ mode = \"top\", window = win })) end; "
+    "run(hl.dsp.focus({ window = win })); "
+    "if w.floating then run(hl.dsp.window.alter_zorder({ mode = \"top\", window = win })) end; ";
 
 constexpr std::string_view kSnapState =
     "qs_snaps = qs_snaps or {}; "
@@ -802,7 +806,16 @@ bool HyprlandService::focusWindow(std::string_view address) {
         windowLua(w->address, std::string(kBringHere) + std::string(kFront));
         return true;
     }
-    dispatchLua(lua_ ? "hl.dsp.focus({ window = \"address:" + w->address + "\" })" : "focuswindow address:" + w->address);
+    if (lua_) {
+        windowLua(w->address,
+            "local sp = hl.get_active_special_workspace(); "
+            "if sp and (not w.workspace or w.workspace.name ~= sp.name) then "
+            "run(hl.dsp.workspace.toggle_special((sp.name:gsub(\"^special:\", \"\")))) end; "
+            + std::string(kFront));
+    } else {
+        dispatchLua("focuswindow address:" + w->address);
+        dispatchLua("alterzorder top,address:" + w->address);
+    }
     return true;
 }
 

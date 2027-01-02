@@ -25,6 +25,9 @@ inject move 640 772; right; is "the menu of an app with two windows" "$(menu)" t
 inject move 650 620 move 651 616; sleep .4; part menu "360,480 640x320"; rest "with the menu open" 3
 inject type '<Esc>'; yes_ "Escape closes it" '[ "$(menu)" = false ]' menu; sleep .3
 inject move 640 772; right; inject hold 108 30 hold 28 30; yes_ "its first row leads to that window" '[ "$(hyprctl -j activewindow | jq -r .address)" = '"$first"' ]' 'hyprctl -j activewindow | jq -r .title'
+px_luma() { grim -g "$1 40x40" "$O/_px.png" && ffmpeg -v error -i "$O/_px.png" -vf scale=1:1 -f rawvideo -pix_fmt rgb24 - | od -An -tu1 | awk '{print int(($1+$2+$3)/3)}'; }
+inject move 675 772 click; yes_ "clicking a buried app raises it to the top" '[ "$(hyprctl -j activewindow | jq -r .class)" = org.gnome.TextEditor ] && [ "$(px_luma 670,445)" -gt 200 ]' 'echo "$(hyprctl -j activewindow | jq -r .class) luma=$(px_luma 670,445)"'
+inject move 640 772 click; yes_ "clicking back raises the other floating app on top" '[ "$(hyprctl -j activewindow | jq -r .class)" = kitty ] && [ "$(px_luma 670,445)" -lt 80 ]' 'echo "$(hyprctl -j activewindow | jq -r .class) luma=$(px_luma 670,445)"'
 
 echo " Between and beside the cards"
 do_ toggleStartMenu; sleep .5; is "the start menu" "$(open_)" startMenu; inject move 380 772 click; yes_ "a click on the open desktop closes it" '[ -z "$(open_)" ]' open_
