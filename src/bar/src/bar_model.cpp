@@ -78,9 +78,9 @@ PointD BarGeometry::hiddenOffset() const {
 
 SensorGeometry sensorGeometry(BarEdge edge, SizeD output) {
     if (edge == BarEdge::Left || edge == BarEdge::Right) {
-        return {kSensorThickness, int(std::min(480.0, output.height * 0.6))};
+        return {kSensorThickness, std::max(1, int(std::lround(output.height)))};
     }
-    return {int(std::min(720.0, output.width * 0.6)), kSensorThickness};
+    return {std::max(1, int(std::lround(output.width))), kSensorThickness};
 }
 
 // ---- Auto-hide ----

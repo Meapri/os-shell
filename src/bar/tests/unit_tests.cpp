@@ -129,7 +129,8 @@ TEST(reserved_insets) {
     const auto bottom = sensorGeometry(BarEdge::Bottom, kScreen), left = sensorGeometry(BarEdge::Left, kScreen);
     CHECK_EQ(bottom.height, 4);
     CHECK_EQ(left.width, 4);
-    CHECK(bottom.width < 1280 && left.height < 800);
+    CHECK_EQ(bottom.width, 1280);
+    CHECK_EQ(left.height, 800);
 }
 
 TEST(auto_hide) {
