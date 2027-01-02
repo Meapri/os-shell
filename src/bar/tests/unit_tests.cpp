@@ -147,6 +147,29 @@ TEST(auto_hide) {
     }
     in.autoHide = false;
     CHECK(barShouldShow(in));
+
+    // Intellihide: bar stays visible when windows stay clear of it, ducks when one overlaps or maximizes
+    HyprWindow clearWin;
+    clearWin.x = 150; clearWin.y = 80; clearWin.width = 972; clearWin.height = 640; // bottom = 720 < 748
+    CHECK(!windowTouchesBar(clearWin, BarEdge::Bottom, {0, 0}, kScreen));
+    CHECK(!windowTouchesBar(clearWin, BarEdge::Top, {0, 0}, kScreen));
+    CHECK(!windowTouchesBar(clearWin, BarEdge::Left, {0, 0}, kScreen));
+    CHECK(!windowTouchesBar(clearWin, BarEdge::Right, {0, 0}, kScreen));
+
+    HyprWindow lowWin = clearWin;
+    lowWin.height = 680; // bottom = 760 > 748
+    CHECK(windowTouchesBar(lowWin, BarEdge::Bottom, {0, 0}, kScreen));
+    CHECK(!windowTouchesBar(lowWin, BarEdge::Top, {0, 0}, kScreen));
+
+    HyprWindow maxWin = clearWin;
+    maxWin.maximized = true;
+    CHECK(windowTouchesBar(maxWin, BarEdge::Bottom, {0, 0}, kScreen));
+
+    // Multi-monitor origin offset
+    HyprWindow secondMon = lowWin;
+    secondMon.x += 1280;
+    CHECK(windowTouchesBar(secondMon, BarEdge::Bottom, {1280, 0}, kScreen));
+    CHECK(!windowTouchesBar(secondMon, BarEdge::Bottom, {0, 0}, kScreen));
 }
 
 TEST(windows_group_by_app) {

@@ -89,6 +89,29 @@ bool barShouldShow(const VisibilityInputs &in) {
     return in.enabled && (!in.autoHide || !in.workspaceHasWindows || in.popupOpen || in.pointerOnBar || in.grace);
 }
 
+RectD barDodgeZone(BarEdge edge, SizeD output) {
+    constexpr double kDodgeGap = 4;
+    const double depth = barDepth(edge == BarEdge::Left || edge == BarEdge::Right) + kDodgeGap;
+    switch (edge) {
+        case BarEdge::Bottom: return {0, std::max(0.0, output.height - depth), output.width, depth};
+        case BarEdge::Top: return {0, 0, output.width, depth};
+        case BarEdge::Left: return {0, 0, depth, output.height};
+        case BarEdge::Right: return {std::max(0.0, output.width - depth), 0, depth, output.height};
+    }
+    return {};
+}
+
+bool windowTouchesBar(const os_services::HyprWindow &window, BarEdge edge, PointD outputOrigin, SizeD outputSize) {
+    if (window.fullscreen || window.maximized) return true;
+    if (window.width <= 0 || window.height <= 0 || outputSize.width <= 0 || outputSize.height <= 0) return false;
+    const RectD zone = barDodgeZone(edge, outputSize);
+    const double wx = double(window.x) - outputOrigin.x;
+    const double wy = double(window.y) - outputOrigin.y;
+    const double ww = double(window.width);
+    const double wh = double(window.height);
+    return wx < zone.right() && wx + ww > zone.x && wy < zone.bottom() && wy + wh > zone.y;
+}
+
 // ---- Clock ----
 
 std::chrono::nanoseconds untilNextMinute(const std::tm &local, long nanoseconds) {

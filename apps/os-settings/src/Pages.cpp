@@ -254,7 +254,7 @@ void Page::display() {
                prefs.edge == "right" ? "화면 오른쪽에 있어요" : "화면 아래쪽에 있어요", 228,
                {{"상단", "top"}, {"하단", "bottom"}, {"좌측", "left"}, {"우측", "right"}}, prefs.edge,
                [this](auto &edge) { model_.setBarEdge(edge); });
-    switchRow("eye.slash", "자동 숨김", "창이 열려 있을 때 작업 표시줄을 숨겨요", prefs.autoHide,
+    switchRow("eye.slash", "자동 숨김", "창이 작업 표시줄에 닿으면 자동으로 숨겨요", prefs.autoHide,
               [this](bool hidden) { model_.setBarAutoHide(hidden); });
 
     if (!model_.fontName.empty()) {

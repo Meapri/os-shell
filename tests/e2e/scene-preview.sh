@@ -236,12 +236,17 @@ if lane edges; then
     edge left "48 0 222 800" "28 ${RAIL_Y:-399}" "52 ${RAIL_Y:-399}" "160 300"
     edge right "1010 0 222 800" "1252 ${RAIL_Y:-399}" "1228 ${RAIL_Y:-399}" "1120 300"
 
-    prefs bottom true; yes_ "auto-hide: the bar leaves" '[ "$(bar)" = "false true" ]' bar
+    prefs bottom true; sleep .5
+    is "intellihide: bar stays visible while windows stay clear of it" "$(bar)" "true false"
+    put kitty 260 200 540 570
+    yes_ "auto-hide: the bar leaves once a window touches it" '[ "$(bar)" = "false true" ]' bar
     inject move 640 700 move 640 799 sleep 400 move $KITTY $Y; sleep .9; is "auto-hide: preview over a revealed bar" "$(bar) $(preview)" "true false true"
     inject move $KITTY 748 sleep 500 move 530 660; sleep 2.5; is "auto-hide: both stay under a pointer that rests in the preview" "$(bar) $(preview)" "true false true"
     hover $KITTY $Y; is "auto-hide: and back on the bar" "$(bar) $(preview)" "true false true"
     inject move $KITTY 748 move 530 660; sleep .3; inject move 640 300
     yes_ "auto-hide: both leave with it" '[ "$(bar) $(preview)" = "false true false" ]' bar; rest "auto-hide: hidden" 3
+    put kitty 260 200 540 340
+    yes_ "intellihide: bar comes back when the window moves clear" '[ "$(bar)" = "true false" ]' bar
     prefs bottom false; yes_ "always there again" '[ "$(bar)" = "true false" ]' bar; sleep .4
 
     hover $KITTY $Y

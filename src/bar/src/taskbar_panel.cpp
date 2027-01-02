@@ -336,6 +336,7 @@ struct TaskbarPanel::Impl {
         refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
     bool pendingReveal = false;
     bool settledOnce = false;
+    std::chrono::steady_clock::time_point lastWorkspaceSwitch{};
     uint64_t revealFramesBefore = 0;
     int revealLooks = 0;
     ClockJump clockJump;
@@ -748,21 +749,48 @@ struct TaskbarPanel::Impl {
         return false;
     }
 
+    bool barBlockedByWindow() const {
+        const auto *hypr = context.services.hypr;
+        if (!hypr) return false;
+        int activeWs = hypr->focusedWorkspace();
+        for (const auto &mon : hypr->monitors()) {
+            if (mon.name == output && mon.activeWorkspace != 0) {
+                activeWs = mon.activeWorkspace;
+                break;
+            }
+        }
+        if (activeWs == 0) return false;
+        const auto info = outputInfo();
+        const PointD origin{double(info.position.x), double(info.position.y)};
+        for (const auto &w : hypr->windows()) {
+            if (w.workspaceId != activeWs || w.parked() || w.peeked()) continue;
+            if (windowTouchesBar(w, geometry.edge, origin, outputSize)) return true;
+        }
+        return false;
+    }
+
     void evaluate(bool fromEmptyTimer = false) {
         if (down || orphaned) {
             return;
         }
         const auto *hypr = context.services.hypr;
+        if (hypr) {
+            const int ws = hypr->focusedWorkspace();
+            if (workspace != -1 && ws != 0 && ws != workspace) {
+                lastWorkspaceSwitch = std::chrono::steady_clock::now();
+            }
+        }
         VisibilityInputs in;
         in.enabled = enabled;
         in.autoHide = prefs.autoHide;
-        in.workspaceHasWindows = hypr && hypr->workspaceHasWindows();
+        in.workspaceHasWindows = barBlockedByWindow();
         in.popupOpen = !openPanels.empty() || menu.isOpen() || !wantedMenu.empty() || preview.isOpen();
         in.pointerOnBar = pointerInside || preview.isPointerInside() || pressed();
         in.grace = graceTimer.isActive();
         const bool show = barShouldShow(in);
+        const bool afterSlide = std::chrono::steady_clock::now() < lastWorkspaceSwitch + 380ms;
         const bool passiveEmpty = show && !shown && in.autoHide && !in.workspaceHasWindows &&
-                                  !in.popupOpen && !in.pointerOnBar && !in.grace;
+                                  !in.popupOpen && !in.pointerOnBar && !in.grace && afterSlide;
         if (passiveEmpty && settledOnce && !fromEmptyTimer) {
             if (!emptyRevealTimer.isActive()) emptyRevealTimer.start(kEmptySpaceWait);
             return;

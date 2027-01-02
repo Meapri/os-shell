@@ -73,12 +73,14 @@ SensorGeometry sensorGeometry(BarEdge edge, SizeD output);
 struct VisibilityInputs {
     bool enabled = true; // the shell wants a bar at all
     bool autoHide = true;
-    bool workspaceHasWindows = false;
+    bool workspaceHasWindows = false; // in intellihide: a visible window on this workspace touches the bar zone
     bool popupOpen = false;
     bool pointerOnBar = false;
     bool grace = false; // just revealed, or just left
 };
 bool barShouldShow(const VisibilityInputs &inputs);
+RectD barDodgeZone(BarEdge edge, SizeD output);
+bool windowTouchesBar(const os_services::HyprWindow &window, BarEdge edge, PointD outputOrigin, SizeD outputSize);
 
 // ---- Clock ----
 
