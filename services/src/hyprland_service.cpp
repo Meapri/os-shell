@@ -951,7 +951,10 @@ bool HyprlandService::parkToBubble(std::string_view address) {
 bool HyprlandService::unparkBubble(std::string_view address, bool floating) {
     const HyprWindow* w = window(address);
     if (!w || !lua_) return false;
-    windowLua(w->address, std::string(kBringHere) + (floating ? miniSteps() : tileSteps()) + std::string(kFront));
+    // Keep already-floating windows at their exact saved geometry so restoring from the bar/bubble
+    // doesn't double-animate through miniSteps() before hmp.lua puts them back.
+    const std::string shape = floating ? ("if not w.floating then " + miniSteps() + "end; ") : tileSteps();
+    windowLua(w->address, std::string(kBringHere) + shape + std::string(kFront));
     return true;
 }
 
