@@ -505,8 +505,16 @@ TEST(app_index_and_search) {
 
     // A user's copy hides the system one
     tmp.write("system/firefox.desktop", "[Desktop Entry]\nName=System Firefox\nExec=x\n");
+    // A visible app matching StartupWMClass beats a NoDisplay=true helper matching id (e.g. URL handler)
+    tmp.write("apps/t3code.desktop",
+              "[Desktop Entry]\nType=Application\nName=T3 Code\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n");
+    tmp.write("apps/com.t3tools.T3Code.desktop",
+              "[Desktop Entry]\nType=Application\nName=T3 Code\nExec=open-url %U\nNoDisplay=true\n");
     apps->rescan();
     CHECK_EQ(apps->byId("firefox")->name, "Firefox");
+    const DesktopApp* t3 = apps->forWindowClass("com.t3tools.T3Code");
+    CHECK(t3 != nullptr);
+    if (t3) CHECK_EQ(t3->id, "t3code");
 }
 
 TEST(app_index_follows_installs) {

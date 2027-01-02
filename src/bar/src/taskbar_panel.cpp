@@ -953,7 +953,11 @@ struct TaskbarPanel::Impl {
             }
             const bool hideDot = !app.group.running();
             if (app.dot->isHidden() != hideDot) app.dot->setHidden(hideDot);
-            ui::place(*app.dot, {ui::snap(size.width / 2 - kDot / 2), size.height - kInset - 1 - kDot, kDot, kDot});
+            const double dotW = app.group.windows.size() > 1 ? 9. : kDot;
+            ui::place(*app.dot, {ui::snap(size.width / 2 - dotW / 2), size.height - kInset - 1 - kDot, dotW, kDot});
+            ui::setRadius(*app.dot, kDot / 2, dotW <= kDot);
+            const auto &dotColor = app.group.focused() ? ui::color::ink() : ui::color::mark();
+            if (app.dot->backgroundColor() != dotColor) app.dot->setBackgroundColor(dotColor);
             app.alarm->show(app.group.urgent ? "!" : "", {size.width / 2 + 10.5, 10});
         });
     }
@@ -986,7 +990,10 @@ struct TaskbarPanel::Impl {
                     if (it != apps.end()) appTapped(*it, click);
                 });
             }
-            const bool visualStateChanged = isNew || reload || app.group.running() != group.running() || app.group.urgent != group.urgent;
+            const bool visualStateChanged = isNew || reload || app.group.running() != group.running() ||
+                                            app.group.focused() != group.focused() ||
+                                            (app.group.windows.size() > 1) != (group.windows.size() > 1) ||
+                                            app.group.urgent != group.urgent;
             const auto image = icon(group.appId);
             auto &key = app.item;
             if (image != key->image || group.label != app.group.label || reload) {

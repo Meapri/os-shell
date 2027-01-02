@@ -637,24 +637,45 @@ const DesktopApp* DesktopAppsService::forWindowClass(std::string_view appClass) 
     const auto fast = getFastIndex<Indexed::FastIndex>(this);
     if (!fast) return nullptr;
     fast->ensureLookups(all_);
-    // Rank 6: exact app.id == appClass (unique per id; strictly beats rank 5..1)
-    if (const auto it = fast->byId.find(appClass); it != fast->byId.end()) return it->second;
+    // Prefer visible (!noDisplay) apps across all ranks so hidden URL-handler .desktop files
+    // (e.g. com.t3tools.T3Code.desktop) never shadow the real app matching via StartupWMClass.
+    const DesktopApp* hiddenFallback = nullptr;
+    const auto pick = [&](const DesktopApp* app) -> const DesktopApp* {
+        if (!app) return nullptr;
+        if (!app->noDisplay) return app;
+        if (!hiddenFallback) hiddenFallback = app;
+        return nullptr;
+    };
+    // Rank 6: exact app.id == appClass
+    if (const auto it = fast->byId.find(appClass); it != fast->byId.end()) {
+        if (const auto* vis = pick(it->second)) return vis;
+    }
     const std::string wanted = toLowerAscii(appClass);
     // Rank 5: lower(startupWmClass) == wanted
-    if (const auto it = fast->byLowerWmClass.find(wanted); it != fast->byLowerWmClass.end()) return it->second;
+    if (const auto it = fast->byLowerWmClass.find(wanted); it != fast->byLowerWmClass.end()) {
+        if (const auto* vis = pick(it->second)) return vis;
+    }
     // Rank 4: lower(id) == wanted
-    if (const auto it = fast->byLowerId.find(wanted); it != fast->byLowerId.end()) return it->second;
+    if (const auto it = fast->byLowerId.find(wanted); it != fast->byLowerId.end()) {
+        if (const auto* vis = pick(it->second)) return vis;
+    }
     // Rank 3: tail(lower(id)) == wanted
-    if (const auto it = fast->byLowerIdTail.find(wanted); it != fast->byLowerIdTail.end()) return it->second;
+    if (const auto it = fast->byLowerIdTail.find(wanted); it != fast->byLowerIdTail.end()) {
+        if (const auto* vis = pick(it->second)) return vis;
+    }
     // Rank 2: lower(id) == tail(wanted)
     const size_t dot = wanted.rfind('.');
     if (dot != wanted.npos) {
         const std::string_view tail = std::string_view(wanted).substr(dot + 1);
-        if (const auto it = fast->byLowerId.find(tail); it != fast->byLowerId.end()) return it->second;
+        if (const auto it = fast->byLowerId.find(tail); it != fast->byLowerId.end()) {
+            if (const auto* vis = pick(it->second)) return vis;
+        }
     }
     // Rank 1: lower(program) == wanted
-    if (const auto it = fast->byLowerProgram.find(wanted); it != fast->byLowerProgram.end()) return it->second;
-    return nullptr;
+    if (const auto it = fast->byLowerProgram.find(wanted); it != fast->byLowerProgram.end()) {
+        if (const auto* vis = pick(it->second)) return vis;
+    }
+    return hiddenFallback;
 }
 
 int DesktopAppsService::score(const Indexed& app, const std::vector<TokenMatcher>& tokens) const {

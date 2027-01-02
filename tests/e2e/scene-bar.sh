@@ -27,6 +27,8 @@ inject type '<Esc>'; yes_ "Escape closes it" '[ "$(menu)" = false ]' menu; sleep
 inject move 640 772; right; inject hold 108 30 hold 28 30; yes_ "its first row leads to that window" '[ "$(hyprctl -j activewindow | jq -r .address)" = '"$first"' ]' 'hyprctl -j activewindow | jq -r .title'
 px_luma() { grim -g "$1 40x40" "$O/_px.png" && ffmpeg -v error -i "$O/_px.png" -vf scale=1:1 -f rawvideo -pix_fmt rgb24 - | od -An -tu1 | awk '{print int(($1+$2+$3)/3)}'; }
 inject move 675 772 click; yes_ "clicking a buried app raises it to the top" '[ "$(hyprctl -j activewindow | jq -r .class)" = org.gnome.TextEditor ] && [ "$(px_luma 670,445)" -gt 200 ]' 'echo "$(hyprctl -j activewindow | jq -r .class) luma=$(px_luma 670,445)"'
+inject click; yes_ "clicking the active app minimizes it" '[[ "$(where org.gnome.TextEditor)" != 1 ]]' 'where org.gnome.TextEditor'
+inject click; yes_ "clicking it again restores it to the top" '[ "$(where org.gnome.TextEditor)" = 1 ] && [ "$(hyprctl -j activewindow | jq -r .class)" = org.gnome.TextEditor ] && [ "$(px_luma 670,445)" -gt 200 ]' 'echo "$(where org.gnome.TextEditor) $(hyprctl -j activewindow | jq -r .class) luma=$(px_luma 670,445)"'
 inject move 640 772 click; yes_ "clicking back raises the other floating app on top" '[ "$(hyprctl -j activewindow | jq -r .class)" = kitty ] && [ "$(px_luma 670,445)" -lt 80 ]' 'echo "$(hyprctl -j activewindow | jq -r .class) luma=$(px_luma 670,445)"'
 
 echo " Between and beside the cards"
