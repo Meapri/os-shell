@@ -42,12 +42,15 @@ constexpr const char *kOverflow = "tray"; // the owner of the menu with the icon
 constexpr double kIcon = 24, kFullBleed = .88, kTrayIcon = 16;
 constexpr double kRaise = 2, kDot = 10 / 3.; // an app makes way for the dot below it
 constexpr double kTipHeight = 28, kTipPad = 12, kTipWidth = 300;
-constexpr double kSlideIn = .23, kSlideOut = .18;
+constexpr double kSlideIn = .28, kSlideInPush = .45, kSlideInFade = .11;
+constexpr double kSlideOut = .21, kSlideOutPush = .28, kSlideOutFade = .15, kSlideOutFadeDelay = .04;
+constexpr double kSlideScale = .985;
+constexpr int kRevealLooks = 60;
 constexpr auto kTipWait = 340ms, kTipNext = 65ms, kTipWarm = 420ms; // the first one, the next ones, and how long they are next
 constexpr auto kLookAhead = 200ms; // into the first wait: a preview then has its pictures from the start
 constexpr auto kPreviewLeave = 140ms, kPreviewAim = 300ms; // the pointer went away from it, or is on its way to it
 constexpr auto kMenuPatience = 4s; // for the menu of an app: one that comes later takes the keyboard out of the blue
-constexpr auto kRevealGrace = 900ms, kLeaveGrace = 340ms, kUnlockGrace = 2600ms;
+constexpr auto kRevealGrace = 800ms, kLeaveGrace = 220ms, kUnlockGrace = 2600ms;
 constexpr double kUnlockScale = .74, kUnlockGrow = .45, kUnlockPush = .35, kUnlockWait = .065, kUnlockSweep = .07, kUnlockFade = .14;
 constexpr double kLockScale = .77, kLockSink = .24, kLockWait = .02, kLockFade = .115;
 
@@ -239,7 +242,9 @@ struct TaskbarPanel::Impl {
     Impl(ShellContext &shell, std::string wantedOutput)
         : context(shell), output(std::move(wantedOutput)), later(shell.app.loop()), menu(shell), preview(shell),
           clockTimer(shell.app.loop(), [this] { refreshClock(); }), graceTimer(shell.app.loop(), [this] { evaluate(); }),
-          hideTimer(shell.app.loop(), [this] { finishHide(); }), tipTimer(shell.app.loop(), [this] { updateTip(); }),
+          hideTimer(shell.app.loop(), [this] { finishHide(); }),
+          revealTimer(shell.app.loop(), [this] { revealWhenSeen(); }),
+          tipTimer(shell.app.loop(), [this] { updateTip(); }),
           aheadTimer(shell.app.loop(), [this] { lookAhead(); }),
           previewHideTimer(shell.app.loop(), [this] { if (!preview.isPointerInside()) hidePreview(); }),
           menuTimer(shell.app.loop(), [this] { forgetMenu(); }), clockJump(shell.app.loop(), [this] { if (shown) refreshClock(); }) {
@@ -324,8 +329,11 @@ struct TaskbarPanel::Impl {
     std::string trayMenu;   // whose menu was the last to open, if it was an icon's
     MenuRefresh menuRefresh;
     uint64_t menuTurn = 0;
-    wayland::Timer clockTimer, graceTimer, hideTimer, tipTimer, aheadTimer, previewHideTimer, menuTimer,
+    wayland::Timer clockTimer, graceTimer, hideTimer, revealTimer, tipTimer, aheadTimer, previewHideTimer, menuTimer,
         refreshTimer{context.app.loop(), [this] { refetchMenu(); }};
+    bool pendingReveal = false;
+    uint64_t revealFramesBefore = 0;
+    int revealLooks = 0;
     ClockJump clockJump;
     ui::Connections connections;
 
@@ -591,6 +599,10 @@ struct TaskbarPanel::Impl {
             const auto away = shown ? PointD{} : geometry.hiddenOffset();
             const auto rest = restCenter();
             stage->setCenter({rest.x + away.x, rest.y + away.y});
+            if (!gatheredIn) {
+                stage->setTransform(shown ? ipr::Transform3D::identity : slideScale());
+                stage->setAlpha(shown ? 1 : .02);
+            }
             desktop->box = rail() ? RectD{input.x, bar.bottom(), input.width, kEndMargin}
                                   : RectD{bar.right(), input.y, kEndMargin, input.height};
             desktop->button->setFrame(ui::rect(desktop->box));
@@ -686,6 +698,8 @@ struct TaskbarPanel::Impl {
         orphaned = !hasScreen();
         if (orphaned) {
             hideTimer.stop();
+            revealTimer.stop();
+            pendingReveal = false;
             clockTimer.stop();
             // Their roles belong to the screen that went. Another name makes them anew when syncOutputs() finds one.
             for (auto *each : {host.get(), sensor.get()}) {
@@ -752,12 +766,21 @@ struct TaskbarPanel::Impl {
         return {geometry.bar.x + geometry.bar.width / 2, geometry.bar.y + geometry.bar.height / 2};
     }
 
+    static ipr::Transform3D slideScale() {
+        auto t = ipr::Transform3D::identity;
+        t.m11 = kSlideScale;
+        t.m22 = kSlideScale;
+        return t;
+    }
+
     void reveal() {
         shown = true;
         hideTimer.stop();
+        const bool wasMapped = host->surface().isMapped();
         if (std::exchange(gatheredIn, false)) { // for the lock screen, and nobody took it back
             View::performWithoutAnimation([this] {
                 stage->setTransform(ipr::Transform3D::identity);
+                stage->setAlpha(1);
                 for (const auto &arrival : arrivals()) arrival.view->setAlpha(1);
             });
         }
@@ -765,23 +788,68 @@ struct TaskbarPanel::Impl {
             sync();
         }
         refreshClock();
+        if (!wasMapped) {
+            const auto away = geometry.hiddenOffset();
+            const auto rest = restCenter();
+            View::performWithoutAnimation([&] {
+                stage->setCenter({rest.x + away.x, rest.y + away.y});
+                stage->setTransform(slideScale());
+                stage->setAlpha(.02);
+            });
+        }
         host->show();
         if (sensor) {
             sensor->hide();
         }
-        ui::easeOut(kSlideIn, [this] { stage->setCenter(restCenter()); });
+        if (!wasMapped) {
+            if (!pendingReveal) {
+                revealFramesBefore = host->surface().stats().presents;
+                revealLooks = 0;
+                pendingReveal = true;
+            }
+            revealWhenSeen();
+        } else {
+            animateReveal();
+        }
+    }
+
+    // Start the entrance glide on the first presented frame so the compositor's map latency never eats the first 60%
+    void revealWhenSeen() {
+        if (!shown || !pendingReveal) return;
+        if ((!host->surface().isMapped() || host->surface().stats().presents == revealFramesBefore) &&
+            revealLooks++ < kRevealLooks) {
+            revealTimer.start(4ms);
+            return;
+        }
+        animateReveal();
+    }
+
+    void animateReveal() {
+        revealTimer.stop();
+        pendingReveal = false;
+        View::animateSpring(kSlideIn, 0, kSlideInPush * 2 * std::numbers::pi / kSlideIn, 0, {}, [this] {
+            stage->setCenter(restCenter());
+            stage->setTransform(ipr::Transform3D::identity);
+        });
+        View::animate(kSlideInFade, 0, AnimationOptions(AnimationCurve::EaseOut), [this] { stage->setAlpha(1); });
     }
 
     void conceal() {
         shown = false;
+        revealTimer.stop();
+        pendingReveal = false;
         hideTip();
         hidePreview();
         const auto away = geometry.hiddenOffset();
         const auto rest = restCenter();
-        ui::easeOut(kSlideOut, [&] {
+        View::animateSpring(kSlideOut, 0, kSlideOutPush * 2 * std::numbers::pi / kSlideOut, 0, {}, [&] {
             stage->setCenter({rest.x + away.x, rest.y + away.y});
+            stage->setTransform(slideScale());
         });
-        hideTimer.start(std::chrono::milliseconds(int(kSlideOut * 1000) + 20));
+        View::animate(kSlideOutFade, kSlideOutFadeDelay, AnimationOptions(AnimationCurve::EaseIn), [this] {
+            stage->setAlpha(0);
+        });
+        hideTimer.start(std::chrono::milliseconds(int(kSlideOut * 1000) + 50));
     }
 
     void finishHide() {
@@ -1704,6 +1772,8 @@ struct TaskbarPanel::Impl {
         hideTip();
         hidePreview();
         hideTimer.stop();
+        revealTimer.stop();
+        pendingReveal = false;
         if (!shown) {
             shown = true;
             if (dirtyMask != DirtyNone) {
@@ -1718,6 +1788,7 @@ struct TaskbarPanel::Impl {
         View::performWithoutAnimation([this] {
             stage->setCenter(restCenter());
             stage->setTransform(gathered(kUnlockScale));
+            stage->setAlpha(1);
             for (const auto &arrival : arrivals()) {
                 arrival.view->setAlpha(arrival.from);
             }
@@ -1751,6 +1822,8 @@ struct TaskbarPanel::Impl {
         hideTip();
         hidePreview();
         hideTimer.stop();
+        revealTimer.stop();
+        pendingReveal = false;
         gatheredIn = true;
         View::animateSpring(kLockSink, 0, kUnlockPush * 2 * std::numbers::pi / kLockSink, 0, {}, [this] {
             stage->setTransform(gathered(kLockScale));
@@ -1764,7 +1837,8 @@ struct TaskbarPanel::Impl {
         if (std::exchange(down, true)) return;
         connections.clear();
         reserve();
-        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &aheadTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
+        for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &revealTimer, &tipTimer, &aheadTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
+        pendingReveal = false;
         endDesktopPeek();
         hidePreview(true);
         menu.closeNow();
