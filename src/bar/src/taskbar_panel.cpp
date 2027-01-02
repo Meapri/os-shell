@@ -319,6 +319,7 @@ struct TaskbarPanel::Impl {
     };
     std::array<Step, 8> trail{}; // where the pointer last was on the output, the latest first
     bool aiming = false;         // at the preview, over an icon that is only on the way
+    bool desktopPeeking = false; // Aero Peek from hovering the Show Desktop corner
     std::string wantedMenu; // of a tray icon, while its app is asked for it
     std::string trayMenu;   // whose menu was the last to open, if it was an icon's
     MenuRefresh menuRefresh;
@@ -413,7 +414,10 @@ struct TaskbarPanel::Impl {
         buildSystem();
 
         desktop = make(nullptr, "바탕 화면 보기", [this](Click click) {
-            if (click == Click::Left && context.services.hypr) context.services.hypr->toggleShowDesktop();
+            if (click == Click::Left && context.services.hypr) {
+                endDesktopPeek(true);
+                context.services.hypr->toggleShowDesktop();
+            }
         });
 
         tipHolder->setHidden(true);
@@ -1291,6 +1295,12 @@ struct TaskbarPanel::Impl {
         request.onCloseWindow = [this](const std::string &addr) {
             if (context.services.hypr) context.services.hypr->closeWindow(addr);
         };
+        request.onPeek = [this](const std::string &addr) {
+            if (context.services.hypr) context.services.hypr->peekWindow(addr);
+        };
+        request.onEndPeek = [this](bool commit) {
+            if (context.services.hypr) context.services.hypr->endPeek(commit);
+        };
         request.onClosed = [this] {
             if (down) return;
             warmUntil = std::chrono::steady_clock::now() + kTipWarm;
@@ -1369,11 +1379,16 @@ struct TaskbarPanel::Impl {
         else tipTimer.start(aiming ? kPreviewAim : warm ? kTipNext : kTipWait);
     }
 
+    void endDesktopPeek(bool commit = false) {
+        if (std::exchange(desktopPeeking, false) && context.services.hypr) context.services.hypr->endPeek(commit);
+    }
+
     void hideTip() {
         tipTimer.stop();
         aheadTimer.stop();
         preview.forget();
         aiming = false;
+        endDesktopPeek();
         if (!tipHolder->isHidden()) {
             warmUntil = std::chrono::steady_clock::now() + kTipWarm;
             tipHolder->setHidden(true);
@@ -1411,6 +1426,9 @@ struct TaskbarPanel::Impl {
         constexpr double height = kTipHeight;
         auto anchor = anchorOf(key);
         if (key == desktop) {
+            if (quiet.lock() != key && context.services.hypr && context.services.hypr->peekWindow({})) {
+                desktopPeeking = true;
+            }
             anchor = {geometry.surfaceOrigin.x + geometry.bar.x, geometry.surfaceOrigin.y + geometry.bar.y,
                       geometry.bar.width, geometry.bar.height};
             if (rail()) {
@@ -1747,6 +1765,7 @@ struct TaskbarPanel::Impl {
         connections.clear();
         reserve();
         for (auto *timer : {&clockTimer, &graceTimer, &hideTimer, &tipTimer, &aheadTimer, &previewHideTimer, &menuTimer, &refreshTimer}) timer->stop();
+        endDesktopPeek();
         hidePreview(true);
         menu.closeNow();
         shown = false;

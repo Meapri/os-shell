@@ -9,6 +9,11 @@ surface() { hyprctl -j layers | jq -r '[.. | objects | select(.namespace? == "os
 kitties() { hyprctl -j clients | jq -r 'map(select(.class == "kitty")) | length'; }
 titled() { hyprctl -j clients | jq -r --arg t "$1" 'map(select(.title == $t))[0].address // ""'; }
 active() { hyprctl -j activewindow | jq -r '.address // ""'; }
+ghosts() { hyprctl -j clients | jq -r '[.[] | select((.tags // []) | index("aero-peek-ghost"))] | length'; }
+ghosted() { hyprctl -j clients | jq -r --arg a "$1" 'map(select(.address == $a))[0].tags // [] | index("aero-peek-ghost") != null'; }
+luma() { grim -g "$1,$2 40x40" -t ppm - | python3 -c 'import sys; d=sys.stdin.buffer.read(); h=0
+for _ in range(3): h=d.index(b"\n",h)+1
+p=d[h:]; n=len(p)//3; print(int(sum(p[i]*0.299+p[i+1]*0.587+p[i+2]*0.114 for i in range(0,n*3,3))/max(n,1)))'; }
 hover() { inject move "$@"; until_ '[ "$(preview)" = true ]'; sleep .15; } # and it is there
 # One that opens where a big one was may come up maximized, and then stays where it is. And with a maximized window about, one
 # that comes out of the bubble gets no focus at all, with or without a preview: that is not what is looked at here.
@@ -46,16 +51,26 @@ if lane cards; then
     part preview-2win "340,520 600x280"
 
     # From the bar over the gap into the left card
-    inject move $KITTY 750 move 530 660; sleep .45
+    bg_luma_before=$(luma 1020 220)
+    inject move $KITTY 750 move 530 660; sleep .5
     is "preview stays open when pointer enters card" "$(preview)" true
+    is "aero peek ghosts other windows, not the hovered card" "$(ghosts) $(ghosted "$first")" "2 false"
+    is "aero peek does not steal keyboard focus" "$(active)" "$second"
+    bg_luma_peek=$(luma 1020 220)
+    expect "aero peek visibly ghosts overlapping window ($bg_luma_before -> $bg_luma_peek)" "$(( bg_luma_peek - bg_luma_before > 80 ))"
+    shot aero-peek-window
     part preview-2win-hover "340,520 600x280"
     rest "while hovering card inside preview" 3
     inject move $KITTY 748; sleep .7
     is "and while it rests in the gap to the bar" "$(preview)" true
+    is "leaving card into gap ends aero peek cleanly" "$(ghosts)" 0
 
-    inject move 530 660 click; sleep .5
+    inject move 530 660; sleep .35
+    is "re-entering card peeks again before click" "$(ghosts)" 2
+    inject click; sleep .5
     is "clicking preview card focuses that window" "$(active)" "$first"
     is "clicking preview card closes preview" "$(preview)" false
+    is "clicking while peeking leaves zero ghosts" "$(ghosts)" 0
 
     inject move $KITTY $Y; sleep .8
     is "preview reopens cleanly" "$(preview)" true
@@ -68,7 +83,19 @@ if lane cards; then
     is "preview stays open with remaining window" "$(preview)" true
     part preview-after-close "400,520 480x280"
     away "preview closes after leaving"; sleep .3
-    rest "after preview closes" 3
+
+    # Show Desktop corner Aero Peek: ghosts all mapped windows on hover, restores cleanly on leave
+    kit_luma_before=$(luma 400 380)
+    inject move 1278 $Y; sleep .6
+    is "desktop corner aero peek ghosts all mapped windows" "$(ghosts)" 2
+    kit_luma_desk=$(luma 400 380)
+    expect "desktop corner aero peek visibly reveals wallpaper ($kit_luma_before -> $kit_luma_desk)" "$(( kit_luma_desk - kit_luma_before > 80 ))"
+    shot aero-peek-desktop
+    inject move 640 300; sleep .4
+    is "leaving desktop corner restores all windows" "$(ghosts)" 0
+    kit_luma_after=$(luma 400 380)
+    expect "desktop corner restore brings window back ($kit_luma_after)" "$(( kit_luma_desk - kit_luma_after > 80 ))"
+    rest "after preview and desktop aero peek" 3
 fi
 
 if lane motion; then

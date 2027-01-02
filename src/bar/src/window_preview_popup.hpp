@@ -32,6 +32,8 @@ class WindowPreviewPopup final {
         std::function<void(bool)> onPointerInside;
         std::function<void(const std::string &address)> onFocus;
         std::function<void(const std::string &address)> onCloseWindow;
+        std::function<void(const std::string &address)> onPeek;
+        std::function<void(bool commit)> onEndPeek;
         std::function<void()> onClosed;
     };
 
@@ -76,6 +78,9 @@ class WindowPreviewPopup final {
     std::shared_ptr<Card> makeCard(const os_services::HyprWindow &window);
     void askToClose(const std::shared_ptr<Card> &card);
     void forgetAsked();
+    void cardHoverChanged(const std::shared_ptr<Card> &card, bool inside);
+    void applyPeek();
+    void stopPeek(bool commit);
     void wantCaptures(const std::vector<const os_services::HyprWindow *> &windows, bool again);
     void pumpCaptures();
     void capture(const std::string &stableId);
@@ -112,6 +117,8 @@ class WindowPreviewPopup final {
     bool looking_ = false; // ahead, and not open yet
     bool pointerInside_ = false;
     bool pendingEnter_ = false;
+    bool peeking_ = false;
+    std::string pendingPeek_;
     double scale_ = 1.0;
     uint64_t life_ = 0; // counts how often it was done with, for what arrives late about an earlier one
     uint64_t framesBefore_ = 0;
@@ -120,7 +127,7 @@ class WindowPreviewPopup final {
     Clock::time_point shrankAt_{};
 
     std::function<void()> after_;
-    uiui::wayland::Timer hideTimer_, enterTimer_, afterTimer_, leaveTimer_, askedTimer_;
+    uiui::wayland::Timer hideTimer_, enterTimer_, afterTimer_, leaveTimer_, askedTimer_, peekTimer_;
 };
 
 } // namespace os_shell::bar

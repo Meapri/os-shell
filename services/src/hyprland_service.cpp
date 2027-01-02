@@ -33,6 +33,8 @@ struct HyprInternal {
     uint8_t mask = 0;
     int failures = 0; // refreshes in a row that came to nothing
     std::vector<std::string> urgent; // windows that asked for attention before they were first read
+    bool peeking = false;
+    std::string peekTarget; // "" = desktop peek, otherwise normalized window address
 };
 std::mutex gHyprMutex;
 std::unordered_map<const HyprlandService*, HyprInternal> gHyprInternal;
@@ -792,6 +794,7 @@ std::string HyprlandService::miniSteps() const {
 
 bool HyprlandService::focusWorkspace(int workspace) {
     if (workspace < 1) return false;
+    endPeek(true);
     const std::string id = std::to_string(workspace);
     dispatchLua(lua_ ? "hl.dsp.focus({ workspace = \"" + id + "\" })" : "workspace " + id);
     return true;
@@ -800,6 +803,7 @@ bool HyprlandService::focusWorkspace(int workspace) {
 bool HyprlandService::focusWindow(std::string_view address) {
     const HyprWindow* w = window(address);
     if (!w) return false;
+    endPeek(true);
     // Focusing these in place would open their special workspace over the whole screen
     if (w->parked()) return unparkBubble(address, true);
     if (w->peeked()) {
@@ -907,6 +911,7 @@ bool HyprlandService::snapWindow(SnapZone zone, std::string_view address) {
 
 bool HyprlandService::toggleShowDesktop() {
     if (!lua_) return false;
+    endPeek(true);
     dispatchLua(std::string(kShowDesktop));
     return true;
 }
@@ -942,6 +947,7 @@ bool HyprlandService::cycleWindowWidth(std::string_view address) {
 bool HyprlandService::parkToBubble(std::string_view address) {
     const HyprWindow* w = target(address);
     if (!w || !lua_) return false;
+    endPeek(true);
     lastBubbled_ = w->address;
     windowLua(w->address, std::string(kRestore)
         + "run(hl.dsp.window.move({ workspace = \"special:bubble\", window = win, follow = false })); ");
@@ -977,6 +983,95 @@ bool HyprlandService::summonFloating(std::string_view address) {
     if (!w || !lua_) return false;
     if (w->parked()) return unparkBubble(address, true);
     windowLua(w->address, std::string(kBringHere) + "if not w.floating then " + miniSteps() + "end; " + std::string(kFront));
+    return true;
+}
+
+bool HyprlandService::peekWindow(std::string_view address) {
+    if (!lua_) return false;
+    std::string targetAddr;
+    if (!address.empty()) {
+        const HyprWindow* w = window(address);
+        if (!w || w->parked() || w->peeked() || w->workspaceId != focusedWorkspace_) {
+            endPeek(false);
+            return false;
+        }
+        // Nothing to ghost or raise when this is the only window on the current workspace
+        if (windowsOn(focusedWorkspace_).size() < 2) {
+            endPeek(false);
+            return false;
+        }
+        targetAddr = w->address;
+    } else if (windowsOn(focusedWorkspace_).empty()) {
+        endPeek(false);
+        return false;
+    }
+    {
+        const std::lock_guard lock(gHyprMutex);
+        auto& st = gHyprInternal[this];
+        if (st.peeking && st.peekTarget == targetAddr) return true;
+        st.peeking = true;
+        st.peekTarget = targetAddr;
+    }
+    // Atomic compositor-side Aero Peek: save bottom-to-top z-order once on entry, ghost every other mapped window on
+    // the active workspace, and raise the target window without changing keyboard focus.
+    dispatchLua(
+        "function() "
+        "local target = " + luaQuote(targetAddr) + "; "
+        "local ws = hl.get_active_workspace(); if not ws then return end; "
+        "local list = ws:get_windows(); "
+        "if target ~= \"\" then "
+        "  local tw = hl.get_window(\"address:\" .. target); "
+        "  if not tw or not tw.mapped or not tw.workspace or tw.workspace.id ~= ws.id then return end; "
+        "end; "
+        "if not _G.os_aero_peek or _G.os_aero_peek.ws ~= ws.id then "
+        "  local order = {}; "
+        "  for _, w in ipairs(list) do "
+        "    if w.mapped and w.floating then table.insert(order, w.address) end "
+        "  end; "
+        "  _G.os_aero_peek = { ws = ws.id, order = order }; "
+        "end; "
+        "for _, w in ipairs(list) do "
+        "  if w.mapped then "
+        "    local sel = \"address:\" .. w.address; "
+        "    if target ~= \"\" and w.address == target then "
+        "      hl.dispatch(hl.dsp.window.tag({ tag = \"-aero-peek-ghost\", window = sel })); "
+        "      if w.floating then hl.dispatch(hl.dsp.window.alter_zorder({ mode = \"top\", window = sel })) end; "
+        "    else "
+        "      hl.dispatch(hl.dsp.window.tag({ tag = \"+aero-peek-ghost\", window = sel })); "
+        "    end; "
+        "  end; "
+        "end; "
+        "end"
+    );
+    return true;
+}
+
+bool HyprlandService::endPeek(bool keepTop) {
+    if (!lua_) return false;
+    {
+        const std::lock_guard lock(gHyprMutex);
+        auto it = gHyprInternal.find(this);
+        if (it == gHyprInternal.end() || !it->second.peeking) return false;
+        it->second.peeking = false;
+        it->second.peekTarget.clear();
+    }
+    dispatchLua(
+        std::string("function() ")
+        + "local keepTop = " + (keepTop ? "true" : "false") + "; "
+        + "local saved = _G.os_aero_peek; _G.os_aero_peek = nil; "
+        + "for _, w in ipairs(hl.get_windows()) do "
+        + "  hl.dispatch(hl.dsp.window.tag({ tag = \"-aero-peek-ghost\", window = \"address:\" .. w.address })); "
+        + "end; "
+        + "if not keepTop and saved and saved.order then "
+        + "  for _, addr in ipairs(saved.order) do "
+        + "    local w = hl.get_window(\"address:\" .. addr); "
+        + "    if w and w.mapped and w.floating and w.workspace and w.workspace.id == saved.ws then "
+        + "      hl.dispatch(hl.dsp.window.alter_zorder({ mode = \"top\", window = \"address:\" .. addr })); "
+        + "    end; "
+        + "  end; "
+        + "end; "
+        + "end"
+    );
     return true;
 }
 

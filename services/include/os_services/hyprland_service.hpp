@@ -140,6 +140,11 @@ public:
     bool popLastBubble();
     bool bringToCurrentSpace(std::string_view address); // from an Agent Space, as a mini-window
     bool summonFloating(std::string_view address);      // over the current work; keeps a floating size
+    // Aero Peek: ghosts other windows on the active workspace and raises `address` without changing focus.
+    // An empty address peeks the desktop (ghosts all windows on the active workspace).
+    bool peekWindow(std::string_view address = {});
+    // Restores ghosted windows; `keepTop` skips reverting floating z-order when committing a click.
+    bool endPeek(bool keepTop = false);
     void setLayout(const std::string& layout);          // "scrolling", "dwindle" or "monocle"
     void cycleLayout();
 

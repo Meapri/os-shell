@@ -28,6 +28,7 @@ constexpr auto kLeaving = 200ms;  // until nothing is left to be seen of a page 
 constexpr auto kSettling = 260ms; // a click right after the cards have moved was meant for what was there before
 constexpr auto kAsked = 1500ms;   // for a window to close: one that asks the user first is a card like the others again
 constexpr auto kFresh = 1s;
+constexpr auto kPeekWait = 220ms, kPeekNext = 65ms, kPeekLeave = 80ms; // Aero Peek settle, card-to-card slide, gap grace
 constexpr size_t kCapturesAtOnce = 3, kCapturesAhead = 6, kCapturesKept = 32, kPagesLeaving = 2;
 constexpr int kCaptureTries = 2;
 constexpr int kEnterLooks = 60;
@@ -301,7 +302,8 @@ WindowPreviewPopup::WindowPreviewPopup(ShellContext &context)
           if (const auto after = std::exchange(after_, nullptr)) after();
       }),
       leaveTimer_(context.app.loop(), [this] { dropLeaving(); }),
-      askedTimer_(context.app.loop(), [this] { forgetAsked(); }) {}
+      askedTimer_(context.app.loop(), [this] { forgetAsked(); }),
+      peekTimer_(context.app.loop(), [this] { applyPeek(); }) {}
 
 WindowPreviewPopup::~WindowPreviewPopup() {
     closeNow();
@@ -324,9 +326,12 @@ void WindowPreviewPopup::ensureHost(const wayland::LayerConfig &config) {
         root_ = ui::RootView::create();
         root_->onPointerInside = [this](bool inside) {
             if (std::exchange(pointerInside_, inside) == inside) return;
-            if (!inside && left_) {
-                left_.reset();
-                updateInput();
+            if (!inside) {
+                stopPeek(false);
+                if (left_) {
+                    left_.reset();
+                    updateInput();
+                }
             }
             if (const auto tell = request_.onPointerInside) tell(inside); // a copy: it may bring another request
         };
@@ -375,6 +380,11 @@ void WindowPreviewPopup::show(Request request) {
 
     const bool wasVisible = isVisible(), wasOpen = open_;
     const bool turns = !wasVisible || request_.appKey != request.appKey;
+    if (turns) stopPeek(false);
+    else if ((peeking_ || !pendingPeek_.empty()) && !pendingPeek_.empty() &&
+             std::ranges::find(windows, pendingPeek_, &HyprWindow::address) == windows.end()) {
+        stopPeek(false);
+    }
     hideTimer_.stop();
     request_ = std::move(request);
     open_ = true;
@@ -555,11 +565,19 @@ void WindowPreviewPopup::dropLeaving() {
 std::shared_ptr<WindowPreviewPopup::Card> WindowPreviewPopup::makeCard(const HyprWindow &window) {
     auto card = std::make_shared<Card>(window);
     const std::weak_ptr<Card> weak = card;
-    card->tile->onHover = [weak](bool inside) {
-        if (const auto it = weak.lock()) it->setCardHover(inside);
+    card->tile->onHover = [this, weak](bool inside) {
+        if (const auto it = weak.lock()) {
+            const bool wasLit = it->lit;
+            it->setCardHover(inside);
+            if (it->lit != wasLit) cardHoverChanged(it, it->lit);
+        }
     };
-    card->closeBtn->onHover = [weak](bool inside) {
-        if (const auto it = weak.lock()) it->setCloseHover(inside);
+    card->closeBtn->onHover = [this, weak](bool inside) {
+        if (const auto it = weak.lock()) {
+            const bool wasLit = it->lit;
+            it->setCloseHover(inside);
+            if (it->lit != wasLit) cardHoverChanged(it, it->lit);
+        }
     };
     card->tile->setAction([this, weak](const auto &) {
         later_.run([this, weak] {
@@ -568,6 +586,7 @@ std::shared_ptr<WindowPreviewPopup::Card> WindowPreviewPopup::makeCard(const Hyp
             const auto button = it->tile->mouseButton;
             if (button == ui::Button::Middle) return askToClose(it);
             if (button != ui::Button::Left || it->asked || Clock::now() < shrankAt_ + kSettling) return;
+            stopPeek(true);
             close([focus = request_.onFocus, address = it->address] {
                 if (focus) focus(address);
             });
@@ -585,6 +604,7 @@ std::shared_ptr<WindowPreviewPopup::Card> WindowPreviewPopup::makeCard(const Hyp
 void WindowPreviewPopup::askToClose(const std::shared_ptr<Card> &card) {
     const auto now = Clock::now();
     if (card->asked || now < shrankAt_ + kSettling || std::ranges::find(page_->cards, card) == page_->cards.end()) return;
+    stopPeek(false);
     card->asked = now;
     fade(*card->box, .45, kPageOut);
     if (!askedTimer_.isActive()) askedTimer_.start(kAsked);
@@ -605,6 +625,32 @@ void WindowPreviewPopup::forgetAsked() {
         }
     }
     if (next) askedTimer_.start(std::max<Clock::duration>(*next + kAsked - now, 1ms));
+}
+
+void WindowPreviewPopup::cardHoverChanged(const std::shared_ptr<Card> &card, bool inside) {
+    if (!open_) return;
+    if (inside) {
+        if (card->asked) return;
+        pendingPeek_ = card->address;
+        peekTimer_.start(peeking_ ? kPeekNext : kPeekWait);
+    } else if (pendingPeek_ == card->address) {
+        pendingPeek_.clear();
+        if (peeking_) peekTimer_.start(kPeekLeave);
+        else peekTimer_.stop();
+    }
+}
+
+void WindowPreviewPopup::applyPeek() {
+    if (!open_ || pendingPeek_.empty()) return stopPeek(false);
+    peeking_ = true;
+    if (const auto peek = request_.onPeek) peek(pendingPeek_);
+}
+
+void WindowPreviewPopup::stopPeek(bool commit) {
+    peekTimer_.stop();
+    pendingPeek_.clear();
+    if (!std::exchange(peeking_, false)) return;
+    if (const auto end = request_.onEndPeek) end(commit);
 }
 
 void WindowPreviewPopup::updateInput() {
@@ -709,11 +755,13 @@ void WindowPreviewPopup::captured(uint64_t life, const std::string &stableId, co
 
 void WindowPreviewPopup::close(std::function<void()> after) {
     if (!open_) {
+        stopPeek(bool(after));
         forget();
         if (after) after();
         return;
     }
     open_ = false;
+    stopPeek(bool(after));
     ++life_;
     enterTimer_.stop();
     askedTimer_.stop();
@@ -733,6 +781,7 @@ void WindowPreviewPopup::close(std::function<void()> after) {
 
 void WindowPreviewPopup::closeNow() {
     open_ = looking_ = false;
+    stopPeek(false);
     ++life_;
     after_ = nullptr;
     afterTimer_.stop();
@@ -741,6 +790,7 @@ void WindowPreviewPopup::closeNow() {
 
 void WindowPreviewPopup::finishHide() {
     if (open_) return;
+    stopPeek(false);
     hideTimer_.stop();
     enterTimer_.stop();
     pendingEnter_ = false;
